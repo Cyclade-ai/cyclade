@@ -1,0 +1,20 @@
+name: Documentation issue
+description: Report an inaccuracy, outdated flag, broken link, or missing example in the Cyclade docs.
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page URL or file path
+      placeholder: https://cyclade.ai/docs/quickstart/
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: What is wrong or missing?
+      description: Describe the discrepancy against shipped code or what example would help.
+    validations:
+      required: true

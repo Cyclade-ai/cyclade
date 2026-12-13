@@ -29,7 +29,7 @@ If you discover a bypass of:
 - `.webmcp` validator bypass (code execution or secret leakage), or
 - Local Peek/Commit Gate authentication token bypass,
 
-please report it privately to **security@cyclade.ai** (or via GitHub Private Vulnerability Reporting once enabled) with:
+please report it privately via [GitHub Private Vulnerability Reporting](https://github.com/Cyclade-ai/cyclade/security/advisories/new) or by emailing **security@cyclade.ai** with:
 - A concise description of the vulnerability and security impact,
 - Minimal reproduction steps or HTML/script PoC,
 - Affected commit SHA / package version.

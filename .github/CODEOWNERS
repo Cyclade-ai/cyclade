@@ -1,0 +1,21 @@
+# Default owner for all files in Cyclade
+* @Jahalex
+
+# Security-critical boundaries: Optical Anti-IPI, Hardware Commit Gate, Anti-SSRF, Peek Window, Supply-Chain
+/packages/engine/src/retina/ @Jahalex
+/packages/engine/src/hands/ @Jahalex
+/packages/engine/src/browser/security.ts @Jahalex
+/packages/cdp-core/src/net-guard.ts @Jahalex
+/packages/mcp-server/cyclade-mcp.mjs @Jahalex
+/packages/mcp-server/model-pull.mjs @Jahalex
+/packages/mcp-server/peek-window.mjs @Jahalex
+/MODEL_MANIFEST.json @Jahalex
+/packages/mcp-server/MODEL_MANIFEST.json @Jahalex
+
+# Governance, legal & CI/CD workflows
+/.github/ @Jahalex
+/LICENSE @Jahalex
+/NOTICE @Jahalex
+/SECURITY.md @Jahalex
+/CONTRIBUTING.md @Jahalex
+/CODE_OF_CONDUCT.md @Jahalex

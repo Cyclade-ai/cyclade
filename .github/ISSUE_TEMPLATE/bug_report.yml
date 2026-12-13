@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a reproducible bug in @cyclade/engine, @cyclade/mcp, @cyclade/cdp-core, or Cyclade-1.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security bug?** Do NOT report Anti-IPI, Commit Gate, SSRF, or supply-chain vulnerabilities in a public issue. Use [Private Vulnerability Reporting](https://github.com/Cyclade-ai/cyclade/security/advisories/new) or email `security@cyclade.ai`.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - "@cyclade/mcp (CLI / MCP server / auto-config / Peek UI)"
+        - "@cyclade/engine (TypeScript SDK / Retina / Lens / Hands)"
+        - ".webmcp (compiler / Anchor 128-D replay / signing)"
+        - "Cyclade-1 ONNX model / potion101_32k"
+        - "@cyclade/cdp-core"
+        - "Benchmarks"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Exact CLI command, MCP tool call, or TypeScript snippet (and target URL or minimal HTML).
+      placeholder: |
+        npx @cyclade/mcp observe https://example.com
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment & `cyclade doctor` output
+      description: Paste OS, Node.js version (`node -v`), package version, and `npx @cyclade/mcp doctor` output (strip any personal paths or secrets).
+      render: text
+    validations:
+      required: true

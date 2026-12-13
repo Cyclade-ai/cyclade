@@ -1,0 +1,33 @@
+name: Feature request
+description: Propose a universal capability for @cyclade/engine, @cyclade/mcp, or .webmcp.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Cyclade enforces **zero site-specific hacks** (no hardcoded domains or site-specific CSS selectors). Please describe the universal web, SDK, or MCP capability you need.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & use case
+      description: What real-world workflow (QA, agent, multi-account SaaS, .webmcp, etc.) is currently blocked or awkward?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the API, CLI flag, MCP behavior, or .webmcp capability you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you tried.
+    validations:
+      required: false
