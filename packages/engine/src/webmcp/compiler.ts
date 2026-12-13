@@ -142,24 +142,31 @@ export function deriveSiteIdFromOrigin(originOrUrl: string): string {
   }
 }
 
+function trimUnderscores(raw: string): string {
+  let s = raw;
+  while (s.startsWith('_')) s = s.slice(1);
+  while (s.endsWith('_')) s = s.slice(0, -1);
+  return s;
+}
+
 function normalizeToolName(raw: string): string {
-  const clean = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 48);
+  const clean = trimUnderscores(
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_'),
+  ).slice(0, 48);
   return clean || 'web_action';
 }
 
 function slugifyParamKey(hint: string, fallback: string): string {
-  const clean = String(hint || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 32);
+  const clean = trimUnderscores(
+    String(hint || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_'),
+  ).slice(0, 32);
   return clean.length >= 2 ? clean : fallback;
 }
 

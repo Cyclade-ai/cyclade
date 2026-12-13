@@ -334,7 +334,7 @@ function detecterCartesVisuelles(
     chosenBoxes.push(...sorted);
   }
 
-  const CURRENCY_RE = /(?:€|\$|£|¥|CHF|EUR|USD|\b\d[\d\s.,]*\s*(?:€|\$|£|k€)\b)/;
+  const CURRENCY_RE = /(?:€|\$|£|¥|\b(?:CHF|EUR|USD)\b)/;
 
   // Loi universelle d'entropie inter-cartes (agnostique à la langue) :
   // un texte strictement identique dans ≥ 45 % des cartes (ex. "Lire la décision complète", "Voir", "Add to basket")
@@ -571,7 +571,14 @@ function detecterCartesVisuelles(
       if (hasMainStage && (regRole === 'LEFT_RAIL' || regRole === 'RIGHT_RAIL')) continue;
       if (hasMainStage && regRole === 'TOP_BAR' && a.docRect[1] < 85) continue;
       // Doit être un lien réel (hors ancre interne #section) OU un titre H2–H4/gras proéminent
-      const isRealLink = a.isNativeLink && Boolean(a.href) && !a.href.startsWith('#') && !a.href.startsWith('javascript:');
+      const hrefTrim = (a.href || '').trim().toLowerCase();
+      const isRealLink =
+        a.isNativeLink &&
+        Boolean(hrefTrim) &&
+        !hrefTrim.startsWith('#') &&
+        !hrefTrim.startsWith('javascript:') &&
+        !hrefTrim.startsWith('data:') &&
+        !hrefTrim.startsWith('vbscript:');
       const isHeading = /^H[2-4]$/.test(a.tag) || (a.optique.fontWeight >= 600 && a.optique.fontSize >= 15);
       if (!isRealLink && !isHeading) continue;
       // Exclure les textes génériques répétés identiques ("PDF", "Read more", "Cite", "Share")
@@ -752,7 +759,17 @@ function apparierImagesAuxCartes(champ: ChampPhysique, cartes: CarteVisuelle[], 
 
   const normHref = (u: string): string => {
     if (!u) return '';
-    return u.trim().replace(/^https?:\/\/[^/]+/i, '').replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
+    let s = u.trim();
+    const low = s.toLowerCase();
+    if (low.startsWith('http://') || low.startsWith('https://')) {
+      const protoEnd = s.indexOf('://') + 3;
+      const slash = s.indexOf('/', protoEnd);
+      s = slash >= 0 ? s.slice(slash) : '';
+    }
+    const hash = s.indexOf('#');
+    if (hash >= 0) s = s.slice(0, hash);
+    while (s.endsWith('/')) s = s.slice(0, -1);
+    return s.toLowerCase();
   };
 
   const usedImg = new Set<number>();

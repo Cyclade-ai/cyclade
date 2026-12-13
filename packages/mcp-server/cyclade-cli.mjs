@@ -364,11 +364,9 @@ if (cmd === 'mcp') {
       res = await executeWebMcpTool(doc, toolName, input, { page: pg, allowLocalhost, confirmCommit });
     }
     console.log(JSON.stringify(res, null, 2));
-    process.exit(res.ok ? 0 : 1);
+    process.exitCode = res.ok ? 0 : 1;
   } finally {
     await browser.close().catch(() => {});
-    smokeServer.closeAllConnections?.();
-    await new Promise((resolve) => smokeServer.close(() => resolve()));
   }
 } else {
   console.error(`Unknown command: ${cmd}. Run "cyclade help".`);

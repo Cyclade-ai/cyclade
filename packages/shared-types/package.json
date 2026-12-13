@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/shared-types",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "Apache-2.0",
   "description": "Shared pure TypeScript contracts for Cyclade Browser Engine",
   "homepage": "https://cyclade.ai",

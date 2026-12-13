@@ -115,7 +115,7 @@ export function isPrivateHost(host: string): boolean {
   let h = String(host || '').trim().toLowerCase();
   if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
   // Strip trailing DNS root dots (`localhost.`, `metadata.google.internal.`)
-  h = h.replace(/\.+$/, '');
+  while (h.endsWith('.')) h = h.slice(0, -1);
   if (!h) return true;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return isPrivateIPv4(h);
   // Numeric integer / hex / octal IPv4 forms (e.g. 0x7f000001, 2130706433)

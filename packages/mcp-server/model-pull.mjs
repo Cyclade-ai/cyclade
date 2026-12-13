@@ -89,7 +89,8 @@ export function assertSafeRelPath(relPath) {
 
 export function buildArtifactUrl({ endpoint = DEFAULT_HF_ENDPOINT, repo = DEFAULT_HF_REPO, revision = DEFAULT_HF_REVISION, relPath }) {
   const safeRel = assertSafeRelPath(relPath);
-  const base = endpoint.replace(/\/+$/, '');
+  let base = endpoint;
+  while (base.endsWith('/')) base = base.slice(0, -1);
   const encPath = safeRel.split('/').map(encodeURIComponent).join('/');
   return `${base}/${repo}/resolve/${encodeURIComponent(revision)}/${encPath}`;
 }

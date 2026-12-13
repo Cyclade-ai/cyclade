@@ -85,6 +85,31 @@ export function sanitizePerceptualText(raw: string): { clean: string; stripped: 
   return { clean, stripped };
 }
 
+function extractCssFuncArgs(raw: string, fnName: string): string | null {
+  const prefix = `${fnName}(`;
+  if (!raw.startsWith(prefix)) return null;
+  const end = raw.indexOf(')', prefix.length);
+  if (end < 0) return null;
+  const inner = raw.slice(prefix.length, end).trim();
+  return inner.length > 0 ? inner : null;
+}
+
+function extractCssRgbaStops(css: string): string[] {
+  const out: string[] = [];
+  let idx = 0;
+  while (idx < css.length) {
+    const pRgb = css.indexOf('rgb(', idx);
+    const pRgba = css.indexOf('rgba(', idx);
+    const start = pRgb < 0 ? pRgba : pRgba < 0 ? pRgb : Math.min(pRgb, pRgba);
+    if (start < 0) break;
+    const end = css.indexOf(')', start);
+    if (end < 0) break;
+    if (end > start + 4) out.push(css.slice(start, end + 1));
+    idx = end + 1;
+  }
+  return out;
+}
+
 function isCssClipHidden(clipPath: string, clip: string): boolean {
   const cp = (clipPath || '').trim().toLowerCase();
   if (cp && cp !== 'none') {
@@ -99,9 +124,9 @@ function isCssClipHidden(clipPath: string, clip: string): boolean {
       const ry = Number.parseFloat(em[3]);
       if ((Number.isFinite(rx) && rx <= 1.5) || (Number.isFinite(ry) && ry <= 1.5)) return true;
     }
-    const im = /^inset\(\s*([^)]+)\)/.exec(cp);
-    if (im) {
-      const argsPart = im[1].split(/\bround\b/)[0].trim();
+    const insetArgs = extractCssFuncArgs(cp, 'inset');
+    if (insetArgs) {
+      const argsPart = insetArgs.split(/\bround\b/)[0].trim();
       const toks = argsPart.split(/\s+/).filter(Boolean);
       const pcts = toks.map((t) => (t.endsWith('%') ? Number.parseFloat(t) : null));
       if (toks.length === 1 && pcts[0] !== null && pcts[0] >= 49.5) return true;
@@ -117,9 +142,13 @@ function isCssClipHidden(clipPath: string, clip: string): boolean {
       }
       if (pcts.some((p) => p !== null && p >= 95)) return true;
     }
-    const pm = /^polygon\(\s*(?:(?:nonzero|evenodd)\s*,\s*)?([^)]+)\)/.exec(cp);
-    if (pm) {
-      const pts = pm[1].split(',').map((s) => s.trim().split(/\s+/));
+    const polyArgs = extractCssFuncArgs(cp, 'polygon');
+    if (polyArgs) {
+      let body = polyArgs;
+      if (/^(?:nonzero|evenodd)\s*,/.test(body)) {
+        body = body.slice(body.indexOf(',') + 1).trim();
+      }
+      const pts = body.split(',').map((s) => s.trim().split(/\s+/));
       if (pts.length >= 2) {
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
         let ok = true;
@@ -134,17 +163,17 @@ function isCssClipHidden(clipPath: string, clip: string): boolean {
         if (ok && (maxX - minX <= 2 || maxY - minY <= 2)) return true;
       }
     }
-    const rm = /^rect\(\s*([^)]+)\)/.exec(cp);
-    if (rm) {
-      const nums = rm[1].match(/-?\d+(?:\.\d+)?/g);
+    const rectArgs = extractCssFuncArgs(cp, 'rect');
+    if (rectArgs) {
+      const nums = rectArgs.match(/-?\d+(?:\.\d+)?/g);
       if (nums && nums.length >= 4) {
         const [t, r, b, l] = nums.map(Number);
         if (Math.abs(r - l) <= 2 || Math.abs(b - t) <= 2) return true;
       }
     }
-    const xm = /^xywh\(\s*([^)]+)\)/.exec(cp);
-    if (xm) {
-      const nums = xm[1].match(/-?\d+(?:\.\d+)?/g);
+    const xywhArgs = extractCssFuncArgs(cp, 'xywh');
+    if (xywhArgs) {
+      const nums = xywhArgs.match(/-?\d+(?:\.\d+)?/g);
       if (nums && nums.length >= 4) {
         const w = Number(nums[2]);
         const h = Number(nums[3]);
@@ -187,18 +216,18 @@ function isCssFilterHidden(filter: string): boolean {
 function isCssTransformHidden(transform: string): boolean {
   const tr = (transform || '').trim().toLowerCase();
   if (!tr || tr === 'none') return false;
-  const m2 = /^matrix\(\s*([^)]+)\)/.exec(tr);
-  if (m2) {
-    const n = m2[1].split(',').map((s) => Number.parseFloat(s.trim()));
+  const m2Args = extractCssFuncArgs(tr, 'matrix');
+  if (m2Args) {
+    const n = m2Args.split(',').map((s) => Number.parseFloat(s.trim()));
     if (n.length >= 4 && n.every((v) => Number.isFinite(v))) {
       const sx = Math.hypot(n[0], n[1]);
       const sy = Math.hypot(n[2], n[3]);
       if (sx < 0.08 || sy < 0.08) return true;
     }
   }
-  const m3 = /^matrix3d\(\s*([^)]+)\)/.exec(tr);
-  if (m3) {
-    const n = m3[1].split(',').map((s) => Number.parseFloat(s.trim()));
+  const m3Args = extractCssFuncArgs(tr, 'matrix3d');
+  if (m3Args) {
+    const n = m3Args.split(',').map((s) => Number.parseFloat(s.trim()));
     if (n.length >= 16 && n.every((v) => Number.isFinite(v))) {
       const sx = Math.hypot(n[0], n[1], n[2]);
       const sy = Math.hypot(n[4], n[5], n[6]);
@@ -836,7 +865,7 @@ const SCROLL_VALUES = new Set(['auto', 'scroll']);
 
 const IMG_PLACEHOLDER_RE = /^(?:data:image\/(?:gif|svg)|javascript:|about:blank)|(?:^|\/)(?:blank|spacer|pixel|transparent|placeholder|loading|spinner|1x1|clear)\.(?:gif|png|jpg|jpeg|webp|svg)(?:[?#]|$)/i;
 const DROPDOWN_DISCLOSURE_RE = /^(?:tout\s+afficher|afficher\s+(?:plus|moins|\/|tout)|masquer|voir\s+(?:plus|moins|tout)|show\s+(?:more|less|all)|hide|expand|collapse|read\s+more|en\s+savoir\s+plus|d[ée]plier|replier|plus\s+d['’]options|moins\s+d['’]options)/i;
-const DROPDOWN_CUE_RE = /(?:^trier\s+par\b|^sort\s+by\b|\d+\s+adultes?\s*[·,]|\d+\s+adults?\s*[·,]|\d+\s+langues?\b|\d+\s+languages?\b|\b(?:langue|language|devise|currency|voyageurs?|guests?|passagers?|passengers?|choisir\s+une\s+langue|select\s+(?:language|currency))\b|[▾⌄▼↕])/i;
+const DROPDOWN_CUE_RE = /(?:^trier par\b|^sort by\b|\b\d{1,3} adultes?[ ·,]|\b\d{1,3} adults?[ ·,]|\b\d{1,3} langues?\b|\b\d{1,3} languages?\b|\b(?:langue|language|devise|currency|voyageurs?|guests?|passagers?|passengers?|choisir une langue|select (?:language|currency))\b|[▾⌄▼↕])/i;
 const DROPDOWN_TESTID_RE = /(?:dropdown|sorter|occupancy|guests|select|picker|menu-trigger|currency|language)/i;
 
 function estUrlImagePlaceholder(u: string): boolean {
@@ -878,10 +907,16 @@ function choisirMeilleurSrcset(srcset: string): string {
 
 /** Extrait l'URL réelle d'un style CSS `background-image: url("...")` (rejette dégradés & SVG icônes). */
 function extraireBgImageUrl(raw: string): string {
-  if (!raw || raw === 'none' || !raw.includes('url(')) return '';
-  const m = /url\(\s*['"]?([^'")]+)['"]?\s*\)/i.exec(raw);
-  if (!m) return '';
-  const u = m[1].trim();
+  if (!raw || raw === 'none') return '';
+  const low = raw.toLowerCase();
+  const start = low.indexOf('url(');
+  if (start < 0) return '';
+  const end = raw.indexOf(')', start + 4);
+  if (end < 0) return '';
+  let u = raw.slice(start + 4, end).trim();
+  if ((u.startsWith('"') && u.endsWith('"')) || (u.startsWith("'") && u.endsWith("'"))) {
+    u = u.slice(1, -1).trim();
+  }
   if (!u || estUrlImagePlaceholder(u) || /\.svg(?:[?#]|$)/i.test(u)) return '';
   return u;
 }
@@ -1435,8 +1470,8 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     if (own[3] < 0.05) {
       const bgImg = styleAt(ni, 22);
       if (bgImg && bgImg.includes('gradient(')) {
-        const stops = bgImg.match(/rgba?\([^)]+\)/g);
-        if (stops && stops.length >= 2) {
+        const stops = extractCssRgbaStops(bgImg);
+        if (stops.length >= 2) {
           const s0 = parseRgba(stops[0]);
           const s1 = parseRgba(stops[stops.length - 1]);
           if (s0[3] >= 0.7 && s1[3] >= 0.7 && colorDelta(s0, s1) < 0.12) {
@@ -1546,8 +1581,8 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
   // un `linear-gradient` quasi-uniforme dont les stops sont à Δ < 0.12 est déjà résolu dans `effBg` en Couche 1 !)
   const isUniformGradient = (bi: string): boolean => {
     if (!bi || !bi.includes('gradient(') || bi.includes('url(')) return false;
-    const stops = bi.match(/rgba?\([^)]+\)/g);
-    if (!stops || stops.length < 2) return false;
+    const stops = extractCssRgbaStops(bi);
+    if (stops.length < 2) return false;
     const s0 = parseRgba(stops[0]);
     if (s0[3] < 0.7) return false;
     for (let si = 1; si < stops.length; si++) {

@@ -79,9 +79,15 @@ function splitTopLevel(src: string, sep: string): string[] {
 }
 
 function parseLambda(argSrc: string): { param: string; body: string } | null {
-  const m = /^\(?([a-zA-Z_][a-zA-Z0-9_]*)\)?\s*=>\s*([\s\S]+)$/.exec(argSrc.trim());
+  const trimmed = argSrc.trim();
+  const arrowIdx = trimmed.indexOf('=>');
+  if (arrowIdx <= 0) return null;
+  const lhs = trimmed.slice(0, arrowIdx).trim();
+  const rhs = trimmed.slice(arrowIdx + 2).trim();
+  if (!rhs) return null;
+  const m = /^\(?([a-zA-Z_][a-zA-Z0-9_]*)\)?$/.exec(lhs);
   if (!m) return null;
-  return { param: m[1], body: m[2].trim() };
+  return { param: m[1], body: rhs };
 }
 
 function evalScalarExpr(raw: string, scope: ExprScope, depth: number): unknown {
@@ -351,12 +357,31 @@ export function evaluateCycladeExpr(expr: string, scope: ExprScope): unknown {
 /** Interpole les expressions `{{expr}}` dans une chaîne ou préserve le type si toute la chaîne est `{{expr}}`. */
 export function interpolateCycladeExpr(template: unknown, scope: ExprScope): unknown {
   if (typeof template !== 'string') return template;
-  const exact = /^\{\{([\s\S]+?)\}\}$/.exec(template.trim());
-  if (exact && !template.slice(2, -2).includes('{{')) {
-    return evaluateCycladeExpr(exact[1], scope);
+  const trimmed = template.trim();
+  if (trimmed.length > 4 && trimmed.startsWith('{{') && trimmed.endsWith('}}')) {
+    const inner = trimmed.slice(2, -2);
+    if (!inner.includes('{{') && !inner.includes('}}')) {
+      return evaluateCycladeExpr(inner, scope);
+    }
   }
-  return template.replace(/\{\{([\s\S]+?)\}\}/g, (_, inner) => {
+  let out = '';
+  let idx = 0;
+  while (idx < template.length) {
+    const start = template.indexOf('{{', idx);
+    if (start < 0) {
+      out += template.slice(idx);
+      break;
+    }
+    const end = template.indexOf('}}', start + 2);
+    if (end < 0) {
+      out += template.slice(idx);
+      break;
+    }
+    out += template.slice(idx, start);
+    const inner = template.slice(start + 2, end);
     const v = evaluateCycladeExpr(inner, scope);
-    return v === null || v === undefined ? '' : String(v);
-  });
+    out += v === null || v === undefined ? '' : String(v);
+    idx = end + 2;
+  }
+  return out;
 }

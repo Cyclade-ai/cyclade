@@ -159,7 +159,9 @@ class ReferenceLLMClient:
         base_url = os.environ.get("OPENAI_BASE_URL") or os.environ.get("MODAL_GLM_BASE_URL") or "https://api.openai.com/v1"
         api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("MODAL_PROXY_TOKEN_SECRET") or ""
         headers = {"Content-Type": "application/json"}
-        if api_key and "openai.com" in base_url:
+        from urllib.parse import urlparse
+        parsed_host = (urlparse(base_url).hostname or "").lower()
+        if api_key and (parsed_host == "openai.com" or parsed_host.endswith(".openai.com")):
             headers["Authorization"] = f"Bearer {api_key}"
         elif os.environ.get("MODAL_PROXY_TOKEN_ID"):
             headers["Modal-Key"] = os.environ["MODAL_PROXY_TOKEN_ID"]

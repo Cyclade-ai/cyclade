@@ -1245,7 +1245,14 @@ function renderFlowRegion(
 
   const flushInline = () => {
     if (!inlineLine.length) return;
-    const joined = inlineLine.join(' ').replace(/\s+([,.])/g, '$1').trim();
+    let joined = '';
+    for (let i = 0; i < inlineLine.length; i++) {
+      const part = inlineLine[i];
+      if (!part) continue;
+      if (joined && (part.startsWith(',') || part.startsWith('.'))) joined += part;
+      else joined = joined ? `${joined} ${part}` : part;
+    }
+    joined = joined.trim();
     if (joined) lines.push(joined);
     inlineLine = [];
     inlineY = -9999;
