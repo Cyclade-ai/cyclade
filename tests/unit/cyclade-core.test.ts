@@ -94,12 +94,14 @@ describe('Cyclade Core — Transports, Sécurité Zero-Trust & W3C WebMCP 2026',
     fs.writeFileSync(fakeOnnx, 'onnx-stub');
     const prevEnv = process.env.CYCLADE1_ONNX_PATH;
     const prevHome = process.env.HOME;
+    const prevCycladeHome = process.env.CYCLADE_HOME;
     try {
       process.env.CYCLADE1_ONNX_PATH = fakeOnnx;
       assert.equal(Cyclade1OnnxEngine.resolveDefaultModelPath(), fakeOnnx);
 
       // Clean-room HOME with no installed model must return null cleanly (CI-safe)
       delete process.env.CYCLADE1_ONNX_PATH;
+      delete process.env.CYCLADE_HOME;
       process.env.HOME = path.join(tmpDir, 'empty-home');
       assert.equal(Cyclade1OnnxEngine.resolveDefaultModelPath(), null);
 
@@ -109,11 +111,23 @@ describe('Cyclade Core — Transports, Sécurité Zero-Trust & W3C WebMCP 2026',
       const homeOnnx = path.join(homeModelDir, 'cyclade-1-int8.onnx');
       fs.writeFileSync(homeOnnx, 'onnx-stub');
       assert.equal(Cyclade1OnnxEngine.resolveDefaultModelPath(), homeOnnx);
+
+      // Explicit CYCLADE_HOME overrides HOME cleanly (Docker/CI/sandbox support)
+      const customCycladeHome = path.join(tmpDir, 'custom-cyclade-home');
+      process.env.CYCLADE_HOME = customCycladeHome;
+      assert.equal(Cyclade1OnnxEngine.resolveDefaultModelPath(), null);
+      const customModelDir = path.join(customCycladeHome, 'models');
+      fs.mkdirSync(customModelDir, { recursive: true });
+      const customOnnx = path.join(customModelDir, 'cyclade-1-int8.onnx');
+      fs.writeFileSync(customOnnx, 'onnx-stub');
+      assert.equal(Cyclade1OnnxEngine.resolveDefaultModelPath(), customOnnx);
     } finally {
       if (prevEnv === undefined) delete process.env.CYCLADE1_ONNX_PATH;
       else process.env.CYCLADE1_ONNX_PATH = prevEnv;
       if (prevHome === undefined) delete process.env.HOME;
       else process.env.HOME = prevHome;
+      if (prevCycladeHome === undefined) delete process.env.CYCLADE_HOME;
+      else process.env.CYCLADE_HOME = prevCycladeHome;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
