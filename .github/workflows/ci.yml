@@ -86,7 +86,7 @@ jobs:
         run: |
           for pkg in shared-types cdp-core engine mcp-server; do
             echo "Checking npm pack --dry-run for packages/$pkg"
-            PACK_JSON="$(npm pack --dry-run --json "packages/$pkg")"
+            PACK_JSON="$(cd "packages/$pkg" && npm pack --dry-run --json)"
             echo "$PACK_JSON" | node -e "
               const fs = require('fs');
               const data = JSON.parse(fs.readFileSync(0, 'utf8'))[0];
