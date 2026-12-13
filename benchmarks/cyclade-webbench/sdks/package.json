@@ -1,0 +1,11 @@
+{
+  "name": "cyclade-webbench-sdks",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pinned December 2026 official competitor SDKs for Cyclade-WebBench v1.0",
+  "dependencies": {
+    "@browserbasehq/stagehand": "4.5.0",
+    "@playwright/mcp": "0.0.86"
+  }
+}

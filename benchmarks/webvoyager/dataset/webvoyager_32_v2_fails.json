@@ -1,0 +1,198 @@
+{
+  "name": "webvoyager_32_v2_fails",
+  "count": 32,
+  "tasks": [
+    {
+      "id": "Wolfram Alpha--1",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give a constraint on the set of inequalities for the inner region of the pentagram."
+    },
+    {
+      "id": "Wolfram Alpha--4",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Pack 24 circles in a circle radius r. Compare Densest known packing and Square packing. Then tell me the radius of the inner circles."
+    },
+    {
+      "id": "Wolfram Alpha--5",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Show the solution of y\"(z) + sin(y(z)) = 0 from wolframalpha."
+    },
+    {
+      "id": "GitHub--6",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Search for an open-source project related to 'cryptocurrency wallet' updated in the past 30 days and provide the top three contributors."
+    },
+    {
+      "id": "GitHub--9",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Locate a repository on GitHub that was created in the last week and has 50 or more stars. Provide brief details about the project's purpose and its programming language."
+    },
+    {
+      "id": "Coursera--6",
+      "web_name": "Coursera",
+      "web": "https://www.coursera.org/",
+      "ques": "Identify a course on Coursera related to 'Artificial Intelligence for Healthcare' and note the course duration along with the number of quizzes in Assessments."
+    },
+    {
+      "id": "ESPN--2",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Show the scores and main highlight of the Milwaukee Bucks game that took place within the last 2 days on ESPN."
+    },
+    {
+      "id": "ESPN--3",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Retrieve the final score from the most recent NBA game broadcast on ESPN, including the playing teams' names and the date of the match."
+    },
+    {
+      "id": "ESPN--4",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Check ESPN for the final scores of NBA games that were played yesterday."
+    },
+    {
+      "id": "ESPN--6",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Find the result of the latest basketball game between the Los Angeles Lakers and the Boston Celtics, including the final score and top scorer from the match."
+    },
+    {
+      "id": "ESPN--7",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Retrieve the final score and a brief summary of the latest NBA game played by the Los Angeles Lakers as reported on ESPN."
+    },
+    {
+      "id": "BBC News--1",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Read the latest health-related news article published on BBC News and summarize the key points discussed."
+    },
+    {
+      "id": "BBC News--2",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Read the latest article regarding the environmental impacts of deforestation published within the last two days."
+    },
+    {
+      "id": "BBC News--7",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Find a AI-related story under Technology of Business. What is in the first picture in the story?"
+    },
+    {
+      "id": "BBC News--9",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Find out which musician made the headlines in Music News."
+    },
+    {
+      "id": "Apple--1",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Research the new features of the iOS 17 on Apple support and check its compatibility with the iPhone 12."
+    },
+    {
+      "id": "Apple--10",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Find information on the latest (as of today's date) MacBook model, including its key features such as processor type, memory size, and storage capacity."
+    },
+    {
+      "id": "Apple--2",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Compare the prices and chips for the iPhone 14 Pro and iPhone 15 Pro models directly from Apple's website."
+    },
+    {
+      "id": "Apple--4",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "How much does it cost to buy a Macbook pro, 16-inch, Apple M3 Max chip with 16-core CPU, 40-core GPU, 64GB unified memory, 1TB SSD."
+    },
+    {
+      "id": "Apple--5",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Check the release date and price for the latest version of the iPhone."
+    },
+    {
+      "id": "Amazon--0",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Search an Xbox Wireless controller with green color and rated above 4 stars."
+    },
+    {
+      "id": "Amazon--1",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Search for women's golf polos in m size, priced between 50 to 75 dollars, and save the lowest priced among results."
+    },
+    {
+      "id": "Amazon--3",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find climbing gears and sort the results by price high to low. Answer the first 3 results after sorting."
+    },
+    {
+      "id": "Amazon--4",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find the used Nintendo Switch Lite on Amazon then filter by 'Used - Good', tell me the cheapest one that is 'Used - Good'."
+    },
+    {
+      "id": "Amazon--5",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find a Blue iPhone 12 Pro 128gb and add to cart."
+    },
+    {
+      "id": "Amazon--6",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Browse black strollers within $100 to $200 on Amazon. Then find one Among these black strollers with over 20,000 reviews and a rating greater than 4 star."
+    },
+    {
+      "id": "Amazon--7",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Browse the women's hiking boots on Amazon and filter the results to show only those that are waterproof and have a rating of at least 4 stars and size 6."
+    },
+    {
+      "id": "Amazon--8",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find the cheapest Samsung-made Android tablet with screen between 10-10.9 inches on Amazon. Only answer the cheapest one."
+    },
+    {
+      "id": "Amazon--9",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find a dog bed on Amazon that is washable and has a length of at least 30 inches."
+    },
+    {
+      "id": "Huggingface--1",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Use the Huggingface Inference API to generate a short story about a dragon and a wizard."
+    },
+    {
+      "id": "Huggingface--10",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Open space: argilla/notux-chat-ui and interact with it by asking it 'which team trained you'. What is its answer."
+    },
+    {
+      "id": "Huggingface--6",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Find the model sentence-transformers/all-MiniLM-L6-v2 and use the Inference API on the webpage to get the similarity of the following two sentences: 'Tomorrow is Sunday', 'Eat a burger on Sunday'."
+    }
+  ]
+}

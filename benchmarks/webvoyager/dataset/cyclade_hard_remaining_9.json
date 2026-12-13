@@ -1,0 +1,60 @@
+{
+  "benchmark": "Hard-20 Remaining 9 Failures (Iter 2 Verification)",
+  "total_tasks": 9,
+  "tasks": [
+    {
+      "id": "ESPN--4",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Check ESPN for the final scores of NBA games that were played yesterday."
+    },
+    {
+      "id": "ESPN--3",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Retrieve the final score from the most recent NBA game broadcast on ESPN, including the playing teams' names and the date of the match."
+    },
+    {
+      "id": "ESPN--6",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Find the result of the latest basketball game between the Los Angeles Lakers and the Boston Celtics, including the final score and top scorer from the match."
+    },
+    {
+      "id": "Wolfram Alpha--1",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give a constraint on the set of inequalities for the inner region of the pentagram."
+    },
+    {
+      "id": "ESPN--5",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Identify the top scorer in the NBA from the latest completed game and note down the points scored, the team they play for, and their position on the team."
+    },
+    {
+      "id": "Wolfram Alpha--7",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give the final angle and final length after 6s of a Spring pendulum with spring equilibrium length=0.12m, initial length=0.24m, initial angle=80deg, mass=1kg, spring constant=120 N/m ."
+    },
+    {
+      "id": "ArXiv--1",
+      "web_name": "ArXiv",
+      "web": "https://arxiv.org/",
+      "ques": "Search for the latest research papers on quantum computing submitted to ArXiv within the last two days."
+    },
+    {
+      "id": "GitHub--9",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Locate a repository on GitHub that was created in the last week and has 50 or more stars. Provide brief details about the project's purpose and its programming language."
+    },
+    {
+      "id": "GitHub--6",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Search for an open-source project related to 'cryptocurrency wallet' updated in the past 30 days and provide the top three contributors."
+    }
+  ]
+}

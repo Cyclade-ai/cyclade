@@ -1,0 +1,83 @@
+{
+  "k": 125,
+  "n": 150,
+  "pct": 83.3,
+  "ci": [
+    76.6,
+    88.4
+  ],
+  "avg_tok": 66074,
+  "cost_1k": 211.01,
+  "total_cost": 31.65,
+  "p50": 20.3,
+  "p90": 55.7,
+  "avg_turns": 9.3,
+  "errs": 0,
+  "by_site": {
+    "Allrecipes": [
+      8,
+      10
+    ],
+    "Amazon": [
+      7,
+      10
+    ],
+    "Apple": [
+      7,
+      10
+    ],
+    "ArXiv": [
+      9,
+      10
+    ],
+    "BBC News": [
+      4,
+      10
+    ],
+    "Booking": [
+      9,
+      10
+    ],
+    "Cambridge Dictionary": [
+      9,
+      10
+    ],
+    "Coursera": [
+      10,
+      10
+    ],
+    "ESPN": [
+      7,
+      10
+    ],
+    "GitHub": [
+      9,
+      10
+    ],
+    "Google Flights": [
+      9,
+      10
+    ],
+    "Google Map": [
+      8,
+      10
+    ],
+    "Google Search": [
+      9,
+      10
+    ],
+    "Huggingface": [
+      10,
+      10
+    ],
+    "Wolfram Alpha": [
+      10,
+      10
+    ]
+  },
+  "dataset": "magnitudedev/webvoyager stratified 150 (10 x 15 sites, patchedTasks_2026dec.jsonl, seed=2026)",
+  "cloud_screenshots_sent": 0,
+  "model": "claude-sonnet-5-5",
+  "judge_model": "claude-sonnet-5-5",
+  "engine": "Cyclade Browser Pur (Retina + Cyclade-1 INT8 29.57 MB + Cyclade-1D + 7 Hands)"
+}

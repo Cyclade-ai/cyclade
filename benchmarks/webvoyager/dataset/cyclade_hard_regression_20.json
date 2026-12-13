@@ -1,0 +1,126 @@
+{
+  "benchmark": "WebVoyager Hard-Regression 20 (Strict 0/20 Cyclade V1 vs 20/20 Browser-Use)",
+  "total_tasks": 20,
+  "tasks": [
+    {
+      "id": "Huggingface--2",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Discover three new and popular open-source NLP models for language translation released in the past month on Huggingface."
+    },
+    {
+      "id": "Huggingface--3",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Look up a model with a license of cc-by-sa-4.0 with the most likes on Hugging face."
+    },
+    {
+      "id": "Huggingface--4",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Locate an open-source conversational AI model on Hugging Face, trained in English and list its main features and applications."
+    },
+    {
+      "id": "Huggingface--7",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Which is the most downloaded audio related dataset on Hugging face currently."
+    },
+    {
+      "id": "Huggingface--9",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Find the most download machine translation model on Huggingface which focuses on English and Japanese (en-ja) and report the evaluation metrics stated for it."
+    },
+    {
+      "id": "ESPN--2",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Show the scores and main highlight of the Milwaukee Bucks game that took place within the last 2 days on ESPN."
+    },
+    {
+      "id": "ESPN--3",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Retrieve the final score from the most recent NBA game broadcast on ESPN, including the playing teams' names and the date of the match."
+    },
+    {
+      "id": "ESPN--4",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Check ESPN for the final scores of NBA games that were played yesterday."
+    },
+    {
+      "id": "ESPN--5",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Identify the top scorer in the NBA from the latest completed game and note down the points scored, the team they play for, and their position on the team."
+    },
+    {
+      "id": "ESPN--6",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Find the result of the latest basketball game between the Los Angeles Lakers and the Boston Celtics, including the final score and top scorer from the match."
+    },
+    {
+      "id": "Wolfram Alpha--1",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give a constraint on the set of inequalities for the inner region of the pentagram."
+    },
+    {
+      "id": "Wolfram Alpha--4",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Pack 24 circles in a circle radius r. Compare Densest known packing and Square packing. Then tell me the radius of the inner circles."
+    },
+    {
+      "id": "Wolfram Alpha--6",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Simplify x^5-20x^4+163x^3-676x^2+1424x-1209 so that it has fewer items."
+    },
+    {
+      "id": "Wolfram Alpha--7",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give the final angle and final length after 6s of a Spring pendulum with spring equilibrium length=0.12m, initial length=0.24m, initial angle=80deg, mass=1kg, spring constant=120 N/m ."
+    },
+    {
+      "id": "Cambridge Dictionary--4",
+      "web_name": "Cambridge Dictionary",
+      "web": "https://dictionary.cambridge.org/",
+      "ques": "Look for the British English pronunciation of the word \"innovate\" and write down the International Phonetic Alphabet (IPA) notation, then find one example sentence provided in the Cambridge Dictionary that uses this word."
+    },
+    {
+      "id": "Cambridge Dictionary--5",
+      "web_name": "Cambridge Dictionary",
+      "web": "https://dictionary.cambridge.org/",
+      "ques": "Learn the UK and US pronunciation of the word \"procrastination\", and find one example sentence that reflects its use in context."
+    },
+    {
+      "id": "ArXiv--1",
+      "web_name": "ArXiv",
+      "web": "https://arxiv.org/",
+      "ques": "Search for the latest research papers on quantum computing submitted to ArXiv within the last two days."
+    },
+    {
+      "id": "ArXiv--3",
+      "web_name": "ArXiv",
+      "web": "https://arxiv.org/",
+      "ques": "Locate the most recent research paper about 'Algebraic Topology' under Mathematics published on ArXiv. Provide the title of the paper, the name of the authors, and the abstract."
+    },
+    {
+      "id": "GitHub--6",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Search for an open-source project related to 'cryptocurrency wallet' updated in the past 30 days and provide the top three contributors."
+    },
+    {
+      "id": "GitHub--9",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Locate a repository on GitHub that was created in the last week and has 50 or more stars. Provide brief details about the project's purpose and its programming language."
+    }
+  ]
+}

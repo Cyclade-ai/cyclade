@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "cyclade-model-manifest-v1",
+  "model": "cyclade-1",
+  "license": "Apache-2.0",
+  "tokenizerLicense": "MIT (minishlab/potion-multilingual-128M)",
+  "generatedAt": "2026-12-12T17:32:42.932Z",
+  "files": [
+    {
+      "path": "cyclade-1-int8.onnx",
+      "sha256": "4ff6de12d5b53e71b10ce0bd815f3c3fe484b4f1f8100d16dbbd419bf74dbc5b",
+      "bytes": 31125019,
+      "required": true
+    },
+    {
+      "path": "icon_prototypes.json",
+      "sha256": "a81be86a7959d9b6c58b034f5c93ce8805e52585fe32828a3f1d559a607bed64",
+      "bytes": 87054,
+      "required": false
+    },
+    {
+      "path": "potion101_32k/potion101_vocab.json",
+      "sha256": "b65499374fc238d49ab50e8bf57441c40a4aa81a3519592983eb7d0e49901c61",
+      "bytes": 12119069,
+      "required": true
+    },
+    {
+      "path": "potion101_32k/potion101_32k.safetensors",
+      "sha256": "59fe93c95a884a614c5213b97878f83161ab34df80c76f62d88b2b3ac0234a78",
+      "bytes": 16777304,
+      "required": false
+    }
+  ]
+}

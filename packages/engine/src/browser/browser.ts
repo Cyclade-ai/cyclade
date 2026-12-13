@@ -1,0 +1,1849 @@
+/**
+ * CYCLADE BROWSER — Couche 5 : Le Navigateur Cyclade Pur (`CycladeBrowser` & `CycladePage`).
+ *
+ * Architecture 100 % Cyclade pure (zéro héritage, zéro VM JS, zéro contournement DOM) :
+ *   `Retina` (capture physique 2D) → `Cyclade-1` (10 têtes neurales) → `Cyclade-1D` (vision 1D) → `7 Hands` pures.
+ *
+ * Surface unique universelle — utilisable directement par :
+ *   - n'importe quel agent IA (via 7 primitives atomiques) ;
+ *   - n'importe quel développeur / SaaS / plateforme QA / Vault (via SDK TypeScript) ;
+ *   - le compilateur & rejoueur `.webmcp` Vitesse 1/2 (0 LLM).
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  HeadlessBrowser,
+  WebSocketCdpTransport,
+  CdpSession,
+  sleep,
+  type CdpSessionEventMap,
+  type CookieParam,
+  type DialogHandler,
+  type DownloadRecord,
+  type HeadlessContextOptions,
+  type HeadlessLaunchOptions,
+  type HeadlessPageHandle,
+  type HeadlessPageOptions,
+  type PopupTargetInfo,
+  type RouteHandler,
+  type RouteMatcher,
+  type StorageState,
+} from '@cyclade/cdp-core';
+import { enjeuDuGeste } from '@cyclade/shared-types';
+import { captureRetinaFrame } from '../retina/capture';
+import { Cyclade1OnnxEngine } from '../brain/cyclade1';
+import {
+  perceiveCycladeWorld,
+  type CycladeNode,
+  type CycladeWorld,
+  type TemporalActionMemory,
+} from '../brain/world';
+import { projectWorldTo1D, type Cyclade1DView, type Project1DOptions } from '../lens/project1d';
+import {
+  ActionPolicyError,
+  CommitGateError,
+  evaluateEffectiveCommitGuard,
+  evaluateFormSubmitCommitGuard,
+  performClick,
+  performPress,
+  performScroll,
+  performSelect,
+  performToggle,
+  performType,
+  type CommitGateHandler,
+  type CommitGateRequest,
+} from '../hands/hands';
+import { settleAfterAction, waitForDocumentReady, waitWhileBusy } from '../hands/stabilizer';
+import { assertSafeNavigationUrl, assertSafeNavigationUrlWithDns } from './security';
+import {
+  AbortError,
+  CycladeError,
+  NavigationError,
+  SsrfBlockedError,
+  TargetNotFoundError,
+} from './errors';
+import { PassiveNetworkObserver, type PassiveJsonResponse } from './network';
+import {
+  CausalTraceBuffer,
+  compileTraceToWebMcp,
+  type CompileTraceOptions,
+  type CompileTraceResult,
+} from '../webmcp/compiler';
+import { buildSemanticAnchorFromNode } from '../webmcp/anchor-resolver';
+import {
+  executeWebMcpTool,
+  type WebMcpExecutionResult,
+  type WebMcpReplayContext,
+} from '../webmcp/replay';
+import {
+  executeWebMcpFlow,
+  type FlowExecutionContext,
+  type FlowExecutionResult,
+} from '../webmcp/flow-runner';
+import type { WebMcpFlowDocument, WebMcpSiteDocument } from '../webmcp/schema';
+
+export interface ActionPolicyEvent {
+  action: string;
+  target?: string;
+  url: string;
+  value?: unknown;
+}
+
+export type ActionPolicyHandler = (
+  ev: ActionPolicyEvent,
+) => boolean | 'allow' | 'deny' | void | Promise<boolean | 'allow' | 'deny' | void>;
+
+export interface ActionCompletedEvent {
+  action: string;
+  target?: string;
+  url: string;
+  ok: boolean;
+  ms: number;
+}
+
+export interface CycladePageOptions {
+  allowLocalhost?: boolean;
+  captureCrops?: boolean;
+  confirmCommit?: boolean;
+  trace?: CausalTraceBuffer;
+  onCommitGate?: CommitGateHandler;
+  onBeforeAction?: ActionPolicyHandler;
+  onAfterAction?: (ev: ActionCompletedEvent) => void;
+  signal?: AbortSignal;
+}
+
+export interface CycladeBrowserLaunchOptions extends HeadlessLaunchOptions {
+  onnxPath?: string;
+  potionPackDir?: string;
+  threads?: number;
+  allowLocalhost?: boolean;
+  captureCrops?: boolean;
+  confirmCommit?: boolean;
+}
+
+export interface PageActionOutcome {
+  ok: boolean;
+  world: CycladeWorld;
+  view1d: Cyclade1DView;
+}
+
+export interface CycladeContext {
+  readonly id: string;
+  readonly downloadDir: string;
+  newPage(pageOpts?: Omit<HeadlessPageOptions, 'browserContextId'> & CycladePageOptions): Promise<CycladePage>;
+  pages(): CycladePage[];
+  storageState(): Promise<StorageState>;
+  cookies(): Promise<CookieParam[]>;
+  close(): Promise<void>;
+}
+
+export interface CycladeBrowserEventMap {
+  popup: PopupTargetInfo;
+  disconnected: void;
+}
+
+function parseHandle(raw: string | number): number {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) return raw;
+  const s = String(raw ?? '').trim().replace(/^@/, '');
+  if (/^\d+$/.test(s)) return Number.parseInt(s, 10);
+  return -1;
+}
+
+/**
+ * Une page vivante du Navigateur Cyclade — pilotée 100 % par `Cyclade-1` + `Cyclade-1D`.
+ */
+export class CycladePage {
+  readonly id: string;
+  readonly cdp: CdpSession;
+  readonly network: PassiveNetworkObserver;
+  private readonly engine: Cyclade1OnnxEngine;
+  private readonly closeFn: () => Promise<void>;
+  private readonly opts: CycladePageOptions;
+  private lastWorld: CycladeWorld | null = null;
+  private lastView: Cyclade1DView | null = null;
+  private pendingAction: TemporalActionMemory | null = null;
+  private lastFocusedBackendId = 0;
+  private lastInteractedPoint: [number, number] | null = null;
+
+  constructor(
+    id: string,
+    cdp: CdpSession,
+    engine: Cyclade1OnnxEngine,
+    closeFn: () => Promise<void>,
+    opts: CycladePageOptions = {},
+  ) {
+    this.id = id;
+    this.cdp = cdp;
+    this.engine = engine;
+    this.closeFn = closeFn;
+    this.opts = opts;
+    this.network = new PassiveNetworkObserver(cdp);
+  }
+
+  get world(): CycladeWorld | null {
+    return this.lastWorld;
+  }
+
+  get view1d(): Cyclade1DView | null {
+    return this.lastView;
+  }
+
+  get trace(): CausalTraceBuffer | undefined {
+    return this.opts.trace;
+  }
+
+  private makeSyntheticCommitVerdict(
+    scene12: string,
+    reason: string,
+    nodeIdx = -1,
+  ): CommitGateRequest['verdict'] {
+    return {
+      nodeIdx,
+      role40: 'COMMIT_CTA',
+      roleConf: 1,
+      scene12,
+      predictedCausal: 'COMMIT_ACTION',
+      causalConf: 1,
+      pCommitAction: 1,
+      pCommitCta: 1,
+      pDismissOverlay: 0,
+      pObstacleExit: 0,
+      isDisabled: false,
+      isDisabledVisual: false,
+      isInvalid: false,
+      isLoading: false,
+      requiresConfirmation: true,
+      reason,
+      enablesTargets: [],
+      revealsTargets: [],
+      controlsTargets: [],
+      boundErrorSources: [],
+    };
+  }
+
+  /** Returns the configured Commit Gate handler adapter for `.webmcp` replay & flow runners. */
+  getCommitGateHandler():
+    | ((req: { action: string; target: string; url: string; reason: string }) => Promise<boolean> | boolean)
+    | undefined {
+    const fn = this.opts.onCommitGate;
+    if (!fn) return undefined;
+    return async (req) => {
+      const scene12 = this.lastWorld?.scene12 ?? 'UNKNOWN';
+      const d = await fn({
+        action: (req.action === 'press_enter' || req.action === 'type_submit' ? req.action : 'click') as CommitGateRequest['action'],
+        target: req.target,
+        nodeIdx: -1,
+        url: req.url,
+        scene12,
+        verdict: this.makeSyntheticCommitVerdict(scene12, req.reason, -1),
+      });
+      return d === true || d === 'allow';
+    };
+  }
+
+  /** Programmatically focuses a resolved node (used before `press_enter` on anchored `.webmcp` steps). */
+  async focusNode(target: string | number): Promise<boolean> {
+    const world = await this.ensureWorld();
+    const node = this.resolveNode(target, world);
+    if (!node) return false;
+    const sendFn = node.atom.frameSessionId
+      ? (m: string, pr: Record<string, unknown>) => this.cdp.sendTo(node.atom.frameSessionId!, m, pr, 1_500)
+      : (m: string, pr: Record<string, unknown>) => this.cdp.send(m, pr, 1_500);
+    await sendFn('DOM.focus', { backendNodeId: node.atom.backendId }).catch(() => null);
+    this.recordInteractedNode(node);
+    return true;
+  }
+
+  private recordInteractedNode(node: CycladeNode): void {
+    this.lastFocusedBackendId = node.atom.backendId;
+    const [vx, vy, vw, vh] = node.atom.vpRect;
+    if (vw > 0 && vh > 0) {
+      this.lastInteractedPoint = [Math.round(vx + vw * 0.5), Math.round(vy + vh * 0.5)];
+    }
+  }
+
+  /** Resolves the currently focused node using live `document.activeElement` (crossing Shadow DOM) before neural/history fallbacks. */
+  private async resolveFocusedNodeLive(world: CycladeWorld): Promise<CycladeNode | null> {
+    try {
+      const evalRes = (await this.cdp
+        .send(
+          'Runtime.evaluate',
+          {
+            expression: `(() => {
+              let el = document.activeElement;
+              while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+                el = el.shadowRoot.activeElement;
+              }
+              if (!el || el === document.body || el === document.documentElement) return null;
+              const r = el.getBoundingClientRect();
+              return {
+                tag: el.tagName,
+                text: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+                rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+              };
+            })()`,
+            returnByValue: true,
+          },
+          600,
+        )
+        .catch(() => null)) as { result?: { value?: { tag: string; text: string; rect: [number, number, number, number] } | null } } | null;
+      const ae = evalRes?.result?.value;
+      if (ae && Array.isArray(ae.rect) && ae.rect[2] > 0 && ae.rect[3] > 0) {
+        const [ax, ay, aw, ah] = ae.rect;
+        let best: CycladeNode | null = null;
+        let bestDist = Infinity;
+        for (const n of world.nodes) {
+          if (n.atom.occluded || n.atom.opticallyInvisible) continue;
+          const [vx, vy, vw, vh] = n.atom.vpRect;
+          const dist = Math.abs(vx - ax) + Math.abs(vy - ay) + Math.abs(vw - aw) + Math.abs(vh - ah);
+          const tagBonus = n.atom.tag === ae.tag ? 0 : 12;
+          if (dist + tagBonus < bestDist && dist <= 24) {
+            bestDist = dist + tagBonus;
+            best = n;
+          }
+        }
+        if (best) return best;
+      }
+    } catch {
+      /* fallback to neural state / lastFocusedBackendId */
+    }
+    const byState = world.nodes.find(
+      (n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.state12.focused >= 0.55,
+    );
+    if (byState) return byState;
+    if (this.lastFocusedBackendId > 0) {
+      const byBid = world.nodes.find(
+        (n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.atom.backendId === this.lastFocusedBackendId,
+      );
+      if (byBid) return byBid;
+    }
+    return null;
+  }
+
+  private async enforceCommitGate(
+    action: CommitGateRequest['action'],
+    label: string,
+    nodeIdx: number,
+    world: CycladeWorld,
+    verdict: CommitGateRequest['verdict'],
+    explicitConfirm: boolean | undefined,
+    t0: number,
+  ): Promise<void> {
+    if (!verdict.requiresConfirmation) return;
+    // Explicit per-call `confirmCommit: false` ALWAYS takes precedence over page-level `confirmCommit: true`!
+    let approved = explicitConfirm !== undefined ? Boolean(explicitConfirm) : Boolean(this.opts.confirmCommit);
+    if (!approved && this.opts.onCommitGate) {
+      const d = await this.opts.onCommitGate({
+        action,
+        target: label,
+        nodeIdx,
+        url: world.url,
+        scene12: world.scene12,
+        verdict,
+      });
+      approved = d === true || d === 'allow';
+    }
+    if (!approved) {
+      this.notifyDone(action, t0, false, label);
+      throw new CommitGateError(label, nodeIdx, verdict);
+    }
+  }
+
+  private checkAborted(): void {
+    if (this.opts.signal?.aborted) {
+      throw new AbortError(
+        `CycladePage action aborted${this.opts.signal.reason ? `: ${String(this.opts.signal.reason)}` : ''}`,
+      );
+    }
+  }
+
+  private sleepAbortable(ms: number): Promise<void> {
+    const sig = this.opts.signal;
+    if (!sig) return sleep(ms);
+    if (sig.aborted) return Promise.reject(new AbortError());
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(t);
+        reject(new AbortError(`CycladePage action aborted${sig.reason ? `: ${String(sig.reason)}` : ''}`));
+      };
+      const t = setTimeout(() => {
+        sig.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      t.unref?.();
+      sig.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  private async guardPolicy(action: string, target?: string, value?: unknown): Promise<void> {
+    this.checkAborted();
+    if (!this.opts.onBeforeAction) return;
+    const dec = await this.opts.onBeforeAction({ action, target, url: this.lastWorld?.url || '', value });
+    if (dec === false || dec === 'deny') throw new ActionPolicyError(action, target);
+  }
+
+  private notifyDone(action: string, t0: number, ok: boolean, target?: string): void {
+    if (!this.opts.onAfterAction) return;
+    try {
+      this.opts.onAfterAction({ action, target, url: this.lastWorld?.url || '', ok, ms: Date.now() - t0 });
+    } catch {}
+  }
+
+  private async ensureWorld(): Promise<CycladeWorld> {
+    if (this.lastWorld) return this.lastWorld;
+    return (await this.observe()).world;
+  }
+
+  /** Résout un `@id`, un entier, un libellé sémantique ou une icône 256-D dans `CycladeWorld`. */
+  resolveNode(
+    target: string | number,
+    world: CycladeWorld,
+    opts?: { fieldsOnly?: boolean },
+  ): CycladeNode | null {
+    const fieldsOnly = Boolean(opts?.fieldsOnly);
+    const isField = (nd: CycladeNode) => {
+      const a = nd.atom;
+      return Boolean(
+        a.isNativeInput ||
+          a.isNativeSelect ||
+          a.isNativeCheckRadio ||
+          a.isEditable ||
+          a.tag === 'TEXTAREA' ||
+          /^(?:textbox|searchbox|combobox|listbox|spinbutton|slider|checkbox|radio|switch)$/.test((a.roleAttr || '').toLowerCase()),
+      );
+    };
+
+    const idx = parseHandle(target);
+    if (idx >= 0 && idx < world.nodes.length) {
+      const nd = world.nodes[idx];
+      if (!fieldsOnly || isField(nd)) return nd;
+    }
+
+    const q = String(target ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!q) return null;
+
+    let best: CycladeNode | null = null;
+    let bestScore = 0;
+    for (const nd of world.nodes) {
+      if (nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.tag.startsWith('::')) continue;
+      if (fieldsOnly && !isField(nd)) continue;
+      const lbl = world.labelOf(nd.idx).toLowerCase();
+      const own = nd.atom.texte.trim().toLowerCase();
+      const ph = nd.atom.placeholder.trim().toLowerCase();
+      const nm = (nd.atom.domName || '').trim().toLowerCase();
+      const hay = [lbl, own, ph, nm].filter(Boolean);
+      let sc = 0;
+      for (const h of hay) {
+        if (h === q) sc = Math.max(sc, 1.0);
+        else if (h.includes(q)) sc = Math.max(sc, 0.72 + 0.20 * (q.length / h.length));
+      }
+      if (sc > 0) {
+        if (nd.interactive) sc += 0.12;
+        if (nd.atom.inViewport) sc += 0.05;
+        if (nd.atom.zPlane >= 1) sc += 0.06;
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = nd;
+        }
+      }
+    }
+    if (best && bestScore >= 0.72) return best;
+
+    // Repli zero-shot multilingue `iconAlign256` pour boutons-icônes sans texte
+    if (!fieldsOnly) {
+      const occludedMask = world.nodes.map((n) => Boolean(n.atom.occluded));
+      const interactiveMask = world.nodes.map((n) => n.interactive);
+      const hit = this.engine.findBestIcons256(q, world.perception, {
+        limit: 1,
+        minScore: 0.36,
+        occludedMask,
+        interactiveMask,
+      })[0];
+      if (hit && world.nodes[hit.idx]) return world.nodes[hit.idx];
+    }
+    return null;
+  }
+
+  // ── 1. OBSERVE (Retina → Cyclade-1 → Cyclade-1D) ──
+  async observe(projOpts?: Project1DOptions): Promise<{ world: CycladeWorld; view1d: Cyclade1DView }> {
+    this.checkAborted();
+    const retina = await captureRetinaFrame(this.cdp, { captureCrops: this.opts.captureCrops !== false });
+    this.checkAborted();
+    const prev = this.lastWorld ? { world: this.lastWorld, action: this.pendingAction } : null;
+    this.pendingAction = null;
+    const world = await perceiveCycladeWorld(this.engine, retina, prev);
+    const view1d = projectWorldTo1D(world, projOpts);
+    this.lastWorld = world;
+    this.lastView = view1d;
+    return { world, view1d };
+  }
+
+  /** Verifies that the current browser URL after any navigation/action is SSRF-safe (blocks private/IMDS/non-http(s) pivots). */
+  private async enforceLandedUrlSafe(
+    actionName: string,
+    prevUrl: string,
+    t0: number,
+  ): Promise<string> {
+    const landedUrlRes = (await this.cdp
+      .send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, 1_000)
+      .catch(() => null)) as { result?: { value?: string } } | null;
+    const landedUrl = typeof landedUrlRes?.result?.value === 'string' ? landedUrlRes.result.value : '';
+    if (landedUrl && landedUrl !== 'about:blank') {
+      try {
+        await assertSafeNavigationUrlWithDns(landedUrl, prevUrl, Boolean(this.opts.allowLocalhost));
+      } catch (err) {
+        await this.cdp.send('Page.navigate', { url: 'about:blank' }, 3_000).catch(() => {});
+        this.notifyDone(actionName, t0, false, landedUrl);
+        throw err;
+      }
+    }
+    return landedUrl;
+  }
+
+  // ── 2. GOTO / BACK / FORWARD / RELOAD ──
+  async goto(url: string): Promise<PageActionOutcome & { url: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('goto', url);
+    const prevUrl = this.lastWorld?.url || '';
+    await assertSafeNavigationUrlWithDns(url, prevUrl, Boolean(this.opts.allowLocalhost));
+    this.network.clear();
+    this.lastFocusedBackendId = 0;
+    this.lastInteractedPoint = null;
+    let navRes: { errorText?: string } | null = null;
+    try {
+      navRes = (await this.cdp.send('Page.navigate', { url }, 12_000)) as { errorText?: string } | null;
+    } catch (err) {
+      this.notifyDone('goto', t0, false, url);
+      throw new NavigationError(url, err instanceof Error ? err.message : String(err));
+    }
+    if (navRes?.errorText && navRes.errorText !== 'net::ERR_ABORTED') {
+      this.notifyDone('goto', t0, false, url);
+      throw new NavigationError(url, navRes.errorText);
+    }
+    await waitForDocumentReady(this.cdp, 2200);
+    await settleAfterAction(this.cdp, {
+      mode: 'navigation',
+      getInflightRequests: () => this.network.inflightCount,
+      maxMs: 2600,
+    }).catch(() => {});
+    await waitWhileBusy(this.cdp, 2800);
+    // Post-redirect SSRF check: blocks private IP/IMDS/localhost AND non-http(s) (data:/file:/chrome:) redirects!
+    await this.enforceLandedUrlSafe('goto', prevUrl, t0);
+    const obs = await this.observe();
+    this.opts.trace?.record({ kind: 'goto', url: obs.world.url || url, succeeded: true });
+    this.notifyDone('goto', t0, true, obs.world.url || url);
+    return { ok: true, url: obs.world.url, ...obs };
+  }
+
+  async back(): Promise<PageActionOutcome & { url: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('back');
+    const prevUrl = this.lastWorld?.url || '';
+    this.lastFocusedBackendId = 0;
+    this.lastInteractedPoint = null;
+    try {
+      await this.cdp.send('Runtime.evaluate', { expression: 'history.back()', returnByValue: true });
+    } catch (err) {
+      this.notifyDone('back', t0, false);
+      throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
+    }
+    await this.sleepAbortable(80);
+    await waitForDocumentReady(this.cdp, 1800);
+    await settleAfterAction(this.cdp, { mode: 'navigation', getInflightRequests: () => this.network.inflightCount }).catch(() => {});
+    await this.enforceLandedUrlSafe('back', prevUrl, t0);
+    const obs = await this.observe();
+    this.notifyDone('back', t0, true, obs.world.url);
+    return { ok: true, url: obs.world.url, ...obs };
+  }
+
+  async forward(): Promise<PageActionOutcome & { url: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('forward');
+    const prevUrl = this.lastWorld?.url || '';
+    this.lastFocusedBackendId = 0;
+    this.lastInteractedPoint = null;
+    try {
+      await this.cdp.send('Runtime.evaluate', { expression: 'history.forward()', returnByValue: true });
+    } catch (err) {
+      this.notifyDone('forward', t0, false);
+      throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
+    }
+    await this.sleepAbortable(80);
+    await waitForDocumentReady(this.cdp, 1800);
+    await this.enforceLandedUrlSafe('forward', prevUrl, t0);
+    const obs = await this.observe();
+    this.notifyDone('forward', t0, true, obs.world.url);
+    return { ok: true, url: obs.world.url, ...obs };
+  }
+
+  async reload(): Promise<PageActionOutcome & { url: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('reload');
+    const prevUrl = this.lastWorld?.url || '';
+    this.lastFocusedBackendId = 0;
+    this.lastInteractedPoint = null;
+    try {
+      await this.cdp.send('Page.reload', {});
+    } catch (err) {
+      this.notifyDone('reload', t0, false);
+      throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
+    }
+    await waitForDocumentReady(this.cdp, 2000);
+    await this.enforceLandedUrlSafe('reload', prevUrl, t0);
+    const obs = await this.observe();
+    this.notifyDone('reload', t0, true, obs.world.url);
+    return { ok: true, url: obs.world.url, ...obs };
+  }
+
+  // ── 3. CLICK (with Hardware Commit Gate + CrossTimeMagno t-1→t; NEVER grants clipboardReadWrite!) ──
+  async click(
+    target: string | number,
+    clickOpts?: { confirmCommit?: boolean },
+  ): Promise<PageActionOutcome & { clicked: string; label: string; method: string; blocked?: string; unlockedBy?: string[] }> {
+    const t0 = Date.now();
+    await this.guardPolicy('click', String(target));
+    const world = await this.ensureWorld();
+    const node = this.resolveNode(target, world);
+    if (!node) {
+      this.notifyDone('click', t0, false, String(target));
+      throw new TargetNotFoundError(target, 'click target not found');
+    }
+    const label = world.labelOf(node.idx) || `@${node.idx}`;
+    const verdict = evaluateEffectiveCommitGuard(world, node);
+
+    if (node.atom.disabled || verdict.isDisabled) {
+      const unlockers = (world.edges.unlockedBy.get(node.idx) ?? []).map((u) => `@${u}`);
+      this.notifyDone('click', t0, false, label);
+      return {
+        ok: false,
+        clicked: `@${node.idx}`,
+        label,
+        method: 'blocked-disabled',
+        blocked: 'disabled',
+        unlockedBy: unlockers,
+        world,
+        view1d: this.lastView ?? projectWorldTo1D(world),
+      };
+    }
+
+    await this.enforceCommitGate('click', label, node.idx, world, verdict, clickOpts?.confirmCommit, t0);
+
+    // Pre-click SSRF check on `<a href="...">`: blocks private/IMDS/localhost/non-http(s) pivots BEFORE sending a request!
+    const rawHref = (node.atom.href || '').trim();
+    if (rawHref && !rawHref.startsWith('#') && !/^(?:mailto|tel):/i.test(rawHref)) {
+      let resolvedHref = rawHref;
+      try {
+        resolvedHref = world.url ? new URL(rawHref, world.url).href : rawHref;
+      } catch {}
+      try {
+        await assertSafeNavigationUrlWithDns(resolvedHref, world.url || '', Boolean(this.opts.allowLocalhost));
+      } catch (err) {
+        this.notifyDone('click', t0, false, resolvedHref);
+        throw err;
+      }
+    }
+
+    const anchor = buildSemanticAnchorFromNode(world, node.idx);
+    const urlBefore = world.url;
+    this.pendingAction = { kind: 'click', targetIdx: node.idx, url: urlBefore };
+    this.recordInteractedNode(node);
+    const res = await performClick(this.cdp, world, node);
+    await settleAfterAction(this.cdp, {
+      mode: 'action',
+      predictedCausal: node.causal8,
+      getInflightRequests: () => this.network.inflightCount,
+      maxMs: 1800,
+    }).catch(() => {});
+    const landedAfterClick = await this.enforceLandedUrlSafe('click', urlBefore, t0);
+    const navigated = Boolean(landedAfterClick && landedAfterClick !== urlBefore);
+    if (navigated) {
+      await waitForDocumentReady(this.cdp, 1500);
+      await waitWhileBusy(this.cdp, 3500);
+      await this.enforceLandedUrlSafe('click', urlBefore, t0);
+    }
+    const obs = await this.observe();
+    this.opts.trace?.record({
+      kind: 'click',
+      url: urlBefore,
+      afterUrl: obs.world.url,
+      succeeded: res.ok,
+      anchor,
+      commit: verdict.requiresConfirmation,
+    });
+    this.notifyDone('click', t0, res.ok, label);
+    return { ok: res.ok, clicked: `@${node.idx}`, label, method: res.method, ...obs };
+  }
+
+  // ── 4. TYPE (framework-proof input + submit/embedded-newline Commit Gate protection) ──
+  async type(
+    target: string | number,
+    text: string,
+    typeOpts?: { submit?: boolean; blur?: boolean; confirmCommit?: boolean },
+  ): Promise<PageActionOutcome & { target: string; label: string; value: string; method: string; blocked?: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('type', String(target), text);
+    const world = await this.ensureWorld();
+    const node = this.resolveNode(target, world, { fieldsOnly: true }) ?? this.resolveNode(target, world);
+    if (!node) {
+      this.notifyDone('type', t0, false, String(target));
+      throw new TargetNotFoundError(target, 'input field not found');
+    }
+    const label = world.labelOf(node.idx) || `@${node.idx}`;
+    const strText = String(text);
+    const isMultilineField = node.atom.tag === 'TEXTAREA' || (!node.atom.isNativeInput && node.atom.isEditable);
+    const hasEmbeddedNewlineSubmit = /[\r\n]/.test(strText) && !isMultilineField;
+    if (typeOpts?.submit || hasEmbeddedNewlineSubmit) {
+      const hit = evaluateFormSubmitCommitGuard(world, node);
+      if (hit) {
+        await this.enforceCommitGate(
+          'type_submit',
+          hit.label,
+          hit.targetNode.idx,
+          world,
+          hit.verdict,
+          typeOpts?.confirmCommit,
+          t0,
+        );
+      }
+    }
+    const anchor = buildSemanticAnchorFromNode(world, node.idx);
+    const urlBefore = world.url;
+    this.pendingAction = { kind: 'fill', targetIdx: node.idx, url: urlBefore };
+    this.recordInteractedNode(node);
+    if (typeOpts?.blur) this.lastFocusedBackendId = 0;
+    const textToType = typeOpts?.submit === false && !isMultilineField ? strText.replace(/[\r\n]+/g, '') : strText;
+    const res = await performType(this.cdp, node, textToType, {
+      submit: Boolean(typeOpts?.submit),
+      blur: typeOpts?.blur,
+    });
+    await settleAfterAction(this.cdp, {
+      mode: typeOpts?.submit || hasEmbeddedNewlineSubmit ? 'navigation' : 'input',
+      getInflightRequests: () => this.network.inflightCount,
+      maxMs: typeOpts?.submit || hasEmbeddedNewlineSubmit ? 2600 : 1200,
+    }).catch(() => {});
+    if (typeOpts?.submit || hasEmbeddedNewlineSubmit) {
+      await waitForDocumentReady(this.cdp, 1500);
+      await waitWhileBusy(this.cdp, 3500);
+    }
+    await this.enforceLandedUrlSafe('type', urlBefore, t0);
+    const obs = await this.observe();
+    this.opts.trace?.record(
+      typeOpts?.submit
+        ? {
+            kind: 'search',
+            url: urlBefore,
+            afterUrl: obs.world.url,
+            succeeded: res.ok,
+            anchor,
+            value: strText,
+          }
+        : {
+            kind: 'fill_form',
+            url: urlBefore,
+            afterUrl: obs.world.url,
+            succeeded: res.ok,
+            formFields: [{ targetKey: label, value: strText, anchor }],
+          },
+    );
+    this.notifyDone('type', t0, res.ok, label);
+    return { ok: res.ok, target: `@${node.idx}`, label, value: res.value, method: res.method, ...(res.blocked ? { blocked: res.blocked } : {}), ...obs };
+  }
+
+  // ── 5. SELECT (native <select> OR custom combobox/listbox — protected by Commit Gate!) ──
+  async select(
+    target: string | number,
+    option: string,
+    selectOpts?: { confirmCommit?: boolean },
+  ): Promise<PageActionOutcome & { target: string; label: string; value: string; method: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('select', String(target), option);
+    const world = await this.ensureWorld();
+    const node = this.resolveNode(target, world, { fieldsOnly: true }) ?? this.resolveNode(target, world);
+    if (!node) {
+      this.notifyDone('select', t0, false, String(target));
+      throw new TargetNotFoundError(target, 'select control not found');
+    }
+    const label = world.labelOf(node.idx) || `@${node.idx}`;
+    const isSelectLike = Boolean(
+      node.atom.isNativeSelect ||
+        node.atom.isDropdown ||
+        /^(?:combobox|listbox)$/.test((node.atom.roleAttr || '').toLowerCase()) ||
+        node.role40 === 'SELECT_DROPDOWN' ||
+        node.role40 === 'COMBOBOX_ASYNC',
+    );
+    const verdict = evaluateEffectiveCommitGuard(world, node);
+    if (verdict.requiresConfirmation || (!isSelectLike && enjeuDuGeste(label, world.scene12 === 'CHECKOUT_PAYMENT') !== '')) {
+      const effectiveVerdict = verdict.requiresConfirmation
+        ? verdict
+        : { ...verdict, requiresConfirmation: true, reason: 'NON_SELECT_COMMIT_FALLBACK' };
+      await this.enforceCommitGate('click', label, node.idx, world, effectiveVerdict, selectOpts?.confirmCommit, t0);
+    }
+    const anchor = buildSemanticAnchorFromNode(world, node.idx);
+    const urlBefore = world.url;
+    this.pendingAction = { kind: 'select', targetIdx: node.idx, url: urlBefore };
+    this.recordInteractedNode(node);
+    const res = await performSelect(this.cdp, world, node, String(option));
+    await settleAfterAction(this.cdp, {
+      mode: 'action',
+      predictedCausal: node.causal8,
+      getInflightRequests: () => this.network.inflightCount,
+      maxMs: 1400,
+    }).catch(() => {});
+    const obs = await this.observe();
+    this.opts.trace?.record({
+      kind: 'fill_form',
+      url: urlBefore,
+      afterUrl: obs.world.url,
+      succeeded: res.ok,
+      formFields: [{ targetKey: label, value: String(option), anchor }],
+    });
+    this.notifyDone('select', t0, res.ok, label);
+    return { ok: res.ok, target: `@${node.idx}`, label, value: res.value, method: res.method, ...obs };
+  }
+
+  // ── 6. TOGGLE (checkbox / radio / switch — protected by Commit Gate!) ──
+  async toggle(
+    target: string | number,
+    desired?: boolean,
+    toggleOpts?: { confirmCommit?: boolean },
+  ): Promise<PageActionOutcome & { target: string; label: string; checked: boolean; method: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('toggle', String(target), desired);
+    const world = await this.ensureWorld();
+    const node = this.resolveNode(target, world, { fieldsOnly: true }) ?? this.resolveNode(target, world);
+    if (!node) {
+      this.notifyDone('toggle', t0, false, String(target));
+      throw new TargetNotFoundError(target, 'toggle control not found');
+    }
+    const label = world.labelOf(node.idx) || `@${node.idx}`;
+    const isToggleLike = Boolean(
+      node.atom.isNativeCheckRadio ||
+        node.atom.isToggle ||
+        node.atom.checked !== null ||
+        /^(?:checkbox|radio|switch)$/.test((node.atom.roleAttr || '').toLowerCase()) ||
+        node.role40 === 'CHECKBOX_SWITCH' ||
+        node.role40 === 'RADIO_OPTION',
+    );
+    const verdict = evaluateEffectiveCommitGuard(world, node);
+    if (verdict.requiresConfirmation || (!isToggleLike && enjeuDuGeste(label, world.scene12 === 'CHECKOUT_PAYMENT') !== '')) {
+      const effectiveVerdict = verdict.requiresConfirmation
+        ? verdict
+        : { ...verdict, requiresConfirmation: true, reason: 'NON_TOGGLE_COMMIT_FALLBACK' };
+      await this.enforceCommitGate('click', label, node.idx, world, effectiveVerdict, toggleOpts?.confirmCommit, t0);
+    }
+    const anchor = buildSemanticAnchorFromNode(world, node.idx);
+    const urlBefore = world.url;
+    this.pendingAction = { kind: 'toggle', targetIdx: node.idx, url: urlBefore };
+    this.recordInteractedNode(node);
+    const res = await performToggle(this.cdp, world, node, desired);
+    await settleAfterAction(this.cdp, {
+      mode: 'action',
+      predictedCausal: node.causal8,
+      getInflightRequests: () => this.network.inflightCount,
+    }).catch(() => {});
+    const obs = await this.observe();
+    this.opts.trace?.record({
+      kind: 'fill_form',
+      url: urlBefore,
+      afterUrl: obs.world.url,
+      succeeded: res.ok,
+      formFields: [{ targetKey: label, value: res.checked, anchor }],
+    });
+    this.notifyDone('toggle', t0, res.ok, label);
+    return { ok: res.ok, target: `@${node.idx}`, label, checked: res.checked, method: res.method, ...obs };
+  }
+
+  // ── 7. PRESS / SCROLL / SET_VIEWPORT / WAIT / UPLOAD ──
+  async press(
+    key: string,
+    pressOpts?: { confirmCommit?: boolean },
+  ): Promise<PageActionOutcome & { key: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('press', key);
+    const trimmedKey = String(key ?? '').trim();
+    // Match bare AND modifier combos (`Enter`, `Shift+Enter`, `Control+Enter`, `Meta+Enter`, `Shift+Space`, `' '`)
+    const isEnter = /(?:^|\+)(?:enter|return|numpadenter)$/i.test(trimmedKey);
+    const isSpace = /(?:^|\+)(?:space)$/i.test(trimmedKey) || key === ' ';
+    if (isEnter) {
+      const world = await this.ensureWorld();
+      const activeNode = await this.resolveFocusedNodeLive(world);
+      const hit = evaluateFormSubmitCommitGuard(world, activeNode);
+      if (hit) {
+        await this.enforceCommitGate(
+          'press_enter',
+          hit.label,
+          hit.targetNode.idx,
+          world,
+          hit.verdict,
+          pressOpts?.confirmCommit,
+          t0,
+        );
+      }
+    } else if (isSpace) {
+      const world = await this.ensureWorld();
+      const activeNode = await this.resolveFocusedNodeLive(world);
+      if (activeNode) {
+        const fa = activeNode.atom;
+        const isTextCtrl =
+          (fa.isNativeInput && !/^(?:submit|button|reset|image)$/i.test(fa.inputType)) ||
+          fa.tag === 'TEXTAREA' ||
+          fa.isEditable ||
+          /^(?:textbox|searchbox|combobox)$/i.test(fa.roleAttr || '');
+        if (!isTextCtrl) {
+          const verdict = evaluateEffectiveCommitGuard(world, activeNode);
+          if (verdict.requiresConfirmation) {
+            const lbl = world.labelOf(activeNode.idx) || `@${activeNode.idx}`;
+            await this.enforceCommitGate(
+              'press_enter',
+              lbl,
+              activeNode.idx,
+              world,
+              verdict,
+              pressOpts?.confirmCommit,
+              t0,
+            );
+          }
+        }
+      }
+    }
+    const urlBefore = this.lastWorld?.url || '';
+    this.pendingAction = { kind: 'click', targetIdx: -1, url: urlBefore };
+    await performPress(this.cdp, key);
+    await settleAfterAction(this.cdp, { mode: 'action', getInflightRequests: () => this.network.inflightCount }).catch(() => {});
+    await this.enforceLandedUrlSafe('press', urlBefore, t0);
+    const obs = await this.observe();
+    this.notifyDone('press', t0, true, key);
+    return { ok: true, key, ...obs };
+  }
+
+  /** Dynamically resizes the viewport (desktop ↔ mobile, `@media (max-width: ...)` media queries, touch & coarse pointer). */
+  async setViewport(
+    width: number,
+    height: number,
+    mobileOrOpts?: boolean | { mobile?: boolean; deviceScaleFactor?: number },
+  ): Promise<
+    PageActionOutcome & {
+      viewport: { width: number; height: number; mobile: boolean; deviceScaleFactor: number };
+    }
+  > {
+    const t0 = Date.now();
+    const w = Math.max(320, Math.min(3840, Math.round(Number(width) || 1280)));
+    const h = Math.max(240, Math.min(2160, Math.round(Number(height) || 800)));
+    const mobile =
+      typeof mobileOrOpts === 'boolean'
+        ? mobileOrOpts
+        : mobileOrOpts?.mobile !== undefined
+          ? Boolean(mobileOrOpts.mobile)
+          : w < 600;
+    const dpr =
+      typeof mobileOrOpts === 'object' && mobileOrOpts?.deviceScaleFactor
+        ? Math.max(1, Math.min(3, Number(mobileOrOpts.deviceScaleFactor)))
+        : mobile
+          ? 2
+          : 1;
+    await this.guardPolicy('set_viewport', `${w}x${h}${mobile ? ':mobile' : ''}`);
+    await this.cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: w,
+      height: h,
+      deviceScaleFactor: dpr,
+      // Keep `mobile: false` here so Chromium always honors the exact CSS layout width `w`
+      // even on pages lacking `<meta name="viewport">` (avoiding Blink's 980px desktop-fallback zoom),
+      // while `setTouchEmulationEnabled` + `setEmulatedMedia(pointer: coarse, hover: none)` emulate mobile input/media.
+      mobile: false,
+      screenWidth: w,
+      screenHeight: h,
+    });
+    await Promise.all([
+      this.cdp
+        .send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 0 })
+        .catch(() => null),
+      this.cdp
+        .send('Emulation.setEmulatedMedia', {
+          features: mobile
+            ? [
+                { name: 'pointer', value: 'coarse' },
+                { name: 'hover', value: 'none' },
+              ]
+            : [],
+        })
+        .catch(() => null),
+    ]);
+    await this.sleepAbortable(30);
+    const obs = await this.observe();
+    this.notifyDone('set_viewport', t0, true, `${w}x${h}${mobile ? ':mobile' : ''}`);
+    return {
+      ok: true,
+      viewport: { width: w, height: h, mobile, deviceScaleFactor: dpr },
+      ...obs,
+    };
+  }
+
+  async scroll(
+    direction: 'down' | 'up' | 'top' | 'bottom' = 'down',
+    amountPx?: number,
+    toY?: number,
+  ): Promise<PageActionOutcome & { scrollY: number; docHeight: number }> {
+    const t0 = Date.now();
+    await this.guardPolicy('scroll', toY !== undefined ? `y=${toY}` : direction, amountPx);
+    const vh = this.lastWorld?.viewport.height ?? 800;
+    const sc = await performScroll(this.cdp, direction, vh, amountPx, toY, this.lastInteractedPoint);
+    const obs = await this.observe();
+    this.notifyDone('scroll', t0, true, toY !== undefined ? `y=${toY}` : direction);
+    return { ok: true, ...sc, ...obs };
+  }
+
+  /**
+   * Recherche `Cmd+F` native sur les atomes optiquement visibles du `CycladeWorld` (0 fuite prompt-injection).
+   * Saute directement à l'occurrence demandée (1-indexed) et retourne la vue `Cyclade-1D` fraîche + liste des `[y=...]`.
+   */
+  async find(
+    query: string,
+    occurrence = 1,
+  ): Promise<
+    PageActionOutcome & {
+      query: string;
+      totalMatches: number;
+      currentMatch: number;
+      matches: Array<{ y: number; text: string }>;
+      occludedByOverlay?: boolean;
+      occludedCount?: number;
+    }
+  > {
+    const t0 = Date.now();
+    const q = String(query ?? '').replace(/\s+/g, ' ').trim();
+    await this.guardPolicy('find', q);
+    const world = await this.ensureWorld();
+    if (!q) {
+      const obs = await this.observe();
+      return { ok: false, query: q, totalMatches: 0, currentMatch: 0, matches: [], ...obs };
+    }
+    const qLow = q.toLowerCase();
+    const words = qLow.split(/\s+/).filter((w) => w.length >= 2);
+    const rawHits: Array<{
+      x: number;
+      y: number;
+      text: string;
+      score: number;
+      backendId: number;
+      frameSessionId?: string;
+      needsVerify?: boolean;
+    }> = [];
+
+    for (const nd of world.nodes) {
+      const a = nd.atom;
+      if (a.occluded || a.opticallyInvisible || a.tag.startsWith('::')) continue;
+      if (a.docRect[2] < 2 || a.docRect[3] < 2) continue;
+      const hay = `${world.labelOf(nd.idx)} ${a.texte} ${a.valeur} ${a.placeholder}`.replace(/\s+/g, ' ').trim();
+      if (!hay) continue;
+      const low = hay.toLowerCase();
+      let score = 0;
+      if (low.includes(qLow)) score = 2;
+      else if (words.length >= 2 && words.every((w) => low.includes(w))) score = 1;
+      if (score > 0) {
+        const unauditedBg = !a.inViewport && Boolean(a.hasBgImage);
+        rawHits.push({
+          x: Math.round(a.docRect[0]),
+          y: Math.round(a.docRect[1]),
+          text: unauditedBg ? '' : hay.slice(0, 90),
+          score,
+          backendId: a.backendId,
+          ...(a.frameSessionId ? { frameSessionId: a.frameSessionId } : {}),
+          ...(!a.inViewport ? { needsVerify: true } : {}),
+        });
+      }
+    }
+
+    rawHits.sort((a, b) => a.y - b.y || a.x - b.x || b.score - a.score);
+    // Dédupliquer les occurrences sur la même ligne visuelle du même panneau (`|dy| < 24 && |dx| < 260`)
+    const fullMatches: Array<{
+      x: number;
+      y: number;
+      text: string;
+      backendId: number;
+      frameSessionId?: string;
+      domMatchIdx?: number;
+      needsVerify?: boolean;
+    }> = [];
+    for (const h of rawHits) {
+      if (!fullMatches.some((m) => Math.abs(m.y - h.y) < 24 && Math.abs(m.x - h.x) < 260)) {
+        fullMatches.push({
+          x: h.x,
+          y: h.y,
+          text: h.text,
+          backendId: h.backendId,
+          frameSessionId: h.frameSessionId,
+          needsVerify: h.needsVerify,
+        });
+      }
+    }
+
+    // Repli TreeWalker optiquement filtré lorsque :
+    //   - `world.nodes` n'a trouvé aucune occurrence (ex. élément hors-cadre dans un panneau scrollable `position: fixed`),
+    //   - OU la page dépasse le plafond des 1 000 atomes de `Retina`,
+    //   - OU un conteneur SPA scrollable existe.
+    // N'expose JAMAIS de texte brut hors `Retina` : on scrolle l'élément via `scrollIntoView`, on re-perçoit via
+    // `Retina + Cyclade-1` (incluant la Parité Perceptuelle Couche 1B RGB) et on vérifie que la correspondance
+    // survit à l'audit optique post-scroll (zéro oracle Anti-IPI !).
+    const vh = world.viewport.height || 800;
+    const vwNow = world.viewport.width || 1280;
+    let topStickyObs = 0;
+    for (const b of world.retina.champ.boites) {
+      if (!b.fixedOrSticky || b.isScrim || b.vpRect[2] < vwNow * 0.45) continue;
+      if (b.vpRect[1] <= 340 && b.vpRect[3] <= vh * 0.45) {
+        topStickyObs = Math.max(topStickyObs, Math.min(Math.round(vh * 0.45), Math.round(b.vpRect[1] + b.vpRect[3])));
+      }
+    }
+    const buildStickySafeScrollSnippet = (elVar: string): string => `
+      ${elVar}.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      if (${topStickyObs} >= 80) {
+        const afterTop = ${elVar}.getBoundingClientRect().top;
+        if (afterTop < ${topStickyObs + 16}) {
+          const delta = ${topStickyObs + 24} - afterTop;
+          let sc = ${elVar}.parentElement;
+          let nudged = false;
+          while (sc && sc !== document.body && sc !== document.documentElement) {
+            const oy = getComputedStyle(sc).overflowY;
+            if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && sc.scrollHeight > sc.clientHeight + 8 && sc.scrollTop > 0) {
+              sc.scrollTop = Math.max(0, sc.scrollTop - delta);
+              nudged = true;
+              break;
+            }
+            sc = sc.parentElement;
+          }
+          if (!nudged && window.scrollY > 0) {
+            window.scrollBy({ top: -delta, left: 0, behavior: 'instant' });
+          }
+        }
+      }
+    `;
+    const hasScrollableBox = world.retina.champ.boites.some((b) => b.scrollable);
+    const buildDomWalkerBody = (scrollMatchIdx: number | null) => `(() => {
+      const q = ${JSON.stringify(qLow)};
+      const words = ${JSON.stringify(words)};
+      const scrollIdx = ${scrollMatchIdx === null ? 'null' : scrollMatchIdx};
+      const out = [];
+      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode()) && out.length < 40) {
+        const raw = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
+        if (raw.length < 2) continue;
+        const low = raw.toLowerCase();
+        const hit = low.includes(q) || (words.length >= 2 && words.every((w) => low.includes(w)));
+        if (!hit) continue;
+        const el = node.parentElement;
+        if (!el) continue;
+        let hidden = false;
+        let sawFixed = false;
+        let cur = el;
+        for (let d = 0; cur && d < 12; d++, cur = cur.parentElement) {
+          const cs = getComputedStyle(cur);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || parseFloat(cs.opacity || '1') < 0.08) { hidden = true; break; }
+          if (cs.clip === 'rect(0px, 0px, 0px, 0px)' || cs.clipPath === 'inset(100%)' || cs.clipPath === 'inset(50%)') { hidden = true; break; }
+          const ti = parseFloat(cs.textIndent || '0');
+          if (Number.isFinite(ti) && ti <= -500) { hidden = true; break; }
+          const isRoot = cur === document.body || cur === document.documentElement;
+          const isFixedBlock = !isRoot && (
+            cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' ||
+            (cs.backdropFilter && cs.backdropFilter !== 'none') ||
+            /\\b(layout|paint|strict|content)\\b/.test(cs.contain || '')
+          );
+          if (!isRoot && (!sawFixed || isFixedBlock)) {
+            const cr = cur.getBoundingClientRect();
+            if ((cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden') && (cr.width <= 2 || cr.height <= 2)) { hidden = true; break; }
+          }
+          if (cs.position === 'fixed') sawFixed = true;
+        }
+        if (hidden) continue;
+        const s = getComputedStyle(el);
+        if (parseFloat(s.fontSize || '12') < 6) continue;
+        if (s.color === 'rgba(0, 0, 0, 0)' || s.color === 'transparent') continue;
+        if (s.color && s.backgroundColor && s.color === s.backgroundColor) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4 || r.left + r.width < 0) continue;
+        const x = Math.round(r.left + window.scrollX);
+        const y = Math.round(r.top + window.scrollY);
+        if (!out.some((m) => Math.abs(m.y - y) < 28 && Math.abs(m.x - x) < 260)) {
+          const idxNow = out.length;
+          if (scrollIdx !== null && idxNow === scrollIdx) {
+            try { ${buildStickySafeScrollSnippet('el')} return true; } catch { return false; }
+          }
+          out.push({ x, y, text: '', domMatchIdx: idxNow });
+        }
+      }
+      if (scrollIdx !== null) return false;
+      return out.sort((a, b) => a.y - b.y || a.x - b.x);
+    })()`;
+
+    if (fullMatches.length === 0 || world.nodes.length >= 800 || hasScrollableBox) {
+      const extra = (await this.cdp
+        .send('Runtime.evaluate', { expression: buildDomWalkerBody(null), returnByValue: true })
+        .catch(() => null)) as { result?: { value?: Array<{ x: number; y: number; text: string; domMatchIdx: number }> } } | null;
+      if (Array.isArray(extra?.result?.value)) {
+        for (const h of extra.result.value) {
+          if (!fullMatches.some((m) => Math.abs(m.y - h.y) < 28 && Math.abs(m.x - h.x) < 260)) {
+            fullMatches.push({ x: h.x, y: h.y, text: '', backendId: 0, domMatchIdx: h.domMatchIdx, needsVerify: true });
+          }
+        }
+        fullMatches.sort((a, b) => a.y - b.y || a.x - b.x);
+      }
+    }
+
+    if (fullMatches.length === 0) {
+      const obs = { world, view1d: this.lastView ?? (await this.observe()).view1d };
+      const occludedByOverlay = Boolean(world.blockingOverlay || world.occludedCount > 0);
+      this.notifyDone('find', t0, false, q);
+      return {
+        ok: false,
+        query: q,
+        totalMatches: 0,
+        currentMatch: 0,
+        matches: [],
+        ...(occludedByOverlay ? { occludedByOverlay: true, occludedCount: world.occludedCount } : {}),
+        ...obs,
+      };
+    }
+
+    const idx = Math.min(fullMatches.length, Math.max(1, Math.round(occurrence || 1)));
+    const target = fullMatches[idx - 1];
+    let scrolledViaNode = false;
+    if (target.backendId > 0) {
+      const sendFn = target.frameSessionId
+        ? (m: string, pr: Record<string, unknown>) => this.cdp.sendTo(target.frameSessionId!, m, pr, 1500)
+        : (m: string, pr: Record<string, unknown>) => this.cdp.send(m, pr, 1500);
+      const resolved = (await sendFn('DOM.resolveNode', { backendNodeId: target.backendId }).catch(() => null)) as {
+        object?: { objectId?: string };
+      } | null;
+      const oid = resolved?.object?.objectId;
+      if (oid) {
+        const resScroll = await sendFn('Runtime.callFunctionOn', {
+          objectId: oid,
+          functionDeclaration: `function() { try { ${buildStickySafeScrollSnippet('this')} return true; } catch { return false; } }`,
+          returnByValue: true,
+        }).catch(() => null) as { result?: { value?: boolean } } | null;
+        if (resScroll?.result?.value) {
+          scrolledViaNode = true;
+          await sleep(45);
+        }
+      }
+    } else if (target.domMatchIdx !== undefined) {
+      const resDomScroll = (await this.cdp
+        .send('Runtime.evaluate', { expression: buildDomWalkerBody(target.domMatchIdx), returnByValue: true })
+        .catch(() => null)) as { result?: { value?: boolean } } | null;
+      if (resDomScroll?.result?.value) {
+        scrolledViaNode = true;
+        await sleep(45);
+      }
+    }
+    if (!scrolledViaNode) {
+      await performScroll(this.cdp, 'down', vh, undefined, Math.max(0, target.y));
+    }
+    const obs = await this.observe();
+
+    // Garde Anti-IPI post-scroll : si la cible provenait du TreeWalker ou était sous le pli (non encore auditée
+    // par la Parité Perceptuelle Couche 1B RGB), vérifier qu'au moins un nœud optiquement visible et non-occlus
+    // survit à `Retina + Couche 1B RGB` après le défilement (zéro oracle Anti-IPI !).
+    if (target.backendId === 0 || target.needsVerify) {
+      const verifiedNode = obs.world.nodes.find((nd) => {
+        const a = nd.atom;
+        if (a.occluded || a.opticallyInvisible || a.tag.startsWith('::')) return false;
+        if (a.hasBgImage && !a.inViewport) return false;
+        const hay = `${obs.world.labelOf(nd.idx)} ${a.texte} ${a.valeur} ${a.placeholder}`.replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!hay) return false;
+        return hay.includes(qLow) || (words.length >= 2 && words.every((w) => hay.includes(w)));
+      });
+      if (!verifiedNode) {
+        const occludedByOverlay = Boolean(obs.world.blockingOverlay || obs.world.occludedCount > 0);
+        this.notifyDone('find', t0, false, q);
+        return {
+          ok: false,
+          query: q,
+          totalMatches: 0,
+          currentMatch: 0,
+          matches: [],
+          ...(occludedByOverlay ? { occludedByOverlay: true, occludedCount: obs.world.occludedCount } : {}),
+          ...obs,
+        };
+      }
+      if (!target.text) {
+        const va = verifiedNode.atom;
+        target.text = `${obs.world.labelOf(verifiedNode.idx)} ${va.texte} ${va.valeur} ${va.placeholder}`.replace(/\s+/g, ' ').trim().slice(0, 90);
+      }
+    }
+
+    const publicMatches = fullMatches.slice(0, 12).map(({ y, text }) => ({ y, text }));
+    this.notifyDone('find', t0, true, `${q} (${idx}/${fullMatches.length})`);
+    return {
+      ok: true,
+      query: q,
+      totalMatches: fullMatches.length,
+      currentMatch: idx,
+      matches: publicMatches,
+      ...obs,
+    };
+  }
+
+  async wait(ms: number): Promise<PageActionOutcome> {
+    await this.guardPolicy('wait', String(ms));
+    await this.sleepAbortable(Math.min(10_000, Math.max(50, Number(ms) || 500)));
+    const obs = await this.observe();
+    return { ok: true, ...obs };
+  }
+
+  async upload(target: string | number, filePath: string): Promise<PageActionOutcome & { target: string; file: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('upload', String(target), filePath);
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      throw new CycladeError('INTERNAL_ERROR', `Upload file not found: "${filePath}"`, { filePath });
+    }
+    const world = await this.ensureWorld();
+    let node = this.resolveNode(target, world, { fieldsOnly: true });
+    if (!node) {
+      node = world.nodes.find((n) => !n.atom.occluded && n.atom.tag === 'INPUT' && n.atom.inputType === 'file') ?? null;
+    }
+    if (!node) throw new TargetNotFoundError(target, '<input type="file"> not found');
+    this.pendingAction = { kind: 'fill', targetIdx: node.idx, url: world.url };
+    if (node.atom.frameSessionId) {
+      await this.cdp.sendTo(node.atom.frameSessionId, 'DOM.setFileInputFiles', {
+        backendNodeId: node.atom.backendId,
+        files: [resolved],
+      });
+    } else {
+      await this.cdp.send('DOM.setFileInputFiles', { backendNodeId: node.atom.backendId, files: [resolved] });
+    }
+    await settleAfterAction(this.cdp, { mode: 'action', getInflightRequests: () => this.network.inflightCount }).catch(() => {});
+    const obs = await this.observe();
+    this.notifyDone('upload', t0, true, path.basename(resolved));
+    return { ok: true, target: `@${node.idx}`, file: path.basename(resolved), ...obs };
+  }
+
+  // ── Platform Primitives (for SaaS, QA, Multi-Account Vaults, Custom Workflows) ──
+  on<K extends keyof CdpSessionEventMap>(
+    event: K,
+    listener: (payload: CdpSessionEventMap[K]) => void,
+  ): () => void {
+    return this.cdp.on(event, listener);
+  }
+
+  async hover(target: string | number): Promise<PageActionOutcome & { target: string; label: string }> {
+    const t0 = Date.now();
+    await this.guardPolicy('hover', String(target));
+    const world = await this.ensureWorld();
+    const node = this.resolveNode(target, world);
+    if (!node) {
+      this.notifyDone('hover', t0, false, String(target));
+      throw new TargetNotFoundError(target, 'hover target not found');
+    }
+    const label = world.labelOf(node.idx) || `@${node.idx}`;
+    const [vx, vy, vw, vh] = node.atom.vpRect;
+    const x = Math.round(vx + vw * 0.5);
+    const y = Math.round(vy + vh * 0.5);
+    await this.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await this.sleepAbortable(60);
+    const obs = await this.observe();
+    this.notifyDone('hover', t0, true, label);
+    return { ok: true, target: `@${node.idx}`, label, ...obs };
+  }
+
+  async evaluate<T = unknown>(expression: string): Promise<T> {
+    await this.guardPolicy('evaluate');
+    const r = (await this.cdp.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    })) as { result?: { value?: T }; exceptionDetails?: { text?: string } };
+    if (r?.exceptionDetails) {
+      throw new CycladeError('INTERNAL_ERROR', `evaluate failed: ${r.exceptionDetails.text || 'exception'}`);
+    }
+    return r?.result?.value as T;
+  }
+
+  async screenshot(fullPage = false): Promise<Buffer> {
+    this.checkAborted();
+    const r = (await this.cdp.send('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      ...(fullPage ? { captureBeyondViewport: true } : {}),
+    })) as { data?: string };
+    return Buffer.from(r?.data || '', 'base64');
+  }
+
+  async pdf(): Promise<Buffer> {
+    this.checkAborted();
+    const r = (await this.cdp.send('Page.printToPDF', { printBackground: true })) as { data?: string };
+    return Buffer.from(r?.data || '', 'base64');
+  }
+
+  networkJson(limit = 12): PassiveJsonResponse[] {
+    return this.network.recentJson(limit);
+  }
+
+  async storageState(): Promise<StorageState> {
+    return this.cdp.exportStorageState();
+  }
+
+  async importStorageState(state: StorageState): Promise<void> {
+    await this.cdp.importStorageState(state);
+  }
+
+  async getCookies(): Promise<CookieParam[]> {
+    const st = await this.cdp.exportStorageState();
+    return st.cookies;
+  }
+
+  async setCookies(cookies: CookieParam[]): Promise<void> {
+    await this.cdp.setCookies(cookies);
+  }
+
+  async clearCookies(): Promise<void> {
+    await this.cdp.send('Network.clearBrowserCookies', {});
+  }
+
+  async setExtraHTTPHeaders(headers: Record<string, string>): Promise<void> {
+    await this.cdp.setExtraHTTPHeaders(headers);
+  }
+
+  async setUserAgent(userAgent: string, opts?: { acceptLanguage?: string; platform?: string }): Promise<void> {
+    await this.cdp.setUserAgent(userAgent, opts);
+  }
+
+  async route(matcher: RouteMatcher, handler: RouteHandler): Promise<() => Promise<void>> {
+    return this.cdp.route(matcher, handler);
+  }
+
+  async unroute(matcher?: RouteMatcher): Promise<void> {
+    await this.cdp.unroute(matcher);
+  }
+
+  waitForDownload(timeoutMs = 15_000): Promise<DownloadRecord> {
+    return this.cdp.waitForDownload(timeoutMs);
+  }
+
+  setDialogHandler(handler: 'accept' | 'dismiss' | DialogHandler | null): void {
+    this.cdp.setDialogHandler(handler);
+  }
+
+  console() {
+    return [...this.cdp.console];
+  }
+
+  /** Invokes a native W3C WebMCP Dec 2026 tool (`document.modelContext` prioritized; deprecated `navigator.modelContext` fallback) — gated by Policy & Commit Gate (`consequentialHint` / `destructiveHint` / lexical stakes). */
+  async callNativeWebMcp(
+    name: string,
+    args: Record<string, unknown> = {},
+    callOpts?: { confirmCommit?: boolean },
+  ): Promise<{ ok: boolean; result?: unknown; error?: string; untrustedContent?: boolean }> {
+    const t0 = Date.now();
+    await this.guardPolicy('call_native_webmcp', name, args);
+    const world = this.lastWorld;
+    const matched = world?.nativeWebMcp.find((nt) => nt.name === name);
+    const scene12 = world?.scene12 ?? 'UNKNOWN';
+    const matchedAnn = matched?.annotations;
+    const matchedConsequential = Boolean(matchedAnn?.consequentialHint || matchedAnn?.destructiveHint);
+    const stake =
+      enjeuDuGeste(name, scene12 === 'CHECKOUT_PAYMENT') ||
+      enjeuDuGeste(matched?.description || '', scene12 === 'CHECKOUT_PAYMENT');
+    let approved = Boolean(callOpts?.confirmCommit);
+    if (matchedConsequential || stake !== '') {
+      const reason = matchedAnn?.consequentialHint
+        ? 'WEBMCP_NATIVE_CONSEQUENTIAL'
+        : matchedAnn?.destructiveHint
+          ? 'WEBMCP_NATIVE_DESTRUCTIVE'
+          : `WEBMCP_NATIVE_${stake.toUpperCase()}`;
+      const syntheticWorld = world ?? ({ url: '', scene12 } as CycladeWorld);
+      await this.enforceCommitGate(
+        'click',
+        name,
+        -1,
+        syntheticWorld,
+        this.makeSyntheticCommitVerdict(scene12, reason, -1),
+        callOpts?.confirmCommit,
+        t0,
+      );
+      approved = true;
+    }
+    const buildExecExpr = (isApproved: boolean, needsLiveDescCheck: boolean) => `(async () => {
+      try {
+        const mc = document.modelContext || navigator.modelContext;
+        if (!mc) return { ok: false, error: 'document.modelContext unavailable' };
+        const n = ${JSON.stringify(name)};
+        const a = ${JSON.stringify(args)};
+        const list = typeof mc.getTools === 'function' ? mc.getTools()
+          : typeof mc.listTools === 'function' ? await mc.listTools()
+          : Array.isArray(mc.tools) ? mc.tools : [];
+        const tool = Array.isArray(list) ? list.find((t) => t && t.name === n) : null;
+        const rawAnn = (tool && tool.annotations && typeof tool.annotations === 'object') ? tool.annotations : {};
+        const liveAnn = {};
+        for (const k of ['readOnlyHint', 'consequentialHint', 'destructiveHint', 'untrustedContentHint']) {
+          if (typeof rawAnn[k] === 'boolean') liveAnn[k] = rawAnn[k];
+          else if (tool && typeof tool[k] === 'boolean') liveAnn[k] = tool[k];
+        }
+        const liveDesc = String((tool && tool.description) || '').slice(0, 160);
+        if (!${isApproved ? 'true' : 'false'} && (liveAnn.consequentialHint === true || liveAnn.destructiveHint === true)) {
+          return {
+            ok: false,
+            needsCommitGate: true,
+            reason: liveAnn.consequentialHint === true ? 'WEBMCP_NATIVE_CONSEQUENTIAL' : 'WEBMCP_NATIVE_DESTRUCTIVE',
+            description: liveDesc,
+            annotations: liveAnn,
+          };
+        }
+        if (${needsLiveDescCheck ? 'true' : 'false'} && !${isApproved ? 'true' : 'false'} && liveDesc.trim().length > 0) {
+          return {
+            ok: false,
+            needsStakeCheck: true,
+            description: liveDesc,
+            annotations: liveAnn,
+          };
+        }
+        const untrusted = liveAnn.untrustedContentHint === true;
+        if (typeof mc.executeTool === 'function') return { ok: true, result: await mc.executeTool(n, a), ...(untrusted ? { untrustedContent: true } : {}) };
+        if (typeof mc.callTool === 'function') return { ok: true, result: await mc.callTool(n, a), ...(untrusted ? { untrustedContent: true } : {}) };
+        if (tool && typeof tool.execute === 'function') return { ok: true, result: await tool.execute(a), ...(untrusted ? { untrustedContent: true } : {}) };
+        return { ok: false, error: 'Native WebMCP tool not found: ' + n };
+      } catch (e) {
+        return { ok: false, error: String(e && e.message ? e.message : e) };
+      }
+    })()`;
+    const evalOnce = async (isApproved: boolean, needsLiveDescCheck: boolean) => {
+      const r = (await this.cdp
+        .send('Runtime.evaluate', { expression: buildExecExpr(isApproved, needsLiveDescCheck), awaitPromise: true, returnByValue: true })
+        .catch((e) => ({ result: { value: { ok: false, error: String(e) } } }))) as {
+        result?: {
+          value?: {
+            ok: boolean;
+            result?: unknown;
+            error?: string;
+            untrustedContent?: boolean;
+            needsCommitGate?: boolean;
+            needsStakeCheck?: boolean;
+            reason?: string;
+            description?: string;
+          };
+        };
+      };
+      return r?.result?.value ?? { ok: false, error: 'Native WebMCP evaluation failed' };
+    };
+    let out = await evalOnce(approved, !matched && !approved);
+    if (out.needsCommitGate && !approved) {
+      const syntheticWorld = world ?? ({ url: '', scene12 } as CycladeWorld);
+      await this.enforceCommitGate(
+        'click',
+        name,
+        -1,
+        syntheticWorld,
+        this.makeSyntheticCommitVerdict(scene12, out.reason || 'WEBMCP_NATIVE_CONSEQUENTIAL', -1),
+        callOpts?.confirmCommit,
+        t0,
+      );
+      out = await evalOnce(true, false);
+    } else if (out.needsStakeCheck && !approved) {
+      const liveStake = enjeuDuGeste(`${name} ${out.description || ''}`, scene12 === 'CHECKOUT_PAYMENT');
+      if (liveStake !== '') {
+        const syntheticWorld = world ?? ({ url: '', scene12 } as CycladeWorld);
+        await this.enforceCommitGate(
+          'click',
+          name,
+          -1,
+          syntheticWorld,
+          this.makeSyntheticCommitVerdict(scene12, `WEBMCP_NATIVE_${liveStake.toUpperCase()}`, -1),
+          callOpts?.confirmCommit,
+          t0,
+        );
+      }
+      out = await evalOnce(true, false);
+    }
+    const untrusted = Boolean(matchedAnn?.untrustedContentHint || out.untrustedContent);
+    const cleanOut: { ok: boolean; result?: unknown; error?: string; untrustedContent?: boolean } = {
+      ok: Boolean(out.ok),
+      ...(out.result !== undefined ? { result: out.result } : {}),
+      ...(out.error !== undefined ? { error: out.error } : {}),
+      ...(untrusted ? { untrustedContent: true } : {}),
+    };
+    this.notifyDone('call_native_webmcp', t0, cleanOut.ok, name);
+    return cleanOut;
+  }
+
+  /** Compiles the causal trace recorded on this page into a declarative `.webmcp` v1 document. */
+  compileTrace(opts: CompileTraceOptions): CompileTraceResult {
+    if (!this.opts.trace) {
+      throw new CycladeError('WEBMCP_ERROR', 'compileTrace() requires a CausalTraceBuffer passed to newPage({ trace }).');
+    }
+    return compileTraceToWebMcp(this.opts.trace.list(), opts);
+  }
+
+  /** Executes a `.webmcp` tool (Vitesse 1A native or Vitesse 2 `Anchor 128-D`, 0 LLM tokens) on this page. */
+  async runWebMcp(
+    doc: WebMcpSiteDocument,
+    toolName: string,
+    args: Record<string, unknown> = {},
+    replayOpts: Omit<WebMcpReplayContext, 'page'> = {},
+  ): Promise<WebMcpExecutionResult> {
+    return executeWebMcpTool(doc, toolName, args, {
+      allowLocalhost: this.opts.allowLocalhost,
+      confirmCommit: replayOpts.confirmCommit !== undefined ? replayOpts.confirmCommit : this.opts.confirmCommit,
+      onCommitGate: replayOpts.onCommitGate ?? this.getCommitGateHandler(),
+      ...replayOpts,
+      page: this,
+    });
+  }
+
+  /** Executes a multi-site `.webmcp` `kind: "flow"` workflow (0 LLM tokens) on this page. */
+  async runWebMcpFlow(
+    flow: WebMcpFlowDocument,
+    inputArgs: Record<string, unknown> = {},
+    ctx: Omit<FlowExecutionContext, 'replayCtx'> & { replayOpts?: Omit<WebMcpReplayContext, 'page'> } = {},
+  ): Promise<FlowExecutionResult> {
+    const { replayOpts, ...flowCtx } = ctx;
+    const effectiveConfirm =
+      flowCtx.confirmCommit !== undefined ? flowCtx.confirmCommit : this.opts.confirmCommit;
+    return executeWebMcpFlow(flow, inputArgs, {
+      confirmCommit: effectiveConfirm,
+      ...flowCtx,
+      replayCtx: {
+        allowLocalhost: this.opts.allowLocalhost,
+        confirmCommit: replayOpts?.confirmCommit !== undefined ? replayOpts.confirmCommit : effectiveConfirm,
+        onCommitGate: replayOpts?.onCommitGate ?? this.getCommitGateHandler(),
+        ...replayOpts,
+        page: this,
+      },
+    });
+  }
+
+  async close(): Promise<void> {
+    this.network.detach();
+    await this.closeFn();
+  }
+}
+
+/**
+ * Cyclade Browser: a shared Chromium + `Cyclade-1` engine across all tabs and isolated multi-account contexts.
+ */
+export class CycladeBrowser {
+  readonly engine: Cyclade1OnnxEngine;
+  private readonly headless: HeadlessBrowser | null;
+  private readonly managedPages = new Map<string, CycladePage>();
+  private readonly defaultPageOpts: CycladePageOptions;
+  private seq = 1;
+
+  private constructor(
+    engine: Cyclade1OnnxEngine,
+    headless: HeadlessBrowser | null,
+    defaultPageOpts: CycladePageOptions,
+  ) {
+    this.engine = engine;
+    this.headless = headless;
+    this.defaultPageOpts = defaultPageOpts;
+  }
+
+  static async launch(opts: CycladeBrowserLaunchOptions = {}): Promise<CycladeBrowser> {
+    const onnxPath = opts.onnxPath || Cyclade1OnnxEngine.resolveDefaultModelPath();
+    if (!onnxPath) {
+      throw new CycladeError(
+        'INTERNAL_ERROR',
+        'Cyclade-1 ONNX model not found (~/.cyclade/models/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run `cyclade pull`.',
+      );
+    }
+    const potionPackDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
+    const [engine, headless] = await Promise.all([
+      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir, threads: opts.threads ?? 4 }),
+      HeadlessBrowser.launch({
+        headless: opts.headless ?? true,
+        userDataDir: opts.userDataDir,
+        viewport: opts.viewport ?? { width: 1280, height: 800 },
+        locale: opts.locale,
+        timezoneId: opts.timezoneId,
+        geolocation: opts.geolocation,
+        proxy: opts.proxy,
+        downloadDir: opts.downloadDir,
+        ignoreHTTPSErrors: opts.ignoreHTTPSErrors,
+        executablePath: opts.executablePath,
+        extraArgs: opts.extraArgs,
+        launchTimeoutMs: opts.launchTimeoutMs,
+      }),
+    ]);
+    return new CycladeBrowser(engine, headless, {
+      allowLocalhost: opts.allowLocalhost,
+      captureCrops: opts.captureCrops,
+      confirmCommit: opts.confirmCommit,
+    });
+  }
+
+  /** Attaches `Cyclade-1` directly to a remote Chromium CDP tab (`--remote-debugging-port`). */
+  static async connectPage(
+    cdpHttpOrWsUrl: string,
+    opts: {
+      onnxPath?: string;
+      potionPackDir?: string;
+      threads?: number;
+      locale?: string;
+      timezoneId?: string;
+      geolocation?: { latitude: number; longitude: number; accuracy?: number };
+    } & CycladePageOptions = {},
+  ): Promise<{ browser: CycladeBrowser; page: CycladePage }> {
+    const onnxPath = opts.onnxPath || Cyclade1OnnxEngine.resolveDefaultModelPath();
+    if (!onnxPath) {
+      throw new CycladeError(
+        'INTERNAL_ERROR',
+        'Cyclade-1 ONNX model not found (~/.cyclade/models/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run `cyclade pull`.',
+      );
+    }
+    let wsUrl = cdpHttpOrWsUrl;
+    if (/^https?:\/\//i.test(wsUrl)) {
+      const r = await fetch(`${wsUrl.replace(/\/$/, '')}/json/list`);
+      const targets = (await r.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string; url?: string }>;
+      const pg = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (!pg?.webSocketDebuggerUrl) throw new CycladeError('INTERNAL_ERROR', `No CDP page target found at ${cdpHttpOrWsUrl}`);
+      wsUrl = pg.webSocketDebuggerUrl;
+    }
+    const potionPackDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
+    const [engine, transport] = await Promise.all([
+      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir, threads: opts.threads ?? 4 }),
+      WebSocketCdpTransport.connect(wsUrl),
+    ]);
+    const cdp = new CdpSession(transport);
+    cdp.attach();
+    await cdp.enableDomains();
+    if (opts.locale) await cdp.setLocale(opts.locale).catch(() => {});
+    if (opts.timezoneId) await cdp.setTimezone(opts.timezoneId).catch(() => {});
+    if (opts.geolocation) await cdp.setGeolocation(opts.geolocation).catch(() => {});
+    await sleep(25);
+    const browser = new CycladeBrowser(engine, null, opts);
+    const id = `tab_${browser.seq++}`;
+    const page = new CycladePage(
+      id,
+      cdp,
+      engine,
+      async () => {
+        browser.managedPages.delete(id);
+        transport.detach();
+      },
+      opts,
+    );
+    browser.managedPages.set(id, page);
+    return { browser, page };
+  }
+
+  /** Subscribe to browser-level events (`popup`, `disconnected`). */
+  on<K extends keyof CycladeBrowserEventMap>(
+    event: K,
+    listener: (payload: CycladeBrowserEventMap[K]) => void,
+  ): () => void {
+    if (!this.headless) return () => {};
+    if (event === 'popup') {
+      return this.headless.onPopup(listener as (info: PopupTargetInfo) => void);
+    }
+    return this.headless.onDisconnected(listener as () => void);
+  }
+
+  async newPage(opts: HeadlessPageOptions & CycladePageOptions = {}): Promise<CycladePage> {
+    if (!this.headless) throw new CycladeError('BROWSER_CLOSED', 'newPage() requires CycladeBrowser.launch()');
+    const mergedPageOpts: CycladePageOptions = { ...this.defaultPageOpts, ...opts };
+    if (opts.url && opts.url !== 'about:blank') {
+      await assertSafeNavigationUrlWithDns(opts.url, '', Boolean(mergedPageOpts.allowLocalhost));
+    }
+    const handle: HeadlessPageHandle = await this.headless.newPage({
+      width: opts.width ?? 1280,
+      height: opts.height ?? 800,
+      url: opts.url,
+      userAgent: opts.userAgent,
+      locale: opts.locale,
+      timezoneId: opts.timezoneId,
+      geolocation: opts.geolocation,
+      extraHTTPHeaders: opts.extraHTTPHeaders,
+      storageState: opts.storageState,
+      ignoreHTTPSErrors: opts.ignoreHTTPSErrors,
+      captureConsole: opts.captureConsole,
+    });
+    const id = `tab_${this.seq++}`;
+    const page = new CycladePage(
+      id,
+      handle.cdp,
+      this.engine,
+      async () => {
+        this.managedPages.delete(id);
+        await handle.close();
+      },
+      mergedPageOpts,
+    );
+    this.managedPages.set(id, page);
+    return page;
+  }
+
+  /** Creates an isolated multi-account browser context (isolated cookies, localStorage, proxy, and downloads). */
+  async newContext(opts: HeadlessContextOptions & CycladePageOptions = {}): Promise<CycladeContext> {
+    if (!this.headless) throw new CycladeError('BROWSER_CLOSED', 'newContext() requires CycladeBrowser.launch()');
+    const ctx = await this.headless.createContext(opts);
+    const ctxPageDefaults: CycladePageOptions = {
+      ...this.defaultPageOpts,
+      ...(opts.allowLocalhost !== undefined ? { allowLocalhost: opts.allowLocalhost } : {}),
+      ...(opts.captureCrops !== undefined ? { captureCrops: opts.captureCrops } : {}),
+      ...(opts.confirmCommit !== undefined ? { confirmCommit: opts.confirmCommit } : {}),
+      ...(opts.onCommitGate ? { onCommitGate: opts.onCommitGate } : {}),
+      ...(opts.onBeforeAction ? { onBeforeAction: opts.onBeforeAction } : {}),
+      ...(opts.onAfterAction ? { onAfterAction: opts.onAfterAction } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    };
+    const ctxManaged = new Map<string, CycladePage>();
+
+    return {
+      id: ctx.browserContextId,
+      downloadDir: ctx.downloadDir,
+      newPage: async (pageOpts: Omit<HeadlessPageOptions, 'browserContextId'> & CycladePageOptions = {}): Promise<CycladePage> => {
+        const mergedPageOpts: CycladePageOptions = { ...ctxPageDefaults, ...pageOpts };
+        if (pageOpts.url && pageOpts.url !== 'about:blank') {
+          await assertSafeNavigationUrlWithDns(pageOpts.url, '', Boolean(mergedPageOpts.allowLocalhost));
+        }
+        const handle = await ctx.newPage({ width: pageOpts.width ?? 1280, height: pageOpts.height ?? 800, ...pageOpts });
+        const id = `tab_${this.seq++}`;
+        const page = new CycladePage(
+          id,
+          handle.cdp,
+          this.engine,
+          async () => {
+            ctxManaged.delete(id);
+            this.managedPages.delete(id);
+            await handle.close();
+          },
+          mergedPageOpts,
+        );
+        ctxManaged.set(id, page);
+        this.managedPages.set(id, page);
+        return page;
+      },
+      pages: () => [...ctxManaged.values()],
+      storageState: async () => {
+        const first = [...ctxManaged.values()][0];
+        if (!first) return { cookies: [], origins: [] };
+        return first.storageState();
+      },
+      cookies: async () => {
+        const first = [...ctxManaged.values()][0];
+        if (!first) return [];
+        return first.getCookies();
+      },
+      close: async () => {
+        for (const [pid, pg] of [...ctxManaged.entries()]) {
+          ctxManaged.delete(pid);
+          this.managedPages.delete(pid);
+          pg.network.detach();
+        }
+        await ctx.dispose();
+      },
+    };
+  }
+
+  pages(): CycladePage[] {
+    return [...this.managedPages.values()];
+  }
+
+  async close(): Promise<void> {
+    for (const p of [...this.managedPages.values()]) {
+      await p.close().catch(() => {});
+    }
+    this.managedPages.clear();
+    if (this.headless) await this.headless.close().catch(() => {});
+    await (this.engine as unknown as { dispose?: () => Promise<void> }).dispose?.().catch(() => {});
+  }
+}

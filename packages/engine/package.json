@@ -1,0 +1,65 @@
+{
+  "name": "@cyclade/engine",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Cyclade AI-Native Browser Engine (Retina Anti-IPI + Cyclade-1 ONNX INT8 + Cyclade-1D + Hands + .webmcp)",
+  "homepage": "https://cyclade.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cyclade-ai/cyclade.git",
+    "directory": "packages/engine"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./retina": {
+      "types": "./dist/retina/index.d.ts",
+      "default": "./dist/retina/index.js"
+    },
+    "./brain": {
+      "types": "./dist/brain/index.d.ts",
+      "default": "./dist/brain/index.js"
+    },
+    "./lens": {
+      "types": "./dist/lens/index.d.ts",
+      "default": "./dist/lens/index.js"
+    },
+    "./hands": {
+      "types": "./dist/hands/index.d.ts",
+      "default": "./dist/hands/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
+    },
+    "./webmcp": {
+      "types": "./dist/webmcp/index.d.ts",
+      "default": "./dist/webmcp/index.js"
+    }
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@cyclade/cdp-core": "workspace:*",
+    "@cyclade/shared-types": "workspace:*",
+    "onnxruntime-node": "^1.31.1"
+  }
+}

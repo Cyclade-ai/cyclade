@@ -1,0 +1,36 @@
+{
+  "name": "@cyclade/shared-types",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Shared pure TypeScript contracts for Cyclade Browser Engine",
+  "homepage": "https://cyclade.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cyclade-ai/cyclade.git",
+    "directory": "packages/shared-types"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  }
+}

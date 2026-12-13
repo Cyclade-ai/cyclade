@@ -1,0 +1,45 @@
+Cyclade
+Copyright 2026 Cyclade Contributors
+
+This product includes software developed by the Cyclade project
+(https://cyclade.ai), licensed under the Apache License, Version 2.0.
+
+========================================================================
+Third-Party Notices & Attributions
+========================================================================
+
+1. minishlab/potion-multilingual-128M (Model2Vec)
+   Used as the multilingual subword tokenizer and static embedding source
+   for Cyclade-1's compact `potion101_32k` runtime vocabulary.
+   Source: https://huggingface.co/minishlab/potion-multilingual-128M
+   License: MIT License
+   Copyright (c) Minish Lab
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+2. Live-Web Benchmark References (benchmarks/)
+   - WebVoyager: references evaluation tasks from MinorJerry/WebVoyager (ACL 2024,
+     Apache-2.0) and magnitudedev/webvoyager (patched live-web evaluation tasks).
+   - Online-Mind2Web: references OSU-NLP-Group/Online-Mind2Web (Apache-2.0 / MIT
+     evaluation code and WebJudge criteria; gated dataset fetched via Hugging Face).
+   See `benchmarks/LICENSE` for benchmark code vs. dataset licensing details.
+
+3. Runtime Dependencies
+   - onnxruntime-node (Microsoft, MIT License)
+   - ws (Einar Otto Stangvik & contributors, MIT License)

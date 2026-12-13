@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "effective_date": "2026-12-08",
+  "currency": "USD",
+  "notes": "Published list pricing as of December 2026 for apples-to-apples direct API + managed browser cost accounting. Local CPU electricity/depreciation on developer hardware is reported separately as $0.00 marginal API cost.",
+  "llm_models": {
+    "claude-haiku-5-5": {
+      "input_per_1m_tokens": 0.10,
+      "output_per_1m_tokens": 0.50
+    },
+    "claude-sonnet-4-5": {
+      "input_per_1m_tokens": 3.00,
+      "output_per_1m_tokens": 15.00
+    },
+    "claude-sonnet-5-5": {
+      "input_per_1m_tokens": 3.00,
+      "output_per_1m_tokens": 15.00
+    },
+    "claude-3-5-sonnet-20241022": {
+      "input_per_1m_tokens": 3.00,
+      "output_per_1m_tokens": 15.00
+    },
+    "gpt-4o": {
+      "input_per_1m_tokens": 2.50,
+      "output_per_1m_tokens": 10.00
+    },
+    "gpt-4o-mini": {
+      "input_per_1m_tokens": 0.15,
+      "output_per_1m_tokens": 0.60
+    },
+    "glm-5-3-flash": {
+      "input_per_1m_tokens": 0.15,
+      "output_per_1m_tokens": 0.60
+    },
+    "cyclade-1-int8-local": {
+      "input_per_1m_tokens": 0.0,
+      "output_per_1m_tokens": 0.0
+    }
+  },
+  "browser_infra": {
+    "local_chromium": {
+      "usd_per_session_hour": 0.0
+    },
+    "browserbase_standard": {
+      "usd_per_session_hour": 0.12,
+      "notes": "Published Browserbase standard plan ($0.12/browser-hour = $0.002/min)"
+    }
+  }
+}

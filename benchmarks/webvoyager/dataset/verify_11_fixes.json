@@ -1,0 +1,72 @@
+{
+  "source": "magnitudedev/webvoyager (patchedTasks_2026dec, seed=2026)",
+  "count": 150,
+  "tasks": [
+    {
+      "web_name": "Amazon",
+      "id": "Amazon--35",
+      "ques": "Find a men's leather wallet on Amazon with RFID blocking, at least 6 card slots, and priced below $50. Check if it's available for FREE delivery.",
+      "web": "https://www.amazon.com/"
+    },
+    {
+      "web_name": "Coursera",
+      "id": "Coursera--14",
+      "ques": "Find a course on Coursera related to Introductory Project Management that includes modules on Agile methodology.",
+      "web": "https://www.coursera.org/"
+    },
+    {
+      "web_name": "Coursera",
+      "id": "Coursera--29",
+      "ques": "Browse the Coursera website and find the price required for one year of Coursera Plus. How much is the discount? Then list 3 companies that work with Coursera.",
+      "web": "https://www.coursera.org/"
+    },
+    {
+      "web_name": "ESPN",
+      "id": "ESPN--39",
+      "ques": "Check the New York Jets Depth Chart in the NFL section of ESPN and identify the players listed as injured in the 2ND position.",
+      "web": "https://www.espn.com/"
+    },
+    {
+      "web_name": "GitHub",
+      "id": "GitHub--10",
+      "ques": "If I start using Copilot Individual, how much US dollars will it cost per year and what features does it have?",
+      "web": "https://github.com/"
+    },
+    {
+      "web_name": "GitHub",
+      "id": "GitHub--33",
+      "ques": "Find Customer Stories on the GitHub page and list the 2 stories that appear on the web page.",
+      "web": "https://github.com/"
+    },
+    {
+      "web_name": "GitHub",
+      "id": "GitHub--37",
+      "ques": "List the 3 features mentioned in GitHub's Copilot product page.",
+      "web": "https://github.com/"
+    },
+    {
+      "web_name": "Google Flights",
+      "id": "Google Flights--9",
+      "ques": "Find a one way economy flight from Pune to New York in Jan. 15th and show me how long it will take for flight transfer.",
+      "web": "https://www.google.com/travel/flights/"
+    },
+    {
+      "web_name": "Google Map",
+      "id": "Google Map--31",
+      "ques": "First search New York's Central Park Zoo on Google Map, and then find the way to share the map. What is the generated sharing link?",
+      "web": "https://www.google.com/maps/"
+    },
+    {
+      "web_name": "Google Search",
+      "id": "Google Search--4",
+      "ques": "Show most played games in Steam. And tell me the number of players in In game at this time",
+      "web": "https://www.google.com/"
+    },
+    {
+      "web_name": "Wolfram Alpha",
+      "id": "Wolfram Alpha--10",
+      "ques": "Give the geomagnetic field on June 20, 2023 in Oslo.",
+      "web": "https://www.wolframalpha.com/"
+    }
+  ]
+}

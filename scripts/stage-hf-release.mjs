@@ -1,0 +1,129 @@
+#!/usr/bin/env node
+/**
+ * Stage a clean, self-contained Hugging Face release directory (`dist-hf/`) for `Cyclade-1`.
+ *
+ * Copies `MODEL_CARD.md` -> `dist-hf/README.md`, `LICENSE`, `NOTICE`, `MODEL_MANIFEST.json` ->
+ * `dist-hf/manifest.json`, and all verified artifacts from `~/.cyclade/models/` (failing closed
+ * if ANY file is missing or fails SHA-256 verification against `MODEL_MANIFEST.json`).
+ *
+ * Usage:
+ *   node scripts/stage-hf-release.mjs [--models-dir ~/.cyclade/models] [--out-dir dist-hf]
+ */
+
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function arg(flag, def = '') {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : def;
+}
+
+function sha256File(filePath) {
+  const h = crypto.createHash('sha256');
+  h.update(fs.readFileSync(filePath));
+  return h.digest('hex');
+}
+
+function main() {
+  const cycladeHome = process.env.CYCLADE_HOME || path.join(os.homedir(), '.cyclade');
+  const modelsDir = path.resolve(arg('--models-dir', path.join(cycladeHome, 'models')));
+  const outDir = path.resolve(ROOT, arg('--out-dir', 'dist-hf'));
+  const manifestPath = path.join(ROOT, 'MODEL_MANIFEST.json');
+
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Missing release manifest: ${manifestPath}`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
+    throw new Error('MODEL_MANIFEST.json contains no files');
+  }
+
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+
+  // 1. Copy root model card (YAML frontmatter README.md), legal notices, and manifest.json
+  // Rewrite repo-relative links in dist-hf/README.md so every link resolves cleanly on Hugging Face.
+  const modelCardSrc = path.join(ROOT, 'MODEL_CARD.md');
+  if (!fs.existsSync(modelCardSrc)) throw new Error('Missing required root file: MODEL_CARD.md');
+  const hfReadme = fs
+    .readFileSync(modelCardSrc, 'utf8')
+    .replace(/\]\(\.\/MODEL_MANIFEST\.json\)/g, '](./manifest.json)')
+    .replace(/\]\(\.\/docs\/assets\//g, '](./assets/')
+    .replace(/\]\(\.\/(benchmarks|docs)\//g, '](https://github.com/cyclade-ai/cyclade/blob/main/$1/');
+  fs.writeFileSync(path.join(outDir, 'README.md'), hfReadme, { encoding: 'utf8', mode: 0o644 });
+
+  const staticCopies = [
+    ['LICENSE', 'LICENSE'],
+    ['NOTICE', 'NOTICE'],
+    ['MODEL_MANIFEST.json', 'manifest.json'],
+  ];
+  for (const [srcRel, dstRel] of staticCopies) {
+    const src = path.join(ROOT, srcRel);
+    if (!fs.existsSync(src)) throw new Error(`Missing required root file: ${srcRel}`);
+    const dst = path.join(outDir, dstRel);
+    fs.copyFileSync(src, dst);
+    fs.chmodSync(dst, 0o644);
+  }
+
+  // 2. Copy & cryptographically verify every model artifact against MODEL_MANIFEST.json
+  const verified = [];
+  for (const entry of manifest.files) {
+    const rel = String(entry.path || '');
+    if (!rel || rel.includes('..') || path.isAbsolute(rel)) {
+      throw new Error(`Unsafe manifest path: ${rel}`);
+    }
+    const src = path.join(modelsDir, rel);
+    if (!fs.existsSync(src)) {
+      throw new Error(`Missing model artifact in ${modelsDir}: ${rel}`);
+    }
+    const actualSha = sha256File(src);
+    const actualBytes = fs.statSync(src).size;
+    if (actualSha !== String(entry.sha256).toLowerCase()) {
+      throw new Error(`SHA-256 mismatch on ${rel}: expected ${entry.sha256}, got ${actualSha}`);
+    }
+    if (typeof entry.bytes === 'number' && actualBytes !== entry.bytes) {
+      throw new Error(`Byte size mismatch on ${rel}: expected ${entry.bytes}, got ${actualBytes}`);
+    }
+    const dst = path.join(outDir, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+    fs.chmodSync(dst, 0o644);
+    verified.push({ path: rel, bytes: actualBytes, sha256: actualSha });
+  }
+
+  // 3. Copy English launch visuals referenced by dist-hf/README.md (skip *-fr.* localized decks)
+  const assetsSrc = path.join(ROOT, 'docs', 'assets');
+  let copiedAssets = 0;
+  if (fs.existsSync(assetsSrc)) {
+    const visualFiles = fs
+      .readdirSync(assetsSrc)
+      .filter((f) => /\.(png|svg|webp)$/i.test(f) && !/-fr\.(png|svg|webp)$/i.test(f));
+    if (visualFiles.length > 0) {
+      const assetsDst = path.join(outDir, 'assets');
+      fs.mkdirSync(assetsDst, { recursive: true });
+      for (const f of visualFiles) {
+        const dst = path.join(assetsDst, f);
+        fs.copyFileSync(path.join(assetsSrc, f), dst);
+        fs.chmodSync(dst, 0o644);
+        copiedAssets++;
+      }
+    }
+  }
+
+  console.log(`Staged Hugging Face release bundle -> ${outDir}`);
+  for (const v of verified) {
+    console.log(`  [VERIFIED] ${v.path} (${(v.bytes / 1048576).toFixed(2)} MB, sha256=${v.sha256.slice(0, 16)}...)`);
+  }
+  if (copiedAssets > 0) {
+    console.log(`  [ASSETS]   Copied ${copiedAssets} visual(s) from docs/assets/ -> assets/`);
+  }
+  console.log(`\nReady to upload (${verified.length} model artifacts + README.md/LICENSE/NOTICE/manifest.json):`);
+  console.log(`  hf upload cyclade-ai/cyclade-1 ${path.relative(ROOT, outDir)} . --repo-type model`);
+}
+
+main();

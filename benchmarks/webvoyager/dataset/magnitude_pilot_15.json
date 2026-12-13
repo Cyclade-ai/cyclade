@@ -1,0 +1,96 @@
+{
+  "source": "magnitudedev/webvoyager (patchedTasks_2026dec)",
+  "count": 15,
+  "tasks": [
+    {
+      "web_name": "Allrecipes",
+      "id": "Allrecipes--1",
+      "ques": "Find a recipe for a vegetarian lasagna that has at least a four-star rating and uses zucchini.",
+      "web": "https://www.allrecipes.com/"
+    },
+    {
+      "web_name": "Amazon",
+      "id": "Amazon--1",
+      "ques": "Search for women's golf polos in m size, priced between 50 to 75 dollars, and save the lowest priced among results.",
+      "web": "https://www.amazon.com/"
+    },
+    {
+      "web_name": "Apple",
+      "id": "Apple--4",
+      "ques": "How much does it cost to buy a Macbook pro, 16-inch, Apple M5 Max chip with 16-core CPU, 40-core GPU, 64GB unified memory, 1TB SSD.",
+      "web": "https://www.apple.com/"
+    },
+    {
+      "web_name": "ArXiv",
+      "id": "ArXiv--1",
+      "ques": "Search for the latest research papers on quantum computing submitted to ArXiv within the last two days.",
+      "web": "https://arxiv.org/"
+    },
+    {
+      "web_name": "BBC News",
+      "id": "BBC News--1",
+      "ques": "Read the latest health-related news article published on BBC News and summarize the key points discussed.",
+      "web": "https://www.bbc.com/news/"
+    },
+    {
+      "web_name": "Booking",
+      "id": "Booking--10",
+      "ques": "Find a well-reviewed hotel in Paris with available bookings suitable for a couple (2 adults) on Valentine's Day week, February 14-21, 2027, that offers free cancellation options.",
+      "web": "https://www.booking.com/"
+    },
+    {
+      "web_name": "Cambridge Dictionary",
+      "id": "Cambridge Dictionary--1",
+      "ques": "Find the pronunciation, definition, and a sample sentence for the word 'serendipity'.",
+      "web": "https://dictionary.cambridge.org/"
+    },
+    {
+      "web_name": "Coursera",
+      "id": "Coursera--1",
+      "ques": "Search for a beginner-level online course about Python programming, suitable for someone who has no programming experience on Coursera.",
+      "web": "https://www.coursera.org/"
+    },
+    {
+      "web_name": "ESPN",
+      "id": "ESPN--4",
+      "ques": "Check ESPN for the final scores of NBA games that were played yesterday.",
+      "web": "https://www.espn.com/"
+    },
+    {
+      "web_name": "GitHub",
+      "id": "GitHub--1",
+      "ques": "Search for an open-source repository for machine learning in Python, specifically focused on decision trees, updated within the last 2 days.",
+      "web": "https://github.com/"
+    },
+    {
+      "web_name": "Google Flights",
+      "id": "Google Flights--1",
+      "ques": "Show me the list of one-way flights on February 17, 2027 from Chicago to Paris.",
+      "web": "https://www.google.com/travel/flights/"
+    },
+    {
+      "web_name": "Google Map",
+      "id": "Google Map--1",
+      "ques": "Tell me one bus stop that is nearest to the intersection of main street and Amherst street in Altavista.",
+      "web": "https://www.google.com/maps/"
+    },
+    {
+      "web_name": "Google Search",
+      "id": "Google Search--1",
+      "ques": "Find Kevin Durant's bio",
+      "web": "https://www.google.com/"
+    },
+    {
+      "web_name": "Huggingface",
+      "id": "Huggingface--2",
+      "ques": "Discover three new and popular open-source NLP models for language translation released in the past month on Huggingface.",
+      "web": "https://huggingface.co/"
+    },
+    {
+      "web_name": "Wolfram Alpha",
+      "id": "Wolfram Alpha--2",
+      "ques": "Calculate 3^71 and retain 5 significant figures in scientific notation.",
+      "web": "https://www.wolframalpha.com/"
+    }
+  ]
+}

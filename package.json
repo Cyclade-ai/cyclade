@@ -1,0 +1,35 @@
+{
+  "name": "cyclade-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cyclade — AI-Native Web Browser Engine (Retina + Cyclade-1 + Cyclade-1D + .webmcp)",
+  "license": "Apache-2.0",
+  "bin": {
+    "cyclade": "./packages/mcp-server/cyclade-cli.mjs"
+  },
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "scripts": {
+    "sync-meta": "node -e \"const fs=require('fs');const raw='https://raw.githubusercontent.com/cyclade-ai/cyclade/main/docs/assets/';const readme=fs.readFileSync('README.md','utf8').replace(/\\]\\(\\.\\/docs\\/assets\\//g,']('+raw);for(const p of ['shared-types','cdp-core','engine','mcp-server']){fs.copyFileSync('LICENSE','packages/'+p+'/LICENSE');fs.copyFileSync('NOTICE','packages/'+p+'/NOTICE');fs.writeFileSync('packages/'+p+'/README.md',readme);}fs.copyFileSync('MODEL_MANIFEST.json','packages/mcp-server/MODEL_MANIFEST.json');\"",
+    "build": "tsc -b && pnpm --filter @cyclade/mcp run build && pnpm run sync-meta",
+    "clean": "tsc -b --clean && rm -rf packages/*/dist dist-hf dist-hf-benchmark",
+    "typecheck": "tsc -b && tsc --noEmit -p packages/shared-types/tsconfig.json && tsc --noEmit -p packages/cdp-core/tsconfig.json && tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p examples/tsconfig.json",
+    "test": "tsx --test tests/unit/*.test.ts",
+    "test:e2e": "tsx --test tests/e2e/*.test.ts",
+    "test:all": "pnpm test && pnpm test:e2e",
+    "stage:hf": "node scripts/stage-hf-release.mjs",
+    "stage:hf-benchmark": "node scripts/stage-hf-benchmark.mjs"
+  },
+  "devDependencies": {
+    "@cyclade/cdp-core": "workspace:*",
+    "@cyclade/engine": "workspace:*",
+    "@cyclade/shared-types": "workspace:*",
+    "@types/node": "^20.17.10",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "ws": "^8.18.0"
+  }
+}

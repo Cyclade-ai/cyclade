@@ -1,0 +1,103 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+dist-hf/
+dist-hf-benchmark/
+out/
+*.tsbuildinfo
+coverage/
+artifacts/
+tmp/
+*.log
+*.bak
+*.bak.*
+
+# OS & editor files
+.DS_Store
+**/.DS_Store
+.claude/
+.playwright-mcp/
+
+# Environment & secrets (never commit real secrets!)
+.env
+.env.*
+!.env.example
+
+# Python caches & virtualenvs
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+benchmarks/**/sdks/.venv/
+benchmarks/**/sdks/node_modules/
+
+# Internal ML training factory, datasets, binary artifacts & ONNX runtime profiles
+data/
+ml/
+ml/train/runs/
+ml/train/artifacts/
+onnxruntime_profile*.json
+
+# Internal design mockups (not part of public SDK/engine repo)
+design/
+
+# Heavy benchmark screenshots & scratch/pilot/iterative runs
+**/screenshots/
+benchmarks/**/results/pilot_*
+benchmarks/**/results/smoke_*
+benchmarks/**/results/verify_*
+benchmarks/**/results/hard_stress_*
+benchmarks/**/results/audit_smoke_*
+benchmarks/**/results/qa_real*
+benchmarks/**/results/_preflight_*
+benchmarks/**/results/engine_v2_*
+benchmarks/**/results/webvoyager_*_pure_iter*
+benchmarks/**/results/magnitude_flights_check_*
+benchmarks/**/results/magnitude_pilot_*
+benchmarks/**/results/wave2b_*
+benchmarks/**/results/wave2c_*
+benchmarks/**/results/real100_*
+benchmarks/**/results/real_sites_*
+benchmarks/**/results/leakage_audit_*
+**/leakage_audit.json
+benchmarks/cyclade-webbench/dataset/real_100_cases.json
+benchmarks/cyclade-webbench/dataset/real_120_v2_cases.json
+benchmarks/cyclade-webbench/scripts/
+benchmarks/cyclade-webbench/cyclade_extractor_server.mjs
+benchmarks/cyclade-webbench/cyclade_ir.py
+benchmarks/cyclade-webbench/cyclade_runtime.py
+benchmarks/cyclade-webbench/adapters/cyclade1_local.py
+benchmarks/cyclade-webbench/results/official_real150_v25_*
+benchmarks/cyclade-webbench/results/official_playwright_real100/
+benchmarks/cyclade-webbench/results/official_real100_v1_haiku55/
+benchmarks/cyclade-webbench/results/live_oracle_audit_100.json
+benchmarks/webvoyager/results/webvoyager_100_cyclade_v2/
+benchmarks/webvoyager/results/magnitude_150_cyclade_haiku/
+benchmarks/webvoyager/results/magnitude_150_cyclade_v5_sonnet/
+benchmarks/webvoyager/results/magnitude_150_cyclade_v5_sonnet_cli/
+
+# Gated Online-Mind2Web dataset, superseded Run 1 & raw per-task shard traces (fetch via benchmarks/online-mind2web/fetch_dataset.py)
+benchmarks/online-mind2web/dataset/
+benchmarks/online-mind2web/results/official_om2w_300_cyclade_v5_sonnet_cli/
+benchmarks/online-mind2web/results/verify*/
+benchmarks/online-mind2web/results/*/shard*/
+**/shard_*/
+benchmarks/online-mind2web/results/*/traces_*.jsonl
+benchmarks/online-mind2web/results/*/judged_*.jsonl
+
+# Internal archive & swarm coordination ledger (not part of public release)
+internal/
+docs/SWARM_MASTER_LEDGER.md
+
+# Localized French marketing visuals (kept locally for site/decks; English visuals live in docs/assets/)
+docs/assets/*-fr.png
+docs/assets/*-fr.svg
+
+# Marketing site lives in its own repository
+site/
+benchmarks/webvoyager/dataset/*_shard*.json
+benchmarks/webvoyager/results/webvoyager_100_official/
+benchmarks/webvoyager/results/**/shard*/
+benchmarks/webvoyager/results/**/traces_*.jsonl
+benchmarks/webvoyager/results/**/judged_*.jsonl
+benchmarks/online-mind2web/results/official_om2w_300_cyclade_v5_run2/
+benchmarks/webvoyager/results/magnitude_150_cyclade_v5_sonnet_cli_v2/

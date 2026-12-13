@@ -1,0 +1,57 @@
+{
+  "name": "@cyclade/mcp",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "description": "Cyclade Browser CLI & thin MCP adapter (Retina + Cyclade-1 + Cyclade-1D + .webmcp)",
+  "homepage": "https://cyclade.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cyclade-ai/cyclade.git",
+    "directory": "packages/mcp-server"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./cyclade-mcp.mjs",
+  "types": "./cyclade-mcp.d.ts",
+  "exports": {
+    ".": {
+      "types": "./cyclade-mcp.d.ts",
+      "import": "./cyclade-mcp.mjs"
+    },
+    "./cli": "./cyclade-cli.mjs",
+    "./auto-config": "./auto-config.mjs",
+    "./model-pull": "./model-pull.mjs",
+    "./peek-window": "./peek-window.mjs"
+  },
+  "bin": {
+    "mcp": "./cyclade-cli.mjs",
+    "cyclade": "./cyclade-cli.mjs",
+    "cyclade-mcp": "./cyclade-mcp.mjs"
+  },
+  "files": [
+    "cyclade-cli.mjs",
+    "cyclade-mcp.mjs",
+    "cyclade-mcp.d.ts",
+    "peek-window.mjs",
+    "auto-config.mjs",
+    "model-pull.mjs",
+    "MODEL_MANIFEST.json",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node --check cyclade-mcp.mjs && node --check cyclade-cli.mjs && node --check auto-config.mjs && node --check peek-window.mjs && node --check model-pull.mjs"
+  },
+  "dependencies": {
+    "@cyclade/cdp-core": "workspace:*",
+    "@cyclade/engine": "workspace:*",
+    "@cyclade/shared-types": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20.18.0"
+  }
+}

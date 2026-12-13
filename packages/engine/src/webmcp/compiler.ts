@@ -1,0 +1,534 @@
+/**
+ * Compilateur Conversationnel `CausalTraceBuffer → .webmcp v1` (`docs/03 §6`).
+ *
+ * Enregistre chaque geste vérifié effectué dans `CycladePage`,
+ * puis le compile en un fichier `.webmcp` v1 100 % déclaratif :
+ *   1. Dead-Branch Pruning : élague les essais ratés, les retries et les fermetures de bandeaux cookies
+ *      (remplacés par `obstacles: { autoDismiss: true }`).
+ *   2. Paramétrage automatique & Purge absolue des secrets : remplace les valeurs correspondant à
+ *      `sampleInputs` par `{{input.<key>}}` et purge tout secret/mot de passe en `{{secret:<alias>}}`.
+ *   3. Détection automatique des `fastPaths` Vitesse 1 (`document.modelContext` natif ou GET Amont).
+ *   4. Inférence de la frontière `commit` (Cyclade-1 `COMMIT_ACTION` / `COMMIT_CTA` ou mutation HTTP).
+ *   5. Enrichissement intelligent d'un `kind: "site"` existant (ajoute/met à jour l'outil dans `tools[]`).
+ */
+
+import {
+  WEBMCP_SCHEMA_URL,
+  WEBMCP_SPEC_VERSION,
+  computeWebMcpIntegrity,
+  isSensitiveFieldLabel,
+  sanitizeSecretValue,
+  validateWebMcpDocument,
+  type SemanticAnchor,
+  type WebMcpActStep,
+  type WebMcpExtractStep,
+  type WebMcpFillFormStep,
+  type WebMcpSiteDocument,
+  type WebMcpStep,
+  type WebMcpToolDefinition,
+  type WebMcpToolFastPaths,
+} from './schema';
+
+export interface RecordedTraceEntry {
+  ts: number;
+  kind: 'goto' | 'click' | 'fill' | 'fill_form' | 'search' | 'dismiss_obstacle' | 'extract' | 'webmcp_native';
+  url: string;
+  origin: string;
+  succeeded: boolean;
+  /** Cible / ancre sémantique enrichie (avec vecteur Cyclade-1 `anchor128`). */
+  anchor?: SemanticAnchor;
+  /** Champs d'un `fill_form` multi-vagues. */
+  formFields?: Array<{
+    targetKey: string;
+    value: string | number | boolean;
+    anchor: SemanticAnchor;
+  }>;
+  /** Valeur simple (`fill`, `search`, `select`, `toggle`). */
+  value?: string | number | boolean;
+  /** Vrai si Cyclade-1 (`COMMIT_ACTION` / `COMMIT_CTA`) ou soumission irréversible détectée. */
+  commit?: boolean;
+  /** Preuve observée après l'action (texte / URL / deltas). */
+  afterUrl?: string;
+  afterTextHint?: string;
+  /** Fast-path Vitesse 1 observé (outil W3C `document.modelContext` ou endpoint GET Amont). */
+  nativeWebMcpTool?: { toolName: string; args?: Record<string, unknown> };
+  amontGetEndpoint?: string;
+  extractKeys?: string[];
+  extractSample?: Record<string, unknown>;
+}
+
+/** Tampon de trace causale par session (enregistre uniquement les faits vérifiés). */
+export class CausalTraceBuffer {
+  private entries: RecordedTraceEntry[] = [];
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = 200) {
+    this.maxEntries = maxEntries;
+  }
+
+  record(entry: Omit<RecordedTraceEntry, 'ts' | 'origin'> & { ts?: number; origin?: string }): void {
+    let origin = entry.origin || '';
+    if (!origin && entry.url) {
+      try { origin = new URL(entry.url).origin; } catch { origin = ''; }
+    }
+    this.entries.push({
+      ...entry,
+      ts: entry.ts ?? Date.now(),
+      origin,
+    });
+    if (this.entries.length > this.maxEntries) {
+      this.entries.splice(0, this.entries.length - this.maxEntries);
+    }
+  }
+
+  list(): RecordedTraceEntry[] {
+    return [...this.entries];
+  }
+
+  clear(): void {
+    this.entries = [];
+  }
+
+  size(): number {
+    return this.entries.length;
+  }
+}
+
+export interface CompileTraceOptions {
+  /** Nom canonique de l'outil (`^[a-z0-9_]{1,48}$`, ex. `search_products`, `submit_quote`). */
+  name: string;
+  /** Titre humain lisible. */
+  title?: string;
+  /** Description pour les LLM (MCP `tools/list`). */
+  description: string;
+  /** ID site explicite (sinon dérivé en notation inversée, ex. `fr.secourspopulaire`). */
+  siteId?: string;
+  /** Valeurs d'exemple passées durant la trace à paramétrer automatiquement en `{{input.<key>}}`. */
+  sampleInputs?: Record<string, string | number | boolean>;
+  /** Clés de sortie attendues si une étape d'extraction est présente. */
+  outputKeys?: string[];
+  /** Si fourni, enrichit ce fichier `kind: "site"` existant au lieu d'en créer un nouveau. */
+  existingSite?: WebMcpSiteDocument | null;
+  /** Version du modèle neural ayant produit les ancres (`cyclade-1`). */
+  modelVersion?: string;
+  /** Requiert authentification session utilisateur ? */
+  requiresAuth?: boolean;
+  /** Explicit opt-in required to overwrite an Ed25519-signed existing `.webmcp` document. */
+  allowOverwriteSigned?: boolean;
+  /** Explicit opt-in required to merge new foreign origins into an existing `.webmcp` document. */
+  allowOriginMerge?: boolean;
+}
+
+export interface CompileTraceResult {
+  doc: WebMcpSiteDocument;
+  tool: WebMcpToolDefinition;
+  prunedSteps: number;
+  parameterizedInputs: string[];
+  hasCommitGate: boolean;
+  enrichedExisting: boolean;
+}
+
+export function deriveSiteIdFromOrigin(originOrUrl: string): string {
+  try {
+    const host = new URL(originOrUrl).hostname.toLowerCase().replace(/^www\./, '');
+    if (host === '127.0.0.1' || host === 'localhost') return 'local.dev';
+    const parts = host.split('.').filter(Boolean);
+    if (parts.length >= 2) {
+      return parts.reverse().join('.').replace(/[^a-z0-9._-]/g, '-');
+    }
+    return host.replace(/[^a-z0-9._-]/g, '-');
+  } catch {
+    return 'web.site';
+  }
+}
+
+function normalizeToolName(raw: string): string {
+  const clean = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return clean || 'web_action';
+}
+
+function slugifyParamKey(hint: string, fallback: string): string {
+  const clean = String(hint || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 32);
+  return clean.length >= 2 ? clean : fallback;
+}
+
+function parameterizeValue(
+  raw: string | number | boolean,
+  fieldHint: string,
+  sampleInputs: Record<string, string | number | boolean>,
+  matchedKeys: Set<string>,
+  autoParams?: Map<string, { defaultVal: string | number | boolean; label: string }>,
+): string | number | boolean {
+  const rawStr = String(raw);
+  // 1. Correspondance exacte avec un sampleInput → paramétrer en `{{input.<key>}}`
+  for (const [k, sampleVal] of Object.entries(sampleInputs)) {
+    const sv = String(sampleVal);
+    if (sv.length > 0 && rawStr === sv) {
+      matchedKeys.add(k);
+      return `{{input.${k}}}`;
+    }
+  }
+  // 2. Purge absolue des secrets littéraux
+  if (typeof raw === 'string') {
+    const sanitized = sanitizeSecretValue(raw, fieldHint);
+    if (sanitized !== raw) return sanitized;
+  }
+  // 3. Auto-paramétrage intelligent (lorsqu'aucun `sampleInputs` explicite n'a été passé) :
+  //    expose automatiquement chaque champ rempli/cherché en `{{input.<slug>}}` avec sa valeur par défaut !
+  if (autoParams && Object.keys(sampleInputs).length === 0 && !isSensitiveFieldLabel(fieldHint) && rawStr.length > 0) {
+    let key = slugifyParamKey(fieldHint, 'input_value');
+    if (autoParams.has(key)) {
+      let n = 2;
+      while (autoParams.has(`${key}_${n}`)) n++;
+      key = `${key}_${n}`;
+    }
+    autoParams.set(key, { defaultVal: raw, label: fieldHint || key });
+    matchedKeys.add(key);
+    return `{{input.${key}}}`;
+  }
+  return raw;
+}
+
+function inferJsonSchemaType(v: unknown): string {
+  if (typeof v === 'number') return Number.isInteger(v) ? 'integer' : 'number';
+  if (typeof v === 'boolean') return 'boolean';
+  return 'string';
+}
+
+export function compileTraceToWebMcp(
+  traceEntries: RecordedTraceEntry[],
+  opts: CompileTraceOptions,
+): CompileTraceResult {
+  const toolName = normalizeToolName(opts.name);
+  const sampleInputs = opts.sampleInputs ?? {};
+  const matchedInputKeys = new Set<string>();
+  const autoParams = new Map<string, { defaultVal: string | number | boolean; label: string }>();
+
+  // 1. Dead-Branch Pruning : ne garder que les étapes réussies et utiles (ignorer obstacles cookies auto-gérés)
+  // Si la trace contient plusieurs `goto` d'entrée (ex. sessions exploratoires précédentes dans cycladed),
+  // ne retenir que la séquence depuis le DERNIER `goto` suivi d'actions utiles !
+  let startIdx = 0;
+  for (let i = traceEntries.length - 1; i >= 0; i--) {
+    if (traceEntries[i].succeeded && traceEntries[i].kind === 'goto') {
+      const hasFollowUp = traceEntries.slice(i + 1).some((x) => x.succeeded && x.kind !== 'dismiss_obstacle' && x.kind !== 'goto');
+      if (hasFollowUp) {
+        startIdx = i;
+        break;
+      }
+    }
+  }
+  const scopedEntries = traceEntries.slice(startIdx);
+  let prunedSteps = startIdx;
+  const validEntries: RecordedTraceEntry[] = [];
+  let sawObstacle = false;
+
+  for (const e of scopedEntries) {
+    if (!e.succeeded) {
+      prunedSteps++;
+      continue;
+    }
+    if (e.kind === 'dismiss_obstacle') {
+      sawObstacle = true;
+      prunedSteps++;
+      continue;
+    }
+    validEntries.push(e);
+  }
+
+  if (validEntries.length === 0) {
+    throw new Error('Impossible de compiler un .webmcp : aucune action vérifiée réussie dans la trace.');
+  }
+
+  // Origines uniques traversées
+  const traceOrigins = new Set<string>();
+  for (const e of validEntries) {
+    if (e.origin && /^https?:\/\//i.test(e.origin)) traceOrigins.add(e.origin);
+  }
+  const originsSet = new Set<string>(traceOrigins);
+  if (opts.existingSite) {
+    if (opts.existingSite.signature && !opts.allowOverwriteSigned) {
+      throw new Error(
+        `Refused to modify Ed25519-signed .webmcp document "${opts.existingSite.id}" without allowOverwriteSigned`,
+      );
+    }
+    const existingLower = new Set(opts.existingSite.origins.map((o) => o.toLowerCase()));
+    if (!opts.allowOriginMerge) {
+      for (const o of traceOrigins) {
+        if (!existingLower.has(o.toLowerCase())) {
+          throw new Error(
+            `Refused to merge foreign origin "${o}" into existing .webmcp document "${opts.existingSite.id}"`,
+          );
+        }
+      }
+    }
+    for (const o of opts.existingSite.origins) originsSet.add(o);
+  }
+  const origins = [...originsSet];
+  if (origins.length === 0) {
+    throw new Error('Impossible de compiler un .webmcp : aucune origine http(s) valide trouvée.');
+  }
+
+  // URL d'entrée = premier `goto` réussi (ou première URL observée)
+  const firstGoto = validEntries.find((e) => e.kind === 'goto' && e.url);
+  const entryUrl = firstGoto?.url || validEntries[0].url;
+
+  // 2. Construire les étapes déclaratives `.webmcp` + détecter `fastPaths` + `commit`
+  const steps: WebMcpStep[] = [];
+  const fastPaths: WebMcpToolFastPaths = { nativeWebMcp: null, amontApi: null };
+  let hasCommitGate = false;
+  let stepCounter = 1;
+
+  for (const e of validEntries) {
+    if (e.kind === 'goto') {
+      // Le premier goto est le point d'entrée `entry.url` ; on ignore les goto redondants identiques
+      if (e.url === entryUrl && steps.length === 0) continue;
+      continue;
+    }
+
+    if (e.kind === 'webmcp_native' && e.nativeWebMcpTool) {
+      fastPaths.nativeWebMcp = { toolName: e.nativeWebMcpTool.toolName };
+      continue;
+    }
+
+    if (e.kind === 'click' && e.anchor) {
+      if (e.commit) hasCommitGate = true;
+      const step: WebMcpActStep = {
+        id: `step_${stepCounter++}_click`,
+        kind: 'act',
+        action: 'click',
+        anchor: e.anchor,
+        ...(e.commit ? { commit: true } : {}),
+        ...(e.afterTextHint ? { expect: { textContainsAny: [e.afterTextHint.slice(0, 60)] } } : {}),
+      };
+      steps.push(step);
+      continue;
+    }
+
+    if ((e.kind === 'fill' || e.kind === 'search') && e.anchor) {
+      const val = parameterizeValue(
+        e.value ?? '',
+        e.kind === 'search' ? (e.anchor.label || 'query') : e.anchor.label,
+        sampleInputs,
+        matchedInputKeys,
+        autoParams,
+      );
+      const step: WebMcpActStep = {
+        id: `step_${stepCounter++}_${e.kind}`,
+        kind: 'act',
+        action: 'fill',
+        anchor: e.anchor,
+        value: val,
+      };
+      steps.push(step);
+      if (e.kind === 'search') {
+        steps.push({
+          id: `step_${stepCounter++}_submit_search`,
+          kind: 'act',
+          action: 'press_enter',
+          anchor: e.anchor,
+        });
+      }
+      continue;
+    }
+
+    if (e.kind === 'fill_form' && e.formFields && e.formFields.length > 0) {
+      if (e.commit) hasCommitGate = true;
+      const fields = e.formFields.map((f) => ({
+        anchor: f.anchor,
+        value: parameterizeValue(f.value, f.anchor.label || f.targetKey, sampleInputs, matchedInputKeys, autoParams),
+      }));
+      const step: WebMcpFillFormStep = {
+        id: `step_${stepCounter++}_fill_form`,
+        kind: 'fill_form',
+        multiWave: true,
+        fields,
+        ...(e.anchor ? { submit: true, submitAnchor: e.anchor } : {}),
+        ...(e.commit ? { commit: true } : {}),
+      };
+      steps.push(step);
+      continue;
+    }
+
+    if (e.kind === 'extract') {
+      if (e.amontGetEndpoint && !fastPaths.amontApi) {
+        fastPaths.amontApi = {
+          method: 'GET',
+          urlTemplate: e.amontGetEndpoint,
+          collectionIndex: 0,
+        };
+      }
+      const keys = opts.outputKeys?.length ? opts.outputKeys : (e.extractKeys?.length ? e.extractKeys : ['items']);
+      const fields: WebMcpExtractStep['fields'] = {};
+      for (const k of keys) {
+        fields[k] = {
+          sources: [
+            { kind: 'amont', amontField: k },
+            { kind: 'semantic', label: k },
+          ],
+          parseAs: k === 'items' ? 'array' : 'string',
+        };
+      }
+      steps.push({
+        id: `step_${stepCounter++}_extract`,
+        kind: 'extract',
+        fields,
+      });
+    }
+  }
+
+  // 3. Générer `inputSchema` et `outputSchema` JSON Schema 2026
+  const inputProperties: Record<string, Record<string, unknown>> = {};
+  const requiredInputs: string[] = [];
+  for (const [k, v] of Object.entries(sampleInputs)) {
+    if (isSensitiveFieldLabel(k)) continue; // Les secrets passent par {{secret:alias}}, jamais par inputSchema en clair
+    inputProperties[k] = {
+      type: inferJsonSchemaType(v),
+      description: `Paramètre "${k}"`,
+    };
+    if (matchedInputKeys.has(k)) requiredInputs.push(k);
+  }
+  for (const [k, meta] of autoParams.entries()) {
+    if (inputProperties[k] || isSensitiveFieldLabel(k)) continue;
+    inputProperties[k] = {
+      type: inferJsonSchemaType(meta.defaultVal),
+      description: meta.label,
+      default: meta.defaultVal,
+    };
+  }
+
+  const inputSchema: Record<string, unknown> = {
+    type: 'object',
+    properties: inputProperties,
+    ...(requiredInputs.length > 0 ? { required: requiredInputs } : {}),
+  };
+
+  const extractWithSample = validEntries.find((e) => e.kind === 'extract' && e.extractSample);
+  const outputKeys = opts.outputKeys ?? (extractWithSample ? ['items'] : []);
+  const outputSchema: Record<string, unknown> | undefined =
+    outputKeys.length > 0
+      ? {
+          type: 'object',
+          properties: Object.fromEntries(
+            outputKeys.map((k) => {
+              if (k === 'items' && extractWithSample?.extractSample) {
+                const itemProps = Object.fromEntries(
+                  Object.entries(extractWithSample.extractSample)
+                    .filter(([, v]) => v !== null && v !== undefined)
+                    .slice(0, 16)
+                    .map(([ik, iv]) => [ik, { type: inferJsonSchemaType(iv) }]),
+                );
+                return [k, { type: 'array', items: { type: 'object', properties: itemProps } }];
+              }
+              return [k, { type: k === 'items' ? 'array' : 'string' }];
+            }),
+          ),
+        }
+      : undefined;
+
+  const tool: WebMcpToolDefinition = {
+    name: toolName,
+    ...(opts.title ? { title: opts.title } : {}),
+    description: opts.description.trim() || `Outil compilé ${toolName}`,
+    requiresAuth: Boolean(opts.requiresAuth),
+    annotations: {
+      readOnlyHint: !hasCommitGate && steps.every((s) => s.kind === 'extract' || s.kind === 'wait' || (s.kind === 'act' && !s.commit)),
+      destructiveHint: hasCommitGate,
+      consequentialHint: hasCommitGate,
+      idempotentHint: !hasCommitGate,
+      openWorldHint: false,
+    },
+    inputSchema,
+    ...(outputSchema ? { outputSchema } : {}),
+    fastPaths,
+    entry: { kind: 'url', url: entryUrl },
+    steps,
+  };
+
+  // 4. Enrichir un `site` existant OU créer un nouveau document `kind: "site"`
+  let doc: WebMcpSiteDocument;
+  let enrichedExisting = false;
+
+  if (opts.existingSite) {
+    enrichedExisting = true;
+    const otherTools = opts.existingSite.tools.filter((t) => t.name !== tool.name);
+    const nextPatch = bumpPatchVersion(opts.existingSite.version);
+    const { signature: _staleSig, ...existingUnsigned } = opts.existingSite;
+    void _staleSig;
+    doc = {
+      ...existingUnsigned,
+      version: nextPatch,
+      origins,
+      obstacles: {
+        autoDismiss: opts.existingSite.obstacles?.autoDismiss ?? true,
+        prefer: opts.existingSite.obstacles?.prefer ?? 'reject',
+      },
+      tools: [...otherTools, tool],
+      compilation: {
+        compilerVersion: 'cyclade-1.0',
+        modelVersion: opts.modelVersion || 'cyclade-1',
+        certifiedByDryRun: false,
+        compiledAt: new Date().toISOString(),
+      },
+    };
+  } else {
+    const siteId = opts.siteId || deriveSiteIdFromOrigin(origins[0]);
+    const hostTitle = (() => {
+      try { return new URL(origins[0]).hostname.replace(/^www\./, ''); } catch { return siteId; }
+    })();
+    doc = {
+      $schema: WEBMCP_SCHEMA_URL,
+      specVersion: WEBMCP_SPEC_VERSION,
+      kind: 'site',
+      id: siteId,
+      version: '1.0.0',
+      title: opts.title || hostTitle,
+      origins,
+      obstacles: {
+        autoDismiss: true,
+        prefer: sawObstacle ? 'reject' : 'reject',
+      },
+      tools: [tool],
+      compilation: {
+        compilerVersion: 'cyclade-1.0',
+        modelVersion: opts.modelVersion || 'cyclade-1',
+        certifiedByDryRun: false,
+        compiledAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  doc.integrity = computeWebMcpIntegrity(doc);
+  const check = validateWebMcpDocument(doc);
+  if (!check.valid) {
+    throw new Error(`Compilation .webmcp rejetée par le validateur Zero-Trust : ${check.errors.join(' ; ')}`);
+  }
+
+  return {
+    doc,
+    tool,
+    prunedSteps,
+    parameterizedInputs: [...matchedInputKeys],
+    hasCommitGate,
+    enrichedExisting,
+  };
+}
+
+/** Alias de compatibilité explicite pour `compileTraceToWebMcp`. */
+export const compileCausalTraceToWebMcp = compileTraceToWebMcp;
+
+function bumpPatchVersion(semver: string): string {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(semver);
+  if (!m) return '1.0.1';
+  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+}

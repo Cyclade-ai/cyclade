@@ -1,0 +1,307 @@
+{
+  "reports": [
+    {
+      "label": "cyclade_mcp (claude-sonnet-5-5)",
+      "source_jsonl": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/judged_cyclade_mcp.jsonl",
+      "n_total": 300,
+      "n_passed": 183,
+      "n_antibot_or_dead": 28,
+      "n_accessible": 272,
+      "raw_pass_pct": 61.0,
+      "raw_ci95": [
+        55.4,
+        66.3
+      ],
+      "accessible_pass_pct": 67.3,
+      "accessible_ci95": [
+        61.5,
+        72.6
+      ],
+      "total_cost_usd": 173.407,
+      "raw_cost_of_pass_usd": 0.9476,
+      "accessible_cost_of_pass_usd": 0.9343,
+      "exclusions": [
+        {
+          "id": "92a3d4236f167af4afdc08876a902ba6",
+          "site": "carmax.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Ce site est inaccessible — ERR_HTTP2_PROTOCOL_ERROR (https://www.carmax.com/ and https://www.carmax.com/cars/tesla/model-3)",
+          "final_url": "https://www.carmax.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/92a3d4236f167af4afdc08876a902ba6/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "8f2611047de227a2ca8bda13f6e2e5fb_110325",
+          "site": "carvana.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Sorry, you have been blocked — You are unable to access carvana.com",
+          "final_url": "https://www.carvana.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/8f2611047de227a2ca8bda13f6e2e5fb_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "123e8c2fc453f55fadd1d0b9aaf94df4",
+          "site": "kbb.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Access Denied - \"You don't have permission to access \"http://www.kbb.com/\" on this server. Reference #18.bfec655f.1797115167.1db40b1b https://errors.edgesuite.net/18.bfec655f.17971",
+          "final_url": "https://www.kbb.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/123e8c2fc453f55fadd1d0b9aaf94df4/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "644a856c3897665e475e0dce50bf217d",
+          "site": "amazon.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Amazon checkpoint page (/checkpoint/continue) showing \"Check the box to continue.\" with an \"I am human\" checkbox and a disabled \"Continue shopping\" button",
+          "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.m856WsMrXe9ljSWvkuJdY6heBvYsMpQP0XbBBP5kT72X0-ZC1WclwsiA009hs9RKYGjcy9Gj0ILYiyHkyDtZfQ41bwhyptb1wi7N75uhq0019Fnr--j8zijzaUfYzFIn0iig0FvTFkgaIzmjX1uaLq41ghglMwwtmcb639UTkA-ISYfxqblUrADOl7fAPhcTWIOVlHMClZ4k13VzyHqVjAvL8cuIaiA0_UKkowlDEJzfHoYdE6rKsiO2ko6v9xLBAlDFsS7XFOLnW6cNXeh4NRCpiVz1NGrfvNzXM2rncnN1-_T8qkhFZdvxL53fLwk8UKLuWJ5cKdZ_oJwIKn4eiHyQ5BID_--ezWBn7BPv9nNvGjEqxtgFsv8GD-d6YNxVnbG48NNiWAj7N4k2eb-lQScwRA6TPUosZ_dSmpUojfJ-ZMc6xMKZoiwJ2vedwFHSsyr90YccFXrKzmr5ObVLfFN-iII6Pq3joDmbLAdcmUCDj4My3kmm_runYYatT2Sbp0ikjYpR6w6aYM5BQZ6_s5zvtVZbzu57m9khl0ipgGEmefvqDG5pQM0HhqeZsIfY0_I-FbGNSjnWVQN1wgt6EkX8XTn2UtGmGbq5-wFs3jw-ZijWzknYOKcD_m8oOe7POijvYeohJ-7T8b38iV6zKvKvEY20x5g-_ALX0WbV8Xq847Z8SldkbhFQ_88",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/644a856c3897665e475e0dce50bf217d/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "62f1626ce249c31098854f8b38bdd6cf_110325",
+          "site": "microcenter.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Sorry, you have been blocked — You are unable to access microcenter.com",
+          "final_url": "https://www.microcenter.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/62f1626ce249c31098854f8b38bdd6cf_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "79f0bd7df6e685f30f20025cc6755c0a_110325",
+          "site": "microcenter.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Sorry, you have been blocked — You are unable to access microcenter.com",
+          "final_url": "https://www.microcenter.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/79f0bd7df6e685f30f20025cc6755c0a_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "f27c0a7b8b0bb33d37698dff227fc8d7",
+          "site": "kbb.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Access Denied - You don't have permission to access \"http://www.kbb.com/car-finder/\" on this server. Reference #18.b6ec655f.1797115181.fb3ff758 https://errors.edgesuite.net/...",
+          "final_url": "https://www.kbb.com/car-finder/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/f27c0a7b8b0bb33d37698dff227fc8d7/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "8fdec8eeffd3491e6526cc78c028120b",
+          "site": "carmax.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Chrome error page \"Ce site est inaccessible\" with ERR_HTTP2_PROTOCOL_ERROR for https://www.carmax.com/cars",
+          "final_url": "https://www.carmax.com/cars",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/8fdec8eeffd3491e6526cc78c028120b/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "816851ff92ff0219acf4364dcc2c4692_070826",
+          "site": "jcpenney.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country - Please try again later",
+          "final_url": "https://www.jcpenney.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/816851ff92ff0219acf4364dcc2c4692_070826/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "e7301bb694871429bf2eb36c3a72186c_110325",
+          "site": "jcpenney.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country. Please try again later",
+          "final_url": "https://www.jcpenney.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/e7301bb694871429bf2eb36c3a72186c_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "905cb53061c33aa2d77e485fe1fca516",
+          "site": "healthgrades.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+          "final_url": "https://www.healthgrades.com/dermatology-directory?zip=10019&distance=10",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/905cb53061c33aa2d77e485fe1fca516/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "26a0e5c21c145dd8448aa92f35bec5ea",
+          "site": "healthgrades.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+          "final_url": "https://www.healthgrades.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/26a0e5c21c145dd8448aa92f35bec5ea/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "070c907d34a4ce71dfdbea38f9c5d4d8",
+          "site": "healthgrades.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+          "final_url": "https://www.healthgrades.com/pediatric-dentistry-directory/ca-california/beverly-hills",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/070c907d34a4ce71dfdbea38f9c5d4d8/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "43a1ca251f11c6b0bdd0379766cc49e6",
+          "site": "healthgrades.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+          "final_url": "https://www.healthgrades.com/neurosurgery-directory",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/43a1ca251f11c6b0bdd0379766cc49e6/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "9c97bab9c2abfb90a426cbe9addae8d0_110325",
+          "site": "michaels.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Access Denied — You don't have permission to access \"http://www.michaels.com/order-status\" on this server. Reference #18.a8c44d17.1797116223.9d9e6cd https://errors.edgesuite.net/18",
+          "final_url": "https://www.michaels.com/order-status",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/9c97bab9c2abfb90a426cbe9addae8d0_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "a0a18ca6a3529f3e97c771aadd42d3a0_110325",
+          "site": "jcpenney.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country. Please try again later",
+          "final_url": "https://www.jcpenney.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/a0a18ca6a3529f3e97c771aadd42d3a0_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "e7f6cca9a8875f98fee3b711ead3a444_110325",
+          "site": "tumblr.com",
+          "category": "captcha_challenge",
+          "signal_source": "judge_visual",
+          "matched_evidence": "CAPTCHA block",
+          "final_url": "https://www.tumblr.com/taylorswift/likes?redirect_to=%2Ftaylorswift%2Flikes&source=blog_peepr_view_floating_sign_up",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/e7f6cca9a8875f98fee3b711ead3a444_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "7fff82864f21ddeccf4104a220892824",
+          "site": "google.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "I'm not a robot\" reCAPTCHA; \"Our systems have detected unusual traffic from your computer network. This page checks to see if it's really you sending the requests, and not a robot.",
+          "final_url": "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3DSamsung%2BLG%2B4K%2BIPS%2Bcomputer%2Bmonitor%2B27%2Binch%2B32%2Binch%26sca_esv%3Dfe3657631fc423fd%26udm%3D28%26sxsrf%3DAKL5yDhVMqyAXraFl0yo9ScmH6jd-px7Cg%253A1797113630940%26source%3Dhp%26ei%3DHscda5qkOPymkdUP2MnkyQg%26iflsig%3DAHSINFcAAAAAax3VLnpOGnF8YyvDlZQxNrcr7nI1-SVt%26sei%3DJccda-upGc2a3boPxryBqQo&q=EhAqAcsMBSGDAAx3du31l2vVGKWO99gGIjB9E-eHpHeLAqhwUNrwR4G0aerKkmjAvad6WZBD9_QiGl5fpsJjFA7_D3h7NmmHhRoyAVJaAUNg-Yzv1e-b8rTiAQ",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/7fff82864f21ddeccf4104a220892824/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "c0fa2c0e622971955cabf5bcf7b777e8",
+          "site": "apartments.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Access Denied - \"You don't have permission to access \"http://www.apartments.com/\" on this server.\" Reference #18.8a051702.1797113935.efff4ec (errors.edgesuite.net)",
+          "final_url": "https://www.apartments.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/c0fa2c0e622971955cabf5bcf7b777e8/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "d7c955b47af68e01766fa86d0bee08a7",
+          "site": "apartments.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Access Denied - \"You don't have permission to access \"http://www.apartments.com/\" on this server. Reference #18.8a051702.1797113948.f001656 https://errors.edgesuite.net/18.8a051702",
+          "final_url": "https://www.apartments.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/d7c955b47af68e01766fa86d0bee08a7/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "e9f4dfc67e0e6aa37f05f7cc5aa7428c",
+          "site": "healthgrades.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+          "final_url": "https://www.healthgrades.com/pediatrics-directory?zip=90028",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/e9f4dfc67e0e6aa37f05f7cc5aa7428c/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "3ae28b3c440efe87dc700480b78ac608",
+          "site": "healthgrades.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+          "final_url": "https://www.healthgrades.com/dentist-directory/wa-washington/bothell",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/3ae28b3c440efe87dc700480b78ac608/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "c43a7dccf5c44f7b45a821e712dd1970",
+          "site": "healthline.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "403 ERROR The request could not be satisfied. Request blocked. We can't connect to the server for this app or website at this time. Generated by cloudfront (CloudFront)",
+          "final_url": "https://www.healthline.com/newsletter-subscription",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/c43a7dccf5c44f7b45a821e712dd1970/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "c073ac1bcf40f84c599affc97edbc396",
+          "site": "apartments.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Access Denied - You don't have permission to access \"http://www.apartments.com/\" on this server. Reference #18.8a051702.1797114135.f01df24 https://errors.edgesuite.net/...",
+          "final_url": "https://www.apartments.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/c073ac1bcf40f84c599affc97edbc396/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "afcebfed28bea091d58f49ea6cb8194b",
+          "site": "cvs.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "CVS.com® is not available to customers or patients who are located outside of the United States or U.S. territories. We apologize for any inconvenience.",
+          "final_url": "https://www.cvs.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/afcebfed28bea091d58f49ea6cb8194b/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "d730f4ff450da1bd60a836163736ef6a_110325",
+          "site": "backcountry.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "BACKCOUNTRY IS NOT AVAILABLE TO CUSTOMERS BASED IN THIS REGION — Due to GDPR regulations, Backcountry.com is not available to customers located in the European Union.",
+          "final_url": "https://static.backcountry.com/eu/bc_eu.html",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/d730f4ff450da1bd60a836163736ef6a_110325/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "c8c1ff115879b3afd14280beb1559b13",
+          "site": "4shared.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "Ce site est inaccessible — www.4shared.com n'autorise pas la connexion. ERR_CONNECTION_REFUSED",
+          "final_url": "https://www.4shared.com/",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/c8c1ff115879b3afd14280beb1559b13/final.png",
+          "screenshot_exists_locally": true
+        },
+        {
+          "id": "636b07af4dd97c1793733db1fd1b90b8_110325",
+          "site": "jcpenney.com",
+          "category": "judge_verified_antibot_or_dead",
+          "signal_source": "judge_visual",
+          "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country. Please try again later",
+          "final_url": "https://www.jcpenney.com/s/evening%20bags%20gold%20satin",
+          "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_cyclade1/screenshots/cyclade_mcp/636b07af4dd97c1793733db1fd1b90b8_110325/final.png",
+          "screenshot_exists_locally": true
+        }
+      ]
+    }
+  ]
+}

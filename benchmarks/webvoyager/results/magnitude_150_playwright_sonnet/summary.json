@@ -1,0 +1,83 @@
+{
+  "k": 123,
+  "n": 150,
+  "pct": 82.0,
+  "ci": [
+    75.1,
+    87.3
+  ],
+  "avg_tok": 141546,
+  "cost_1k": 438.2,
+  "total_cost": 65.73,
+  "p50": 15.0,
+  "p90": 41.3,
+  "avg_turns": 6.6,
+  "errs": 0,
+  "by_site": {
+    "Allrecipes": [
+      10,
+      10
+    ],
+    "Amazon": [
+      8,
+      10
+    ],
+    "Apple": [
+      7,
+      10
+    ],
+    "ArXiv": [
+      8,
+      10
+    ],
+    "BBC News": [
+      5,
+      10
+    ],
+    "Booking": [
+      10,
+      10
+    ],
+    "Cambridge Dictionary": [
+      9,
+      10
+    ],
+    "Coursera": [
+      10,
+      10
+    ],
+    "ESPN": [
+      8,
+      10
+    ],
+    "GitHub": [
+      7,
+      10
+    ],
+    "Google Flights": [
+      10,
+      10
+    ],
+    "Google Map": [
+      9,
+      10
+    ],
+    "Google Search": [
+      6,
+      10
+    ],
+    "Huggingface": [
+      10,
+      10
+    ],
+    "Wolfram Alpha": [
+      6,
+      10
+    ]
+  },
+  "dataset": "magnitudedev/webvoyager stratified 150 (10 x 15 sites, patchedTasks_2026dec.jsonl, seed=2026)",
+  "cloud_screenshots_sent": 0,
+  "model": "claude-sonnet-5-5",
+  "judge_model": "claude-sonnet-5-5",
+  "engine": "@playwright/mcp@0.0.86 (Official Microsoft Playwright MCP Accessibility Snapshot)"
+}

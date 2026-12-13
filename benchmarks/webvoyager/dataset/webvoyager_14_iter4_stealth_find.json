@@ -1,0 +1,90 @@
+{
+  "name": "webvoyager_14_iter4_stealth_find",
+  "count": 14,
+  "tasks": [
+    {
+      "id": "Amazon--1",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Search for women's golf polos in m size, priced between 50 to 75 dollars, and save the lowest priced among results."
+    },
+    {
+      "id": "Amazon--4",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find the used Nintendo Switch Lite on Amazon then filter by 'Used - Good', tell me the cheapest one that is 'Used - Good'."
+    },
+    {
+      "id": "Amazon--5",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find a Blue iPhone 12 Pro 128gb and add to cart."
+    },
+    {
+      "id": "Amazon--6",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Browse black strollers within $100 to $200 on Amazon. Then find one Among these black strollers with over 20,000 reviews and a rating greater than 4 star."
+    },
+    {
+      "id": "Amazon--8",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find the cheapest Samsung-made Android tablet with screen between 10-10.9 inches on Amazon. Only answer the cheapest one."
+    },
+    {
+      "id": "Amazon--9",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find a dog bed on Amazon that is washable and has a length of at least 30 inches."
+    },
+    {
+      "id": "Apple--1",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Research the new features of the iOS 17 on Apple support and check its compatibility with the iPhone 12."
+    },
+    {
+      "id": "Apple--2",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Compare the prices and chips for the iPhone 14 Pro and iPhone 15 Pro models directly from Apple's website."
+    },
+    {
+      "id": "Apple--4",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "How much does it cost to buy a Macbook pro, 16-inch, Apple M3 Max chip with 16-core CPU, 40-core GPU, 64GB unified memory, 1TB SSD."
+    },
+    {
+      "id": "Apple--5",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Check the release date and price for the latest version of the iPhone."
+    },
+    {
+      "id": "ESPN--3",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Retrieve the final score from the most recent NBA game broadcast on ESPN, including the playing teams' names and the date of the match."
+    },
+    {
+      "id": "ESPN--4",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Check ESPN for the final scores of NBA games that were played yesterday."
+    },
+    {
+      "id": "Coursera--6",
+      "web_name": "Coursera",
+      "web": "https://www.coursera.org/",
+      "ques": "Identify a course on Coursera related to 'Artificial Intelligence for Healthcare' and note the course duration along with the number of quizzes in Assessments."
+    },
+    {
+      "id": "Wolfram Alpha--1",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give a constraint on the set of inequalities for the inner region of the pentagram."
+    }
+  ]
+}

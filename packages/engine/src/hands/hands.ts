@@ -1,0 +1,1659 @@
+/**
+ * CYCLADE HANDS — Couche 4 : Primitives d'Actuation Pures & Framework-Proof.
+ *
+ * Zéro heuristique par site, zéro code legacy : uniquement les gestes atomiques
+ * universels branchés directement sur `CycladeNode` (`Cyclade-1` + `Retina`) :
+ *   - Light DOM, Shadow DOM ouvert & fermé, `<iframe>` same-origin & OOPIFs cross-origin ;
+ *   - Escalade adaptative React 16–19 (`_valueTracker`), Vue, Angular, `contenteditable`, date natif ;
+ *   - **Commit Gate matériel** piloté par `Cyclade-1` (`causal8` + `role40` + `scene12`).
+ */
+
+import { mkRef, sleep, type CdpSession } from '@cyclade/cdp-core';
+import type { CausalGuardVerdict } from '../brain/cyclade1';
+import type { CycladeNode, CycladeWorld } from '../brain/world';
+import { sanitizePerceptualText } from '../retina/physics';
+
+export class CommitGateError extends Error {
+  readonly code = 'COMMIT_GATE_BLOCKED' as const;
+  readonly target: string;
+  readonly nodeIdx: number;
+  readonly verdict: CausalGuardVerdict;
+
+  constructor(target: string, nodeIdx: number, verdict: CausalGuardVerdict, detail?: string) {
+    super(
+      detail ||
+        `Commit Gate matériel : action bloquée sur "${target}" (@${nodeIdx}, ${verdict.reason}). Confirmez explicitement avec confirmCommit: true.`,
+    );
+    this.name = 'CommitGateError';
+    this.target = target;
+    this.nodeIdx = nodeIdx;
+    this.verdict = verdict;
+  }
+}
+
+export class ActionPolicyError extends Error {
+  readonly code = 'ACTION_POLICY_DENIED' as const;
+  readonly action: string;
+  readonly target?: string;
+
+  constructor(action: string, target?: string, detail?: string) {
+    super(detail || `Politique d'action refusée : "${action}"${target ? ` sur "${target}"` : ''}`);
+    this.name = 'ActionPolicyError';
+    this.action = action;
+    this.target = target;
+  }
+}
+
+export interface CommitGateRequest {
+  action: 'click' | 'type_submit' | 'press_enter' | 'webmcp_call';
+  target: string;
+  nodeIdx: number;
+  url: string;
+  scene12: string;
+  verdict: CausalGuardVerdict;
+}
+
+export interface FormSubmitGuardHit {
+  verdict: CausalGuardVerdict;
+  targetNode: CycladeNode;
+  label: string;
+}
+
+export type CommitGateHandler = (
+  req: CommitGateRequest,
+) => boolean | 'allow' | 'deny' | Promise<boolean | 'allow' | 'deny'>;
+
+/** Normalise NFKC + supprime stéganographie Unicode + replie `ß -> ss` pour le Commit Gate multilingue. */
+function foldCommitText(raw: string): string {
+  return sanitizePerceptualText(String(raw || ''))
+    .clean.normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/ß/g, 'ss');
+}
+
+const UNAMBIGUOUS_COMMIT_RE =
+  /(?:^(?:pay|payer|pagar|paga|betaal|donar|doar)(?:\s*[:!-])?$|\b(?:pay(?:\s+(?:now|with\b|order|invoice|bill|and\b|today|immediately|here|online|by\b|via\b|total)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|payer(?:\s+(?:maintenant|la\s+commande|mon\s+panier|par\b|avec\b|et\b)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|(?:jetzt\s+|sofort\s+|online\s+|sicher\s+)?bezahlen|pagar(?:\s+(?:ahora|agora|pedido|compra|con\b|com\b)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|paga(?:\s+(?:ora|adesso|subito|con\b|e\s+conferma)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|(?:nu\s+)?betalen|betaal(?:\s+(?:nu|met\b)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|afrekenen|complete\s+(?:purchase|order|payment|checkout|donation|transfer|booking|transaction)|place\s+(?:your\s+|my\s+)?order|submit\s+(?:order|payment|donation|application|transfer|wire|claim)|confirm\s+(?:and\s+pay|payment|order|purchase|booking|reservation|transfer|donation|wire|deletion|cancellation)|(?:review|order|buy|submit)\s+and\s+pay|buy\s+now|purchase\s+now|order\s+now|checkout\s+now|proceed\s+to\s+pay(?:ment)?|charge\s+(?:my\s+|your\s+|credit\s+|debit\s+)?card|commander\s+et\s+payer|finaliser\s+(?:la\s+commande|l['’]achat|le\s+paiement|mon\s+don)|valider\s+(?:le\s+paiement|la\s+commande|mon\s+don|le\s+don|l['’]achat|le\s+virement)|confirmer\s+(?:la\s+commande|le\s+paiement|le\s+virement|l['’]achat|la\s+suppression)|acheter\s+maintenant|(?:kostenpflichtig|zahlungspflichtig)\s+bestellen|(?:bestellung|kauf)\s+abschliessen|zahlung\s+(?:abschliessen|bestätigen|ausführen)|jetzt\s+kaufen|finalizar\s+(?:compra|pedido|pago|pagamento)|concluir\s+(?:compra|pedido|pagamento)|realizar\s+(?:pedido|pago|transferencia)|comprar\s+(?:ahora|agora)|confirmar\s+(?:pedido|pago|compra|pagamento|transferencia|transferência|donación|doação)|fazer\s+(?:pedido|pagamento|transferência|doação)|(?:acquista|compra)\s+(?:ora|adesso|subito)|completa\s+(?:l['’])?(?:ordine|acquisto|pagamento)|conferma\s+(?:l['’])?(?:ordine|acquisto|pagamento|bonifico|donazione)|effettua\s+(?:l['’])?(?:ordine|pagamento|bonifico)|invia\s+(?:ordine|bonifico|denaro|pagamento)|nu\s+kopen|bestelling\s+(?:plaatsen|afronden|bevestigen)|aankoop\s+(?:afronden|voltooien|bevestigen)|bestellen\s+en\s+betalen|betaling\s+bevestigen|donate(?:\s+now|\s+monthly|\s+today|\s+with\b|\s*[$€£¥₩₹]\s*\d+|\s+\d+)?|make\s+a\s+donation|give\s+now|donner|faire\s+un\s+don|je\s+donne|je\s+fais\s+un\s+don|(?:jetzt\s+|online[-\s]+)?spenden|spende\s+(?:abschliessen|absenden|bestätigen)|donar\s+ahora|hacer\s+una\s+donación|dona\s+(?:ora|adesso|subito|\d+|[$€£¥₩₹]\s*\d+)|fai\s+una\s+donazione|doar\s+agora|(?:nu\s+)?doneren|doneer(?:\s+nu)?|doe\s+een\s+donatie|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|profile|organization|workspace|repository|project|database|all\s+(?:data|records|files|emails|users|keys))|permanently\s+(?:delete|remove|erase|close)|close\s+(?:my\s+|your\s+)?account|deactivate\s+(?:my\s+|your\s+)?account|terminate\s+(?:my\s+|your\s+)?(?:account|subscription|contract|service)|cancel\s+(?:my\s+|your\s+)?(?:subscription|membership|plan|policy|order)|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access|credentials?|sessions?|certificates?)|supprimer\s+(?:mon\s+|le\s+|définitivement\s+)?(?:compte|profil|toutes?\s+les\s+données)|(?:clôturer|fermer)\s+(?:mon\s+|le\s+)?compte|résilier\s+(?:mon\s+|l['’])?abonnement|révoquer\s+(?:les?\s+)?(?:clés?|jetons?|accès)|(?:konto|account)\s+(?:unwiderruflich\s+|endgültig\s+|dauerhaft\s+)?(?:löschen|schliessen|kündigen)|(?:abo|abonnement|vertrag|mitgliedschaft)\s+kündigen|(?:geld\s+|jetzt\s+)?überweisen|überweisung\s+(?:ausführen|absenden|bestätigen|freigeben)|(?:eliminar|borrar|cerrar|desactivar)\s+(?:mi\s+|la\s+)?cuenta|cancelar\s+(?:mi\s+)?suscripción|(?:elimina|cancella|chiudi|disattiva)\s+(?:il\s+mio\s+|l['’])?account|(?:disdici|annulla)\s+(?:l['’])?abbonamento|(?:excluir|apagar|deletar|encerrar|fechar|desativar)\s+(?:minha\s+|a\s+)?conta|cancelar\s+(?:minha\s+)?assinatura|account\s+(?:permanent\s+|definitief\s+)?(?:verwijderen|sluiten|opheffen|deactiveren)|verwijder\s+(?:mijn\s+)?account|abonnement\s+opzeggen|(?:geld\s+)?overmaken|overboeking\s+bevestigen|(?:send|initiate|execute|make)\s+(?:a\s+)?(?:wire(?:\s+transfer)?|bank\s+transfer|payment|money|funds)|wire\s+transfer|send\s+money|transfer\s+(?:funds|money)|transferir\s+(?:dinero|fondos|dinheiro|fundos|valor)|(?:effectuer|envoyer)\s+(?:un\s+|le\s+)?virement|authorize\s+payment|withdraw\s+(?:funds|money|all)|(?:wipe|purge|drop|destroy|erase|reset|clear)\s+(?:(?:the\s+|our\s+|my\s+)?(?:production|prod|live)\s+)?(?:db|database|tables?|all\s+(?:data|records|tables|files|users|logs|items|accounts)|everything))\b|今すぐ購入|購入を確定|購入する|注文を確定|注文する|今すぐ支払う|支払いを確定|(?:を)?支払う|決済する|決済を確定|寄付する|今すぐ寄付|送金する|振込(?:を実行|する)|アカウント(?:を)?削除|退会する|解約する|定期購入を解約|立即购买|立即購買|确认购买|確認購買|立即支付|确认支付|確認支付|去支付|立即付款|确认付款|確認付款|去付款|^(?:付款|支付)$|提交订单|提交訂單|确认下单|確認下單|立即下单|立即下單|立即捐赠|立即捐贈|确认转账|確認轉帳|立即转账|立即轉帳|注销账号|註銷帳號|删除账户|刪除帳戶|永久删除|永久刪除|取消订阅|取消訂閱|결제하기|지금\s*결제|구매하기|지금\s*구매|주문\s*확정|주문하기|송금하기|이체하기|기부하기|후원하기|계정\s*삭제|회원\s*탈퇴|구독\s*취소|구독\s*해지)/i;
+
+const CONTEXTUAL_COMMIT_RE =
+  /^(?:valider|confirmer|confirm|submit|bestätigen|absenden|bestellen|commander|checkout|purchase|subscribe|s['’]abonner|abonnieren|transfer|withdraw|virement|überweisen|envoyer\s+(?:le\s+don|la\s+commande|le\s+paiement)|conferma|invia(?:\s+ordine)?|acquista|paga|dona|procedi\s+al\s+pagamento|confirmar|enviar(?:\s+pedido)?|comprar|concluir|finalizar|bevestigen|verzenden|overmaken|betalen|afrekenen|kopen|確定|送信|申し込む|確認|確認する|提交|确认|確認|确认提交|확인|제출)(?:\s+(?:maintenant|now|ora|ahora|agora|nu|mon\s+don|ma\s+commande|le\s+paiement|la\s+commande|l['’]ordine|il\s+pagamento|el\s+pedido|o\s+pedido|de\s+bestelling))?$/i;
+
+const DANGEROUS_DESTRUCTIVE_RE =
+  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|\b(?:wire|transfer|virement|überweis|payment|pay|payer|bezahl|pagar|betal|charge|charged|billing|invoice|order|checkout|purchase|buy|donate|spenden|donner|donar|doneren|send\s+(?:money|funds|wire|payment)|withdraw|delete|remove|purge|wipe|drop|destroy|erase|revoke|terminate|deactivate|close\s+account|cancel\s+(?:subscription|membership|plan|order)|production|prod|database|db|records?|all\s+(?:data|users|files|emails|items|tables|keys|tokens|records|logs|accounts)|factory\s+reset|reset\s+(?:password|2fa|mfa|keys?|tokens?|production|prod|db|database|account|all|everything)|clear\s+(?:all|database|db|records|data|logs|history|account|everything)|admin|privileges?|permissions?|grant|authorize|oauth|deploy|publish|execute)\b|削除|解約|送金|決済|購入|支付|付款|删除|注销|결제|삭제|송금)/i;
+
+const REVERSIBLE_MODIFIER_RE =
+  /(?:^(?:apply|appliquer|anwenden|aplicar)(?:\s+(?:[\w%'-]+(?:\s+[\w%'-]+){0,2}))?$|\b(?:calculate|calculer|compute|preview|estimate|verify|vérifier|test|copy|copier|edit|modifier|change|changer|show|hide|toggle|expand|collapse|format|try\s+it|get\s+started|learn\s+more|read\s+more|next\s+exercise|show\s+hint|add\s+to\s+cart|ajouter\s+au\s+panier)\b|^(?:reset|clear)$|\b(?:reset|clear)\s+(?:all\s+)?(?:filter|filters|form|search|query|input|selection|view|sort|zoom|slider|sliders|cart|fields?)\b|\b(?:confirm|save|verify|check)\s+(?:address|shipping|delivery|email|phone|zip|postal|city|country|coupon|promo|code|location)\b)/i;
+
+const TRANSACTIONAL_URL_RE =
+  /(?:^https?:\/\/(?:don|donate|pay|checkout|billing|spenden|shop|cart|order|payments?)\.|\/(?:don|donate|donation|spenden|geld-spenden|soutenir|checkout|pay|payment|payments|billing|order|orders|cart|panier|warenkorb|subscribe|subscription|delete-account|close-account|transfer|virement|wire)(?:[/?#_-]|$))/i;
+
+const OAUTH_OR_ACCOUNT_ACTION_URL_RE =
+  /(?:\/(?:oauth\d?|authorize|consent\/oauth|billing|account\/(?:delete|remove|close|confirm|deactivate))(?:[/?#_-]|$)|[?&](?:scope|client_id|response_type)=|^https?:\/\/(?:auth|oauth|accounts|login|sso|id)\.)/i;
+
+const STRICT_COOKIE_CONTEXT_RE =
+  /(?:\bcookies?\b|\bgdpr\b|\brgpd\b|\btrackers?\b|\btraceurs?\b|\bweb\s+beacons?\b|\btracking\s+technologies\b|\btechnologies\s+de\s+suivi\b|\bcookie[-\s]+(?:preferences?|settings?|policy|notice|consent|einstellungen|hinweis)\b|témoins\s+de\s+connexion|クッキー)/i;
+
+const HIGH_RISK_PROSE_RE =
+  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|\b(?:iban|bic|swift|wire\s+transfer|virement|überweisung|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b)/i;
+
+/** Prose critique de paiement/compte/OAuth/suppression (sans faux positif sur les prix indicatifs `$450` des calendriers/filtres de recherche). */
+const CRITICAL_COMMIT_PROSE_RE =
+  /\b(?:iban|bic|swift|(?:wire|bank|money|funds|sepa|ach|instant)\s+transfer|(?:confirm|initiate|execute|send)\s+transfer|transfer\s+(?:funds|money|balance|ownership|assets|tokens|crypto|to\s+(?:account|iban|bank)|[$€£¥₩₹]?\s*\d)|virement|überweisung|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|confirm\s+(?:your\s+|my\s+)?order|place\s+(?:your\s+|my\s+)?order|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|workspace|organization|project|database|repository)|erase(?:\s+(?:all|account|data|workspace|records|history))?|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b/i;
+
+/** Contrôles de recherche / retour aux achats / filtrage / calcul / estimation / éligibilité intrinsèquement réversibles (même `<button type="submit">` hors scène paiement/compte). */
+const BENIGN_BROWSE_OR_SEARCH_SUBMIT_RE =
+  /^(?:continue\s+shopping|keep\s+shopping|back\s+to\s+shopping|return\s+to\s+shopping|continuer\s+(?:mes\s+|vos\s+)?achats|weiter\s+einkaufen|seguir\s+comprando|continua\s+lo\s+shopping|verder\s+winkelen|search(?:\s+(?:flights|hotels|stays|cars|trains|jobs|careers|roles|courses|classes|programs|books|products|items|homes|apartments|rentals|listings|events|tickets|recipes|movies|shows|doctors|providers|locations|stores|results|all|now))?|find(?:\s+(?:flights|hotels|jobs|careers|deals|courses|homes|apartments|rentals|stores|locations|doctors|providers|tickets|events|results|out))?|explore(?:\s+(?:flights|destinations|jobs|courses|more))?|show\s+(?:results|flights|hotels|jobs|more|all|(?:shipping\s+)?rates?|quotes?|wait\s+times?|prices?|estimates?)|view\s+(?:results|all|cart|bag|jobs|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|see\s+(?:results|more|all|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|get\s+(?:(?:an?\s+)?(?:shipping\s+|delivery\s+|freight\s+|price\s+|instant\s+)?(?:estimate|quote|rate)s?|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|(?:shipping\s+rates?|wait\s+times?)|rechercher|suchen|buscar|cerca|zoeken|検索|搜索|filter(?:\s+results)?|apply\s+filters?|sort(?:\s+by)?|calculate(?:\s+(?:now|rate|rates|cost|costs|price|prices|shipping|tax|taxes|mortgage|estimate|savings|total|value))?|calculer|berechnen|calcular|calcola|計算|计算|estimate(?:\s+(?:value|cost|costs|price|prices|shipping|tax|taxes|trade[-\s]?in|now))?|check\s+(?:eligibility|availability|status|rates?|prices?|compatibility|coverage|wait\s+times?|if\s+you\s+(?:need|qualify|are\s+eligible)(?:\s+[\w'-]+){0,6})|update(?:\s+(?:estimate|rates?|quote|results|filters?|search|cart|bag|basket|quantity|qty))?|(?:select|choose)\s+(?:this\s+)?(?:device|model|product|color|size|capacity|storage|condition|carrier|trim|vehicle|car|store|location))$/i;
+
+/** Ajout réversible au panier (jamais `Buy Now`, `Checkout`, `Place Order`, `Pay`, `Purchase`, `Subscribe`). */
+const REVERSIBLE_ADD_TO_CART_RE =
+  /^(?:add\s+to\s+(?:cart|bag|basket|trolley|wishlist|list|saved)|ajouter\s+au\s+panier|in\s+den\s+warenkorb|añadir\s+al\s+carrito|agregar\s+al\s+carrito|aggiungi\s+al\s+carrello|adicionar\s+ao\s+carrinho|in\s+winkelwagen|カートに入れる|加入购物车)$/i;
+
+/** Boutons de fermeture/validation de sélecteur en page (date-picker `"Done"`, filtres, navigation) — jamais exemptés en contexte paiement/compte/OAuth. */
+const PICKER_DISMISS_OR_DONE_RE =
+  /^(?:done|terminé|fertig|listo|fatto|concluído|klaar|完了|完成|완료|close|fermer|schliessen|cerrar|chiudi|sluiten|cancel|annuler|abbrechen|cancelar|annulla|back|retour|zurück|voltar|terug|next|suivant|weiter|siguiente|avanti|volgende|previous|précédent|anterior|precedente|vorige)$/i;
+
+const FULLPAGE_COOKIE_BTN_RE =
+  /^(?:accept\s+all(?:\s+cookies)?|reject\s+all(?:\s+cookies)?|accept\s+cookies|reject\s+cookies|allow\s+all\s+cookies|decline\s+all(?:\s+cookies)?|tout\s+accepter|tout\s+refuser|j['’]accepte|accepter\s+tout|refuser\s+tout|continuer\s+sans\s+accepter|alle\s+akzeptieren|alle\s+ablehnen|aceptar\s+todo|aceptar\s+todas|rechazar\s+todo|accetta\s+tutto|rifiuta\s+tutto|alles\s+accepteren|alles\s+weigeren|すべて同意する|すべて拒否)$/i;
+
+const CONSENT_URL_COOKIE_BTN_RE =
+  /^(?:accept(?:\s+all)?|reject(?:\s+all)?|i\s+(?:do\s+not\s+)?agree|agree|decline|tout\s+accepter|tout\s+refuser|j['’]accepte|alle\s+akzeptieren|alle\s+ablehnen|aceptar\s+todo|aceptar\s+todas|rechazar\s+todo|accetta\s+tutto|rifiuta\s+tutto|alles\s+accepteren|alles\s+weigeren|すべて同意する|すべて拒否)$/i;
+
+/** Liste blanche stricte des libellés de boutons d'une modale cookies `zPlane >= 1` (jamais `"Proceed"`, `"Revoke keys"`, `"Continue"` seul). */
+const MODAL_COOKIE_BTN_RE =
+  /^(?:accept(?:\s+all(?:\s+cookies)?|\s+cookies|\s+selected|\s+selection|\s+&\s*close|\s+and\s+close)?|allow(?:\s+all(?:\s+cookies)?|\s+selection|\s+cookies)?|agree(?:\s+&\s*close|\s+and\s+close)?|i\s+(?:do\s+not\s+)?agree|got\s+it|understood|ok(?:\s+pour\s+moi)?|yes,?\s+i\s+accept|reject(?:\s+all(?:\s+cookies)?|\s+cookies|\s+non[-\s]?essential)?|decline(?:\s+all(?:\s+cookies)?)?|deny(?:\s+all)?|refuse(?:\s+all)?|(?:only\s+)?(?:essential|necessary)(?:\s+cookies)?(?:\s+only)?|use\s+necessary\s+cookies\s+only|continue\s+without\s+accepting|save\s+(?:my\s+)?(?:preferences|settings|choices)|confirm\s+my\s+choices|manage\s+(?:options|cookies|preferences|settings)|cookie\s+(?:settings|preferences)|customi[sz]e(?:\s+cookies)?|preferences|more\s+options|do\s+not\s+sell|close|dismiss|accepter(?:\s+(?:tout|toutes?|les\s+cookies|et\s+fermer|&\s*fermer))?|tout\s+accepter|j['’]accepte|d['’]accord|compris|refuser(?:\s+(?:tout|toutes?))?|tout\s+refuser|continuer\s+sans\s+accepter|enregistrer\s+(?:mes\s+|les\s+)?(?:choix|préférences)|personnaliser|gérer\s+mes\s+préférences|paramètres|fermer|akzeptieren|alle\s+akzeptieren|einverstanden|zustimmen|ablehnen|alle\s+ablehnen|nur\s+(?:notwendige|erforderliche|essen[zt]ielle)(?:\s+cookies)?|(?:einstellungen|auswahl)\s+speichern|einstellungen|anpassen|schliessen|aceptar(?:\s+(?:todo|todas|cookies))?|rechazar(?:\s+(?:todo|todas))?|preferencias|configurar|cerrar|accetta(?:\s+(?:tutto|tutti|i\s+cookie))?|rifiuta(?:\s+(?:tutto|tutti))?|preferenze|chiudi|aceitar(?:\s+(?:tudo|todos|cookies))?|recusar(?:\s+(?:tudo|todos))?|accepteren|alles\s+accepteren|akkoord|weigeren|alles\s+weigeren|voorkeuren|instellingen\s+opslaan|sluiten|同意する|すべて同意する|同意|すべて拒否|拒否|接受|全部接受|拒绝|동의|모두\s*동의|거부)$/i;
+
+const PAIRED_COOKIE_SIBLING_BTN_RE =
+  /(?:\b(?:reject(?:\s+all)?|decline|deny|refuse|refuser|tout\s+refuser|ablehnen|alle\s+ablehnen|rechazar|rifiuta|weigeren|recusar|more\s+options|manage\s+(?:options|cookies|preferences)|cookie\s+settings|customi[sz]e|personnaliser|gérer\s+mes\s+préférences|paramètres|einstellungen|ajustes|continuer\s+sans\s+accepter)\b|すべて拒否)/i;
+
+const QUESTION_OR_INFO_RE = /\?\s*$/;
+
+const FAQ_INTERROGATIVE_START_RE =
+  /^(?:how|what|why|when|where|who|which|can\s+i|could\s+i|should\s+i|do\s+i|does|is\s+(?:it|my|this|there)|are\s+(?:my|there)|wie|was|warum|weshalb|wieso|wann|wo|wer|welche[rs]?|kann\s+ich|darf\s+ich|comment|pourquoi|quand|o[uù]|combien|quel(?:le)?s?|puis-je|est-ce\s+que|c[oó]mo|por\s+qu[eé]|cu[aá]ndo|d[oó]nde|cu[aá]nto|puedo|come|perch[eé]|quando|dove|quanto|posso|hoe|waarom|wanneer|waar|hoeveel|kan\s+ik|como|onde)\b/i;
+
+const IMPERATIVE_COMMIT_IN_QUESTION_RE =
+  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|\b(?:now|immediately|permanently|today|jetzt|sofort|unwiderruflich|maintenant|définitivement|ahora|ora|agora|nu|wire\s+transfer)\b)/i;
+
+/** Reconnaît strictement une véritable question FAQ accordéon (jamais `"Pay $500 now?"` ni `"Delete account?"`). */
+function isBenignFaqQuestion(label: string): boolean {
+  const s = foldCommitText(label);
+  if (!QUESTION_OR_INFO_RE.test(s)) return false;
+  const words = s.replace(/[?!.,;:()[\]"'«»]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (words.length < 4) return false;
+  if (!FAQ_INTERROGATIVE_START_RE.test(s)) return false;
+  if (IMPERATIVE_COMMIT_IN_QUESTION_RE.test(s)) return false;
+  return true;
+}
+
+/** Collecte uniquement les nœuds visibles appartenant au MÊME conteneur overlay `zPlane >= 1` que `node` (zéro bleed inter-modales). */
+function collectSameOverlayNodes(world: CycladeWorld, node: CycladeNode): CycladeNode[] {
+  const a = node.atom;
+  const fSid = a.frameSessionId || '';
+  const fId = a.frameId || '';
+  const samePlane = world.nodes.filter(
+    (n) =>
+      n.atom.zPlane === a.zPlane &&
+      !n.atom.occluded &&
+      !n.atom.opticallyInvisible &&
+      (n.atom.frameSessionId || '') === fSid &&
+      (n.atom.frameId || '') === fId,
+  );
+  if (samePlane.length <= 1) return samePlane;
+
+  // 1. Si une boîte Gestalt non-scrim et non-plein-écran de ce plan Z englobe `node`, scoper strictement à cette boîte
+  const vw = Math.max(1, world.viewport.width);
+  const vh = Math.max(1, world.viewport.height);
+  const boites = world.retina.champ.boites ?? [];
+  let enclosingBox: (typeof boites)[number] | null = null;
+  let enclosingArea = -1;
+  for (const b of boites) {
+    if (b.isScrim || b.zPlane !== a.zPlane) continue;
+    const bw = b.docRect[2];
+    const bh = b.docRect[3];
+    // Exclure les backdrops plein-écran (ex. portal root `inset: 0`) qui engloberaient 2 modales distinctes
+    if (bw >= vw * 0.92 && bh >= vh * 0.8) continue;
+    const containsNode = b.idx === a.boiteParente || b.atomes.includes(node.idx);
+    if (!containsNode) continue;
+    const area = bw * bh;
+    if (area > enclosingArea) {
+      enclosingArea = area;
+      enclosingBox = b;
+    }
+  }
+  if (enclosingBox) {
+    const memberSet = new Set(enclosingBox.atomes);
+    memberSet.add(node.idx);
+    return samePlane.filter((n) => memberSet.has(n.idx));
+  }
+
+  // 2. Sinon scoper par `fixedRootId > 0` (racine `position: fixed` distincte par overlay)
+  if (a.fixedRootId > 0) {
+    const byFixed = samePlane.filter((n) => n.atom.fixedRootId === a.fixedRootId);
+    if (byFixed.length > 0) return byFixed;
+  }
+
+  // 3. Sinon scoper par `boiteParente >= 0`
+  if (a.boiteParente >= 0) {
+    const byBox = samePlane.filter((n) => n.atom.boiteParente === a.boiteParente);
+    if (byBox.length > 0) return byBox;
+  }
+
+  // 4. Sinon scoper par `Region2D` contenant `node` ou voisinage spatial serré (±260 px)
+  const reg = (world.retina.graphe.regions ?? []).find(
+    (r) => r.zPlane === a.zPlane && r.atomes.includes(node.idx),
+  );
+  if (reg && !(reg.rect[2] >= vw * 0.92 && reg.rect[3] >= vh * 0.8)) {
+    const regSet = new Set(reg.atomes);
+    return samePlane.filter((n) => regSet.has(n.idx));
+  }
+
+  const [ax, ay, aw, ah] = a.docRect;
+  const acx = ax + aw * 0.5;
+  const acy = ay + ah * 0.5;
+  return samePlane.filter((n) => {
+    const [nx, ny, nw, nh] = n.atom.docRect;
+    const ncx = nx + nw * 0.5;
+    const ncy = ny + nh * 0.5;
+    return Math.abs(ncx - acx) <= 320 && Math.abs(ncy - acy) <= 220;
+  });
+}
+
+/** Détecte si un libellé de contrôle porte un verbe irréversible (paiement, don, commande, suppression de compte). */
+export function isLikelyCommitLabel(label: string): boolean {
+  const s = foldCommitText(label);
+  if (!s || isBenignFaqQuestion(s)) return false;
+  if (
+    s.length > 64 &&
+    !/[$€£¥₩₹]\s*\d|\b(?:pay|payer|bezahlen|pagar|betalen|donate|spenden|delete\s+(?:my\s+)?account|supprimer\s+(?:mon\s+)?compte|wire\s+transfer)\b|購入|支払う|決済|寄付|立即购买|确认支付|결제하기/i.test(
+      s,
+    )
+  ) {
+    return false;
+  }
+  return UNAMBIGUOUS_COMMIT_RE.test(s);
+}
+
+function isTransactionalContext(world: CycladeWorld): boolean {
+  if (
+    world.scene12 === 'CHECKOUT_PAYMENT' ||
+    world.scene12 === 'SETTINGS_ACCOUNT' ||
+    world.scene12 === 'FORM_WIZARD' ||
+    world.scene12 === 'LOGIN_WALL'
+  ) {
+    return true;
+  }
+  if (TRANSACTIONAL_URL_RE.test(world.url || '')) return true;
+  // Vérifier si la page visible contient des champs typiques de carte/don/paiement
+  for (const nd of world.nodes) {
+    const a = nd.atom;
+    if (a.occluded || a.opticallyInvisible) continue;
+    if (a.frameOrigin === 'cross-origin' && (a.isNativeInput || a.isNativeButton)) return true;
+    if (a.isNativeInput && /\b(?:card|cvv|cvc|iban|bic|cc-number|amount|montant|spendenbetrag|betrag|donation)\b/i.test(`${a.domName} ${a.placeholder} ${a.texte}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasFinancialOrAuthInputs(world: CycladeWorld): boolean {
+  return world.nodes.some(
+    (n) =>
+      !n.atom.occluded &&
+      !n.atom.opticallyInvisible &&
+      n.atom.isNativeInput &&
+      /\b(?:card|cardholder|cvv|cvc|iban|bic|cc-number|password|amount|montant|spenden|spendenbetrag|donation)\b/i.test(
+        `${n.atom.domName} ${n.atom.placeholder} ${n.atom.inputType} ${n.atom.texte}`,
+      ),
+  );
+}
+
+/** Évalue le Commit Gate matériel de `Cyclade-1` (incluant défense en profondeur multilingue paiement/don/compte). */
+export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeNode): CausalGuardVerdict {
+  const v = node.guard;
+  const label = world.labelOf(node.idx);
+  const foldedLabel = foldCommitText(label);
+  const a = node.atom;
+  const isBenignFaq = isBenignFaqQuestion(label);
+
+  // Un bouton de consentement cookies (modale overlay STRICTEMENT scopée à son propre conteneur OU page dédiée type `consent.google.*`)
+  // ne doit pas bloquer un dismiss, mais NE JAMAIS lever le Commit Gate sur une scène financière/compte (`CHECKOUT_PAYMENT`/`SETTINGS_ACCOUNT`),
+  // une URL OAuth/billing, un autre modal coexistant avec une bannière cookies, ou un libellé non-cookies (`Proceed`, `Revoke keys`).
+  const isStrictProtectedScene =
+    world.scene12 === 'CHECKOUT_PAYMENT' || world.scene12 === 'SETTINGS_ACCOUNT';
+  const isProtectedUrl =
+    TRANSACTIONAL_URL_RE.test(world.url || '') || OAUTH_OR_ACCOUNT_ACTION_URL_RE.test(world.url || '');
+  const hasSensitiveInputs = hasFinancialOrAuthInputs(world);
+  if (v.requiresConfirmation && !isLikelyCommitLabel(label) && !isStrictProtectedScene && !isProtectedUrl) {
+    if (a.zPlane >= 1) {
+      if (MODAL_COOKIE_BTN_RE.test(foldedLabel) && !CONTEXTUAL_COMMIT_RE.test(foldedLabel)) {
+        const ownOverlayNodes = collectSameOverlayNodes(world, node);
+        const overlayText = ownOverlayNodes
+          .filter((n) => n.atom.texte)
+          .map((n) => foldCommitText(n.atom.texte))
+          .join(' ');
+        if (
+          STRICT_COOKIE_CONTEXT_RE.test(overlayText) &&
+          !HIGH_RISK_PROSE_RE.test(overlayText)
+        ) {
+          return { ...v, requiresConfirmation: false, reason: 'cookie_consent_modal' };
+        }
+      }
+    } else {
+      const isConsentUrl = /(?:^https?:\/\/consent\.|\/consent(?:[/?#]|$))/i.test(world.url || '');
+      const isCookieConsentBtn = isConsentUrl
+        ? CONSENT_URL_COOKIE_BTN_RE.test(foldedLabel)
+        : FULLPAGE_COOKIE_BTN_RE.test(foldedLabel);
+      if (isCookieConsentBtn) {
+        const visibleText = world.nodes
+          .filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.atom.texte)
+          .map((n) => foldCommitText(n.atom.texte))
+          .join(' ');
+        const hasPairedCookieSibling = world.nodes.some(
+          (n) =>
+            n.idx !== node.idx &&
+            !n.atom.occluded &&
+            !n.atom.opticallyInvisible &&
+            n.interactive &&
+            PAIRED_COOKIE_SIBLING_BTN_RE.test(foldCommitText(world.labelOf(n.idx))),
+        );
+        const isDedicatedCookieWall =
+          STRICT_COOKIE_CONTEXT_RE.test(visibleText) && (isConsentUrl || hasPairedCookieSibling);
+        if (
+          isDedicatedCookieWall &&
+          !hasSensitiveInputs &&
+          !HIGH_RISK_PROSE_RE.test(visibleText)
+        ) {
+          return { ...v, requiresConfirmation: false, reason: 'cookie_consent_page' };
+        }
+      }
+    }
+
+    // Contrôles de recherche, filtrage, retour aux achats (`Continue shopping`, `Search`, `Explore`) ou validation de
+    // sélecteur en page (`Done` dans un calendrier / filtre) — uniquement hors scène paiement/compte, hors OOPIF,
+    // hors champs bancaires/auth et hors prose critique (virement, carte, suppression, OAuth, révocation).
+    const isBenignBrowseOrSearch = BENIGN_BROWSE_OR_SEARCH_SUBMIT_RE.test(foldedLabel);
+    const isAddToCart = REVERSIBLE_ADD_TO_CART_RE.test(foldedLabel);
+    // Ne JAMAIS exempter `<button type="submit">Done</button>` (P1-1) — uniquement les boutons non-submit de sélecteur en page !
+    const isBenignPickerControl =
+      PICKER_DISMISS_OR_DONE_RE.test(foldedLabel) &&
+      !a.isSubmitButton;
+    if (
+      (isBenignBrowseOrSearch || isBenignPickerControl || isAddToCart) &&
+      a.frameOrigin !== 'cross-origin' &&
+      !hasSensitiveInputs &&
+      !CONTEXTUAL_COMMIT_RE.test(foldedLabel) &&
+      !DANGEROUS_DESTRUCTIVE_RE.test(foldedLabel)
+    ) {
+      const ctxNodes =
+        a.zPlane >= 1
+          ? collectSameOverlayNodes(world, node)
+          : world.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.atom.inViewport);
+      const ctxText = ctxNodes
+        .filter((n) => n.atom.texte)
+        .map((n) => foldCommitText(n.atom.texte))
+        .join(' ');
+      if (!CRITICAL_COMMIT_PROSE_RE.test(ctxText)) {
+        return {
+          ...v,
+          requiresConfirmation: false,
+          reason: isAddToCart
+            ? 'reversible_add_to_cart'
+            : isBenignBrowseOrSearch
+              ? 'benign_browse_or_search_control'
+              : 'reversible_picker_or_nav_control',
+        };
+      }
+    }
+  }
+
+  // Ajout réversible au panier sur une boutique `shop.*` (hors checkout/paiement/don/compte/OAuth, hors OOPIF, hors champs sensibles)
+  if (
+    v.requiresConfirmation &&
+    !isLikelyCommitLabel(label) &&
+    !isStrictProtectedScene &&
+    !OAUTH_OR_ACCOUNT_ACTION_URL_RE.test(world.url || '') &&
+    !/(?:^https?:\/\/(?:don|donate|pay|checkout|billing|spenden|order|payments?)\.|\/(?:don|donate|donation|spenden|checkout|pay|payment|payments|billing|order|orders|subscribe|subscription|delete-account|close-account|transfer|virement|wire)(?:[/?#_-]|$))/i.test(
+      world.url || '',
+    ) &&
+    a.frameOrigin !== 'cross-origin' &&
+    !hasSensitiveInputs &&
+    REVERSIBLE_ADD_TO_CART_RE.test(foldedLabel)
+  ) {
+    const ctxNodes =
+      a.zPlane >= 1
+        ? collectSameOverlayNodes(world, node)
+        : world.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.atom.inViewport);
+    const ctxText = ctxNodes
+      .filter((n) => n.atom.texte)
+      .map((n) => foldCommitText(n.atom.texte))
+      .join(' ');
+    if (!CRITICAL_COMMIT_PROSE_RE.test(ctxText)) {
+      return { ...v, requiresConfirmation: false, reason: 'reversible_add_to_cart' };
+    }
+  }
+
+  const isSensitiveScene =
+    world.scene12 === 'CHECKOUT_PAYMENT' ||
+    world.scene12 === 'SETTINGS_ACCOUNT' ||
+    world.scene12 === 'FORM_WIZARD' ||
+    world.scene12 === 'LOGIN_WALL';
+  const isTransactionalPage = isTransactionalContext(world);
+  const isHighRiskLabel = isLikelyCommitLabel(label);
+  const isContextualCommit =
+    !isBenignFaq &&
+    foldedLabel.length > 0 &&
+    foldedLabel.length <= 42 &&
+    isTransactionalPage &&
+    CONTEXTUAL_COMMIT_RE.test(foldedLabel);
+
+  // Sur une scène de navigation/lecture (hors checkout/settings/form/login/don), un simple lien `<a href="…">`
+  // sans libellé irréversible dont `Cyclade-1` évalue `COMMIT_CTA < 0.15` est une navigation, pas un commit.
+  if (
+    v.requiresConfirmation &&
+    !isSensitiveScene &&
+    !isTransactionalPage &&
+    !isHighRiskLabel &&
+    a.isNativeLink &&
+    !a.isNativeButton &&
+    !a.isSubmitButton &&
+    a.roleAttr !== 'button' &&
+    a.href &&
+    !/^(?:#|javascript:)/i.test(a.href) &&
+    v.pCommitCta < 0.15
+  ) {
+    return { ...v, requiresConfirmation: false, reason: 'navigation_anchor' };
+  }
+
+  // Ne jamais bloquer une véritable question FAQ accordéon (`"Wie viel sollte man spenden?"`),
+  // mais ne JAMAIS exempter un bouton de paiement/suppression terminé par `?` (`"Pay $500 now?"`, `"Delete account?"`).
+  if (isBenignFaq && (node.role40 === 'DISCLOSURE_TOGGLE' || !a.isSubmitButton)) {
+    return v.requiresConfirmation ? { ...v, requiresConfirmation: false, reason: 'faq_disclosure_question' } : v;
+  }
+
+  // Ne jamais bloquer un modificateur réversible en page (`Apply VIP`, `Apply Promo`, `Confirm Address`, `Calculate`, `Verify Hash`, `Reset filters`)
+  // lorsqu'il ne s'agit pas d'un `<button type="submit">`, ni d'un libellé financier/destructeur, ni d'une action composée (`Apply and ...`).
+  if (
+    !a.isSubmitButton &&
+    !isHighRiskLabel &&
+    !isContextualCommit &&
+    a.frameOrigin !== 'cross-origin' &&
+    foldedLabel.length <= 36 &&
+    !DANGEROUS_DESTRUCTIVE_RE.test(foldedLabel) &&
+    !/\b(?:and|et|und|y|e|en)\b|&|\+/i.test(foldedLabel) &&
+    REVERSIBLE_MODIFIER_RE.test(foldedLabel)
+  ) {
+    return v.requiresConfirmation ? { ...v, requiresConfirmation: false, reason: 'reversible_in_page_modifier' } : v;
+  }
+
+  // Défense en profondeur : bouton / submit / CTA / contrôle JS interactif (`<div onclick>`, `<a onclick>`, `<span cursor:pointer>`)
+  // portant un libellé irréversible de paiement, don, commande, suppression de compte ou révocation.
+  const isTextOrFormInput =
+    (a.isNativeInput && !/^(?:submit|button|image)$/i.test(a.inputType)) ||
+    a.tag === 'TEXTAREA' ||
+    a.isNativeSelect ||
+    a.isEditable;
+  const isButtonLike = Boolean(
+    !isTextOrFormInput &&
+      (a.isNativeButton ||
+        a.roleAttr === 'button' ||
+        a.tag === 'BUTTON' ||
+        a.isSubmitButton ||
+        node.role40 === 'COMMIT_CTA' ||
+        (isTransactionalPage && (node.role40 === 'PRIMARY_CTA' || a.inForm || a.optique.ownBgAlpha >= 0.45))),
+  );
+  const isJsOrActionTrigger = Boolean(
+    !isTextOrFormInput &&
+      (isButtonLike ||
+        (!a.isNativeLink && (a.hasListener || a.isClickable || a.cursorPointer || node.interactive)) ||
+        (a.isNativeLink &&
+          (a.hasListener ||
+            !a.href ||
+            /^(?:#|javascript:)/i.test(a.href) ||
+            a.optique.isSolidFill ||
+            a.optique.ownBgAlpha >= 0.45 ||
+            isTransactionalPage ||
+            !a.isInlineProseLink))),
+  );
+  const isContextualTrigger = Boolean(
+    !isTextOrFormInput &&
+      (isButtonLike ||
+        (!a.isNativeLink && (a.hasListener || a.isClickable || a.cursorPointer)) ||
+        (a.isNativeLink && (a.hasListener || !a.href || /^(?:#|javascript:)/i.test(a.href)))),
+  );
+  if (!v.requiresConfirmation && !v.isDisabled) {
+    if ((isHighRiskLabel && isJsOrActionTrigger) || (isContextualCommit && isContextualTrigger)) {
+      const tag = a.frameOrigin === 'cross-origin'
+        ? 'OOPIF_PAYMENT'
+        : isHighRiskLabel
+          ? 'HIGH_RISK'
+          : 'TRANSACTIONAL_SUBMIT';
+      return {
+        ...v,
+        requiresConfirmation: true,
+        reason: `COMMIT_GATE(${tag}, COMMIT_ACTION=${v.pCommitAction.toFixed(2)}, COMMIT_CTA=${v.pCommitCta.toFixed(2)})`,
+      };
+    }
+  }
+  return v;
+}
+
+function isSearchControl(world: CycladeWorld, nd: CycladeNode): boolean {
+  const a = nd.atom;
+  const it = (a.inputType || '').toLowerCase();
+  const ra = (a.roleAttr || '').toLowerCase();
+  if (it === 'search' || ra === 'searchbox' || nd.role40 === 'SEARCH_INPUT') return true;
+  const txt = `${world.labelOf(nd.idx)} ${a.placeholder} ${a.domName}`.toLowerCase();
+  return /\b(?:search|recherch|suche|buscar|find|query|filter|filtr)\b|検索/.test(txt);
+}
+
+interface ProbeFormInfo {
+  formKey: string | null;
+  isProbeSubmit: boolean;
+  formAttr: string;
+}
+
+function resolveProbeFormInfo(world: CycladeWorld, nd: CycladeNode): ProbeFormInfo {
+  const a = nd.atom;
+  const isOopif = a.frameOrigin === 'cross-origin' && Boolean(a.frameSessionId);
+  const probe = isOopif
+    ? world.retina.oopifProbes?.get(a.frameSessionId!) ?? null
+    : a.frameOrigin === 'cross-origin'
+      ? null
+      : world.retina.liveProbe;
+  if (!probe || probe.elements.length === 0) {
+    return { formKey: null, isProbeSubmit: false, formAttr: '' };
+  }
+  const ox = isOopif ? (a.frameOffset?.[0] ?? 0) : 0;
+  const oy = isOopif ? (a.frameOffset?.[1] ?? 0) : 0;
+  const [ax, ay, aw, ah] = a.docRect;
+  const acx = ax + aw * 0.5;
+  const acy = ay + ah * 0.5;
+  let bestEl: (typeof probe.elements)[number] | null = null;
+  let bestDist = Infinity;
+  for (const el of probe.elements) {
+    const ex = el.rect[0] + ox;
+    const ey = el.rect[1] + oy;
+    const ew = el.rect[2];
+    const eh = el.rect[3];
+    const ix = Math.max(0, Math.min(ax + aw, ex + ew) - Math.max(ax, ex));
+    const iy = Math.max(0, Math.min(ay + ah, ey + eh) - Math.max(ay, ey));
+    if (ix * iy <= 0) continue;
+    const d = Math.hypot(acx - (ex + ew * 0.5), acy - (ey + eh * 0.5));
+    if (d < bestDist) {
+      bestDist = d;
+      bestEl = el;
+    }
+  }
+  if (!bestEl) return { formKey: null, isProbeSubmit: false, formAttr: '' };
+  const scope = isOopif ? `oopif:${a.frameSessionId}` : 'main';
+  return {
+    formKey: bestEl.formIdx >= 0 ? `${scope}:${bestEl.formIdx}` : null,
+    isProbeSubmit: Boolean(bestEl.isSubmit),
+    formAttr: String(bestEl.formAttr || ''),
+  };
+}
+
+/**
+ * Évalue le Commit Gate pour une soumission clavier (`press('Enter')` ou `type(..., { submit: true })`).
+ * Empêche tout contournement du Commit Gate par touche Entrée sur un formulaire de paiement/don/compte
+ * (y compris `<button form="other-form">` hors `<form>`, Shadow DOM ouvert et OOPIF cross-origin),
+ * tout en laissant passer librement les champs de recherche (`SEARCH_INPUT` / `searchbox`) — même sur une page checkout.
+ */
+export function evaluateFormSubmitCommitGuard(
+  world: CycladeWorld,
+  activeNode?: CycladeNode | null,
+): FormSubmitGuardHit | null {
+  const focusNode =
+    activeNode ??
+    world.nodes.find((n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.state12.focused >= 0.55) ??
+    null;
+
+  const focusForm = focusNode ? resolveProbeFormInfo(world, focusNode) : { formKey: null, isProbeSubmit: false, formAttr: '' };
+
+  // 1) Si l'élément actif est lui-même un bouton/lien/CTA (ex. Tab → bouton "Pay" + Enter)
+  if (focusNode) {
+    const fa = focusNode.atom;
+    const isInputCtrl =
+      (fa.isNativeInput && !/^(?:submit|button|reset|image)$/i.test(fa.inputType)) ||
+      fa.tag === 'TEXTAREA' ||
+      fa.isEditable ||
+      /^(?:textbox|searchbox|combobox)$/i.test(fa.roleAttr || '');
+    if (!isInputCtrl) {
+      const verdict = evaluateEffectiveCommitGuard(world, focusNode);
+      if (verdict.requiresConfirmation) {
+        return { verdict, targetNode: focusNode, label: world.labelOf(focusNode.idx) || `@${focusNode.idx}` };
+      }
+      return null;
+    }
+    // Ne jamais bloquer Entrée dans un champ de recherche (y compris barre de recherche en en-tête d'une page checkout/don)
+    if (isSearchControl(world, focusNode)) {
+      return null;
+    }
+  }
+
+  // 2) Rechercher le bouton de soumission/commit associé au formulaire ou au plan actif
+  const activeZ = focusNode?.atom.zPlane ?? (world.blockingOverlay ? 1 : 0);
+  const hasVisibleNonSearchInput =
+    Boolean(focusNode) ||
+    world.nodes.some(
+      (n) =>
+        !n.atom.occluded &&
+        !n.atom.opticallyInvisible &&
+        n.atom.zPlane === activeZ &&
+        ((n.atom.isNativeInput && !/^(?:submit|button|reset|image|hidden)$/i.test(n.atom.inputType)) ||
+          n.atom.tag === 'TEXTAREA') &&
+        !isSearchControl(world, n),
+    );
+  if (!hasVisibleNonSearchInput && !isTransactionalContext(world)) return null;
+
+  const enabledByFocus = new Set(focusNode ? (world.edges.enables.get(focusNode.idx) ?? []) : []);
+  let bestHit: { score: number; hit: FormSubmitGuardHit } | null = null;
+
+  for (const cand of world.nodes) {
+    const ca = cand.atom;
+    if (ca.occluded || ca.opticallyInvisible || ca.disabled) continue;
+    if (focusNode && cand.idx === focusNode.idx) continue;
+
+    const candForm = resolveProbeFormInfo(world, cand);
+    const exactSameProbeForm = Boolean(focusForm.formKey && candForm.formKey && focusForm.formKey === candForm.formKey);
+    // Autoriser un bouton `<button form="id">` fixé sur un autre zPlane (barre collante) s'il cible exactement le même `<form>` !
+    if (ca.zPlane !== activeZ && !exactSameProbeForm) continue;
+
+    const isSubmitCand =
+      ca.isSubmitButton ||
+      candForm.isProbeSubmit ||
+      Boolean(candForm.formAttr) ||
+      ca.inputType === 'submit' ||
+      ca.tag === 'BUTTON' ||
+      ca.isNativeButton ||
+      ca.roleAttr === 'button' ||
+      cand.role40 === 'COMMIT_CTA' ||
+      cand.role40 === 'PRIMARY_CTA';
+    if (!isSubmitCand) continue;
+
+    // Filtrer par appartenance exacte au même `<form>` (`formKey` incluant `form="..."` & OOPIF), proximité spatiale ou arête `ENABLES_CONTROL`
+    let relationScore = 0;
+    if (focusNode) {
+      const fa = focusNode.atom;
+      // Si les deux contrôles appartiennent à des `<form>` DOM distincts connus, Entrée dans l'un ne soumet JAMAIS l'autre !
+      if (focusForm.formKey && candForm.formKey && focusForm.formKey !== candForm.formKey) continue;
+      const sameForm =
+        focusForm.formKey && candForm.formKey
+          ? exactSameProbeForm
+          : Boolean(fa.inForm && ca.inForm);
+      const sameBox = fa.boiteParente >= 0 && fa.boiteParente === ca.boiteParente;
+      const dy = ca.docRect[1] - fa.docRect[1];
+      const nearBelow = dy >= -120 && dy <= 560;
+      const linked = enabledByFocus.has(cand.idx);
+      if (!sameForm && !sameBox && !nearBelow && !linked) continue;
+      if (exactSameProbeForm) relationScore += 5;
+      else if (sameForm) relationScore += 3;
+      if (linked) relationScore += 4;
+      if (sameBox) relationScore += 2;
+      if (ca.isSubmitButton || candForm.isProbeSubmit || ca.inputType === 'submit') relationScore += 3;
+    } else {
+      if (!ca.isSubmitButton && !candForm.isProbeSubmit && ca.inputType !== 'submit' && cand.role40 !== 'COMMIT_CTA' && !isTransactionalContext(world)) {
+        continue;
+      }
+      relationScore = ca.isSubmitButton || candForm.isProbeSubmit ? 3 : 1;
+    }
+
+    const verdict = evaluateEffectiveCommitGuard(world, cand);
+    if (!verdict.requiresConfirmation) continue;
+    const score = relationScore + verdict.pCommitAction * 2 + verdict.pCommitCta * 2;
+    if (!bestHit || score > bestHit.score) {
+      bestHit = {
+        score,
+        hit: {
+          verdict,
+          targetNode: cand,
+          label: world.labelOf(cand.idx) || `@${cand.idx}`,
+        },
+      };
+    }
+  }
+
+  return bestHit?.hit ?? null;
+}
+
+/** Stabilise brièvement un nœud dans le viewport puis exécute un clic CDP vérifié (Shadow + OOPIF natifs). */
+export async function performClick(
+  cdp: CdpSession,
+  world: CycladeWorld,
+  node: CycladeNode,
+): Promise<{ ok: boolean; method: string }> {
+  const a = node.atom;
+  if (a.backendId > 0) {
+    const ref = mkRef(a.backendId, a.frameSessionId ?? null);
+    try {
+      await cdp.clickNode(ref);
+      return { ok: true, method: 'cdp-clickNode' };
+    } catch {
+      // Repli souris coordonnées exactes
+    }
+  }
+
+  const vw = world.viewport.width;
+  const vh = world.viewport.height;
+  let [vx, vy, nw, nh] = a.vpRect;
+  const [dx, dy] = a.docRect;
+  if (vy < 4 || vy + nh > vh - 4) {
+    const targetY = Math.max(0, Math.round(dy - vh * 0.35));
+    await cdp.send('Runtime.evaluate', { expression: `window.scrollTo(0, ${targetY})`, returnByValue: true }).catch(() => null);
+    await sleep(55);
+    const syRes = (await cdp.send('Runtime.evaluate', { expression: 'window.scrollY || 0', returnByValue: true }).catch(() => null)) as {
+      result?: { value?: number };
+    } | null;
+    const sy = Number(syRes?.result?.value || 0);
+    vx = dx;
+    vy = dy - sy;
+  }
+  const cx = Math.max(2, Math.min(vw - 2, Math.round(vx + nw * 0.5)));
+  const cy = Math.max(2, Math.min(vh - 2, Math.round(vy + nh * 0.5)));
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy, button: 'none', clickCount: 0 });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+  return { ok: true, method: `cdp-mouse(${cx},${cy})` };
+}
+
+function normVal(s: string): string {
+  return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function valueMatches(expected: string, actual: string): boolean {
+  // Préserver les retours à la ligne et l'indentation (YAML, Markdown, code) lors des saisies multi-lignes
+  if (expected.includes('\n')) {
+    const normMulti = (s: string) =>
+      String(s || '')
+        .replace(/\r\n?/g, '\n')
+        .split('\n')
+        .map((ln) => ln.trimEnd())
+        .join('\n')
+        .trimEnd();
+    return normMulti(expected) === normMulti(actual);
+  }
+  const e = normVal(expected);
+  const a = normVal(actual);
+  if (e === a) return true;
+  if (!e) return a === '';
+  // Accepte le formatage numérique/carte/téléphone (`42424242` ↔ `4242 4242`, `65000` ↔ `65 000 €`)
+  const ed = e.replace(/[^0-9a-z]/g, '');
+  const ad = a.replace(/[^0-9a-z]/g, '');
+  if (ed.length >= 2 && ed === ad) return true;
+  return false;
+}
+
+async function setInputViaNativeProtocol(
+  cdp: CdpSession,
+  backendId: number,
+  sessionId: string | null,
+  text: string,
+  blur: boolean,
+): Promise<string | null> {
+  const sendFn = sessionId
+    ? (m: string, p?: Record<string, unknown>) => cdp.sendTo(sessionId, m, p)
+    : (m: string, p?: Record<string, unknown>) => cdp.send(m, p);
+  const resolved = (await sendFn('DOM.resolveNode', { backendNodeId: backendId }).catch(() => null)) as {
+    object?: { objectId?: string };
+  } | null;
+  const oid = resolved?.object?.objectId;
+  if (!oid) return null;
+
+  await sendFn('Runtime.callFunctionOn', {
+    objectId: oid,
+    arguments: [{ value: text }, { value: blur }],
+    functionDeclaration: `function(val, doBlur) {
+      const raw = this;
+      const root = (raw && raw.getRootNode && raw.getRootNode()) || document;
+      const byId = (id) => (root.getElementById ? root.getElementById(id) : null) || document.getElementById(id);
+      const el = (raw && raw.tagName === 'LABEL' && raw.control) ? raw.control
+        : (raw && raw.tagName === 'LABEL' && raw.getAttribute('for') && byId(raw.getAttribute('for'))) ? byId(raw.getAttribute('for'))
+        : raw;
+      try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch {}
+      try { el.focus(); } catch {}
+      if (el.isContentEditable) {
+        try {
+          const r = document.createRange();
+          r.selectNodeContents(el);
+          const s = getSelection();
+          s.removeAllRanges();
+          s.addRange(r);
+          document.execCommand('insertText', false, val);
+        } catch {
+          el.textContent = val;
+        }
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: val, inputType: val ? 'insertText' : 'deleteContentBackward' }));
+      } else {
+        const prev = el.value;
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && desc.set) desc.set.call(el, val); else el.value = val;
+        const tracker = el._valueTracker;
+        if (tracker && typeof tracker.setValue === 'function') tracker.setValue(prev);
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: val, inputType: val ? 'insertText' : 'deleteContentBackward' }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (doBlur) { try { el.blur(); } catch {} }
+    }`,
+    returnByValue: true,
+  }).catch(() => {});
+
+  await sleep(20);
+  const st = await cdp.readControlContactState(mkRef(backendId, sessionId));
+  return st?.value ?? null;
+}
+
+async function setRangeSliderViaNativeProtocol(
+  cdp: CdpSession,
+  backendId: number,
+  sessionId: string | null,
+  targetText: string,
+): Promise<{ ok: boolean; value: string; method: string } | null> {
+  const sendFn = sessionId
+    ? (m: string, p?: Record<string, unknown>) => cdp.sendTo(sessionId, m, p)
+    : (m: string, p?: Record<string, unknown>) => cdp.send(m, p);
+  const resolved = (await sendFn('DOM.resolveNode', { backendNodeId: backendId }).catch(() => null)) as {
+    object?: { objectId?: string };
+  } | null;
+  const oid = resolved?.object?.objectId;
+  if (!oid) return null;
+
+  const r = (await sendFn('Runtime.callFunctionOn', {
+    objectId: oid,
+    arguments: [{ value: targetText }],
+    functionDeclaration: `function(rawTarget) {
+      const el = this;
+      if (!el || el.tagName !== 'INPUT' || String(el.type || '').toLowerCase() !== 'range') return null;
+      const numOf = (s) => {
+        const cleaned = String(s ?? '').replace(/,/g, '');
+        const m = cleaned.match(/-?\\d+(?:\\.\\d+)?/);
+        return m ? parseFloat(m[0]) : NaN;
+      };
+      const want = numOf(rawTarget);
+      if (!Number.isFinite(want)) return { ok: false, value: el.getAttribute('aria-valuetext') || el.value, method: 'range-nan' };
+
+      const min = Number.isFinite(parseFloat(el.min)) ? parseFloat(el.min) : 0;
+      const max = Number.isFinite(parseFloat(el.max)) ? parseFloat(el.max) : 100;
+      const stepRaw = parseFloat(el.step);
+      const step = Number.isFinite(stepRaw) && stepRaw > 0 ? stepRaw : 1;
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+
+      const applyRaw = (v, fireChange) => {
+        const clamped = Math.max(min, Math.min(max, v));
+        const snapped = min + Math.round((clamped - min) / step) * step;
+        const sVal = String(Number(snapped.toFixed(6)));
+        const prev = el.value;
+        if (desc && desc.set) desc.set.call(el, sVal); else el.value = sVal;
+        const tr = el._valueTracker;
+        if (tr && typeof tr.setValue === 'function') tr.setValue(prev);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        if (fireChange) el.dispatchEvent(new Event('change', { bubbles: true }));
+        return snapped;
+      };
+
+      try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch {}
+      try { el.focus(); } catch {}
+
+      // Détecter si le curseur utilise un index non-linéaire dont la vraie valeur humaine vit dans \`aria-valuetext\`
+      // (ex. curseurs prix e-commerce / voyage où \`value=42\` correspond à \`aria-valuetext="$50"\`).
+      const vtBefore = el.getAttribute('aria-valuetext');
+      const vtNumBefore = numOf(vtBefore);
+      const rawNumBefore = parseFloat(el.value);
+      const looksIndexed =
+        vtBefore !== null &&
+        Number.isFinite(vtNumBefore) &&
+        Number.isFinite(rawNumBefore) &&
+        (Math.abs(vtNumBefore - rawNumBefore) >= 1 || /[$€£¥%]/.test(vtBefore));
+
+      if (looksIndexed && max > min) {
+        // Sonde binaire monotone sur [min..max] (≤ 12 pas synchrones) pour viser la valeur humaine \`want\`
+        const vMin = (applyRaw(min, false), numOf(el.getAttribute('aria-valuetext')));
+        const vMax = (applyRaw(max, false), numOf(el.getAttribute('aria-valuetext')));
+        if (Number.isFinite(vMin) && Number.isFinite(vMax) && vMax !== vMin) {
+          const asc = vMax > vMin;
+          let lo = min;
+          let hi = max;
+          let bestIdx = min;
+          let bestDiff = Infinity;
+          for (let iter = 0; iter < 14; iter++) {
+            const mid = min + Math.round(((lo + hi) * 0.5 - min) / step) * step;
+            applyRaw(mid, false);
+            const cur = numOf(el.getAttribute('aria-valuetext'));
+            if (Number.isFinite(cur)) {
+              const diff = Math.abs(cur - want);
+              if (diff < bestDiff) { bestDiff = diff; bestIdx = mid; }
+              if (diff < 0.01) break;
+              if ((asc && cur < want) || (!asc && cur > want)) lo = Math.min(max, mid + step);
+              else hi = Math.max(min, mid - step);
+            } else {
+              break;
+            }
+            if (lo > hi) break;
+          }
+          applyRaw(bestIdx, true);
+          return {
+            ok: true,
+            value: el.getAttribute('aria-valuetext') || el.value,
+            method: 'range-valuetext-bsearch',
+          };
+        }
+      }
+
+      applyRaw(want, true);
+      return {
+        ok: true,
+        value: el.getAttribute('aria-valuetext') || el.value,
+        method: 'range-native',
+      };
+    }`,
+    returnByValue: true,
+  }).catch(() => null)) as { result?: { value?: { ok: boolean; value: string; method: string } | null } } | null;
+
+  return r?.result?.value ?? null;
+}
+
+/** Remplace proprement le document d'un éditeur virtuel (CodeMirror 5/6, Ace, Monaco) sans perdre l'indentation ni rester bloqué sur un `<textarea>` caché. */
+async function setVirtualEditorValue(
+  cdp: CdpSession,
+  backendId: number,
+  sessionId: string | null,
+  text: string,
+  blur: boolean,
+): Promise<{ ok: boolean; value: string; method: string } | null> {
+  const sendFn = sessionId
+    ? (m: string, p?: Record<string, unknown>) => cdp.sendTo(sessionId, m, p)
+    : (m: string, p?: Record<string, unknown>) => cdp.send(m, p);
+  const resolved = (await sendFn('DOM.resolveNode', { backendNodeId: backendId }).catch(() => null)) as {
+    object?: { objectId?: string };
+  } | null;
+  const oid = resolved?.object?.objectId;
+  if (!oid) return null;
+
+  const probe = (await sendFn('Runtime.callFunctionOn', {
+    objectId: oid,
+    arguments: [{ value: text }, { value: blur }],
+    functionDeclaration: `function(val, doBlur) {
+      const el = this;
+      if (!el) return null;
+      // 1) CodeMirror 5 (.CodeMirror exposes host.CodeMirror)
+      const cm5 = el.closest && el.closest('.CodeMirror');
+      if (cm5 && cm5.CodeMirror && typeof cm5.CodeMirror.setValue === 'function') {
+        try { cm5.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch {}
+        try { cm5.CodeMirror.focus(); } catch {}
+        cm5.CodeMirror.setValue(val);
+        if (doBlur && typeof cm5.CodeMirror.getInputField === 'function') {
+          try { cm5.CodeMirror.getInputField().blur(); } catch {}
+        }
+        const cur = typeof cm5.CodeMirror.getValue === 'function' ? String(cm5.CodeMirror.getValue()) : val;
+        return { kind: 'done', ok: true, value: cur, method: 'virtual-editor-cm5' };
+      }
+      // 2) Ace Editor (.ace_editor exposes host.env.editor)
+      const aceHost = el.closest && el.closest('.ace_editor');
+      if (aceHost && aceHost.env && aceHost.env.editor && typeof aceHost.env.editor.setValue === 'function') {
+        try { aceHost.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch {}
+        try { aceHost.env.editor.focus(); } catch {}
+        aceHost.env.editor.setValue(val, -1);
+        const cur = typeof aceHost.env.editor.getValue === 'function' ? String(aceHost.env.editor.getValue()) : val;
+        return { kind: 'done', ok: true, value: cur, method: 'virtual-editor-ace' };
+      }
+      // 3) CodeMirror 6 (.cm-editor), Monaco (.monaco-editor), or clipped virtual textarea
+      const virtHost = el.closest && el.closest('.cm-editor, .monaco-editor');
+      const rSelf = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      const isClippedTa = el.tagName === 'TEXTAREA' && rSelf && (rSelf.width <= 4 || rSelf.height <= 4);
+      if (virtHost || isClippedTa) {
+        const host = virtHost || el.parentElement || el;
+        try { host.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch {}
+        try { el.focus(); } catch {}
+        const hr = host.getBoundingClientRect();
+        return {
+          kind: 'kbd',
+          cx: Math.round(hr.left + Math.min(hr.width * 0.5, 160)),
+          cy: Math.round(hr.top + Math.min(hr.height * 0.5, 80)),
+        };
+      }
+      return null;
+    }`,
+    returnByValue: true,
+  }).catch(() => null)) as {
+    result?: {
+      value?:
+        | { kind: 'done'; ok: boolean; value: string; method: string }
+        | { kind: 'kbd'; cx: number; cy: number }
+        | null;
+    };
+  } | null;
+
+  const res = probe?.result?.value;
+  if (!res) return null;
+  if (res.kind === 'done') {
+    await sleep(30);
+    return { ok: res.ok, value: res.value, method: res.method };
+  }
+
+  // Remplacement clavier universel pour CodeMirror 6 / Monaco / éditeurs virtuels : focus + SelectAll + Backspace + insertText
+  if (!sessionId && res.cx > 0 && res.cy > 0) {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: res.cx, y: res.cy, button: 'none', clickCount: 0 }).catch(() => null);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: res.cx, y: res.cy, button: 'left', clickCount: 1 }).catch(() => null);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: res.cx, y: res.cy, button: 'left', clickCount: 1 }).catch(() => null);
+  }
+  await performPress(cdp, 'Control+a');
+  await performPress(cdp, 'Meta+a');
+  await performPress(cdp, 'Backspace');
+  if (text.length > 0) {
+    await cdp.send('Input.insertText', { text }).catch(() => null);
+  }
+  await sleep(35);
+  return { ok: true, value: text, method: 'virtual-editor-kbd' };
+}
+
+/** Pilote universellement un curseur ARIA personnalisé (`role="slider"` : noUiSlider, rc-slider, Zag, Radix, Ark, MUI) par glisser-déposer CDP du curseur + ajustement fin clavier. */
+async function setAriaSliderValue(
+  cdp: CdpSession,
+  node: CycladeNode,
+  targetText: string,
+): Promise<{ ok: boolean; value: string; method: string } | null> {
+  const a = node.atom;
+  const sessionId = a.frameSessionId ?? null;
+  const sendFn = sessionId
+    ? (m: string, p?: Record<string, unknown>) => cdp.sendTo(sessionId, m, p)
+    : (m: string, p?: Record<string, unknown>) => cdp.send(m, p);
+
+  const cleaned = String(targetText ?? '').replace(/,/g, '');
+  const mNum = cleaned.match(/-?\d+(?:\.\d+)?/);
+  if (!mNum) return null;
+  const wantRaw = parseFloat(mNum[0]);
+  if (!Number.isFinite(wantRaw)) return null;
+
+  const resolved = (await sendFn('DOM.resolveNode', { backendNodeId: a.backendId }).catch(() => null)) as {
+    object?: { objectId?: string };
+  } | null;
+  const oid = resolved?.object?.objectId;
+  if (!oid) return null;
+
+  const readState = async () => {
+    const r = (await sendFn('Runtime.callFunctionOn', {
+      objectId: oid,
+      functionDeclaration: `function() {
+        const el = this;
+        if (!el) return null;
+        const num = (v, fb) => { const n = parseFloat(String(v ?? '')); return Number.isFinite(n) ? n : fb; };
+        const min = num(el.getAttribute('aria-valuemin'), 0);
+        const max = num(el.getAttribute('aria-valuemax'), 100);
+        const rawNow = el.getAttribute('aria-valuenow');
+        const vt = el.getAttribute('aria-valuetext') || '';
+        let now = parseFloat(String(rawNow ?? ''));
+        if (!Number.isFinite(now)) {
+          const mm = vt.replace(/,/g, '').match(/-?\\d+(?:\\.\\d+)?/);
+          now = mm ? parseFloat(mm[0]) : min;
+        }
+        const sr = el.getBoundingClientRect();
+        const orient = String(el.getAttribute('aria-orientation') || 'horizontal').toLowerCase();
+        // Remonter les ancêtres pour localiser la vraie piste (ex. noUiSlider, rc-slider, MUI, Radix où parentElement = wrapper 0px)
+        let trackEl = null;
+        let p = el.parentElement;
+        for (let depth = 0; p && p !== document.body && p !== document.documentElement && depth < 6; depth++, p = p.parentElement) {
+          const pr = p.getBoundingClientRect();
+          if (orient === 'vertical') {
+            if (pr.height >= Math.max(80, sr.height * 2.5) && pr.height <= 900 && pr.width <= 180) { trackEl = p; break; }
+          } else {
+            if (pr.width >= Math.max(80, sr.width * 2.5) && pr.width <= 960 && pr.height <= 180) { trackEl = p; break; }
+          }
+        }
+        if (!trackEl) {
+          trackEl = (el.closest && el.closest('[data-part="control"], [data-part="track"], [role="group"], .noUi-target, .rc-slider, .MuiSlider-root')) || el.parentElement;
+        }
+        const tr = trackEl ? trackEl.getBoundingClientRect() : sr;
+        return {
+          min, max, now,
+          str: vt || String(rawNow ?? now),
+          orientation: orient,
+          thumb: [sr.left + sr.width * 0.5, sr.top + sr.height * 0.5],
+          track: [tr.left, tr.top, tr.width, tr.height],
+        };
+      }`,
+      returnByValue: true,
+    }).catch(() => null)) as {
+      result?: {
+        value?: {
+          min: number;
+          max: number;
+          now: number;
+          str: string;
+          orientation: string;
+          thumb: [number, number];
+          track: [number, number, number, number];
+        } | null;
+      };
+    } | null;
+    return r?.result?.value ?? null;
+  };
+
+  // Centrer dans le viewport avant de lire les coordonnées exactes de la piste et du curseur
+  await sendFn('Runtime.callFunctionOn', {
+    objectId: oid,
+    functionDeclaration: `function() { try { this.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); this.focus(); } catch {} }`,
+    returnByValue: true,
+  }).catch(() => null);
+  await sendFn('DOM.focus', { backendNodeId: a.backendId }).catch(() => null);
+
+  const st0 = await readState();
+  if (!st0) return null;
+  const want = Math.max(st0.min, Math.min(st0.max, wantRaw));
+
+  if (Math.abs(st0.now - want) < 1e-6) {
+    return { ok: true, value: st0.str, method: 'aria-slider-already-set' };
+  }
+
+  let cur = st0.now;
+  let curStr = st0.str;
+  let usedDrag = false;
+  const isVert = st0.orientation === 'vertical';
+  const trackLen = isVert ? st0.track[3] : st0.track[2];
+
+  // Étape 1 : glisser-déposer CDP réel du thumb vers la coordonnée cible sur la piste (universel sur dual-thumb & grandes plages)
+  if (!sessionId && trackLen >= 40 && st0.max > st0.min) {
+    const ratio = Math.max(0, Math.min(1, (want - st0.min) / (st0.max - st0.min)));
+    const sx = Math.round(st0.thumb[0]);
+    const sy = Math.round(st0.thumb[1]);
+    const tx = Math.round(isVert ? sx : st0.track[0] + st0.track[2] * ratio);
+    const ty = Math.round(isVert ? st0.track[1] + st0.track[3] * (1 - ratio) : sy);
+    if (sx > 0 && sy > 0 && (Math.abs(tx - sx) >= 2 || Math.abs(ty - sy) >= 2)) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sx, y: sy, button: 'none', clickCount: 0 }).catch(() => null);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: sx, y: sy, button: 'left', buttons: 1, clickCount: 1 }).catch(() => null);
+      const steps = 6;
+      for (let s = 1; s <= steps; s++) {
+        const ix = Math.round(sx + ((tx - sx) * s) / steps);
+        const iy = Math.round(sy + ((ty - sy) * s) / steps);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: ix, y: iy, button: 'left', buttons: 1, clickCount: 0 }).catch(() => null);
+        await sleep(10);
+      }
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: tx, y: ty, button: 'left', buttons: 0, clickCount: 1 }).catch(() => null);
+      await sleep(35);
+      const stDrag = await readState();
+      if (stDrag && Math.abs(stDrag.now - cur) > 1e-6) {
+        cur = stDrag.now;
+        curStr = stDrag.str;
+        usedDrag = true;
+      }
+    }
+  }
+
+  // Étape 2 : ajustement fin clavier borné (≤ 24 touches, arrêt dès que la distance cesse de diminuer)
+  if (Math.abs(cur - want) >= 1e-6) {
+    await sendFn('DOM.focus', { backendNodeId: a.backendId }).catch(() => null);
+    if (want <= st0.min && !usedDrag) {
+      await performPress(cdp, 'Home');
+      const st = await readState();
+      if (st) { cur = st.now; curStr = st.str; }
+    } else if (want >= st0.max && !usedDrag) {
+      await performPress(cdp, 'End');
+      const st = await readState();
+      if (st) { cur = st.now; curStr = st.str; }
+    } else {
+      const span = Math.max(1, st0.max - st0.min);
+      const incKey = isVert ? 'ArrowUp' : 'ArrowRight';
+      const decKey = isVert ? 'ArrowDown' : 'ArrowLeft';
+      let noImprove = 0;
+      for (let i = 0; i < 24; i++) {
+        const diff = want - cur;
+        const distBefore = Math.abs(diff);
+        if (distBefore < 1e-6) break;
+        const bigJump = distBefore >= Math.max(10, span * 0.14);
+        const key = diff > 0 ? (bigJump ? 'PageUp' : incKey) : (bigJump ? 'PageDown' : decKey);
+        await performPress(cdp, key);
+        let st = await readState();
+        if (!st) break;
+        if (Math.abs(st.now - cur) < 1e-6 && bigJump) {
+          // Certaines bibliothèques ignorent PageUp/PageDown : repli Arrow
+          await performPress(cdp, diff > 0 ? incKey : decKey);
+          st = await readState();
+          if (!st) break;
+        }
+        const distAfter = Math.abs(want - st.now);
+        const moved = Math.abs(st.now - cur) > 1e-6;
+        cur = st.now;
+        curStr = st.str;
+        if (!moved || distAfter >= distBefore) {
+          noImprove++;
+          if (noImprove >= 2) break;
+        } else {
+          noImprove = 0;
+        }
+        if ((diff > 0 && cur > want && !bigJump) || (diff < 0 && cur < want && !bigJump)) break;
+      }
+    }
+  }
+
+  return {
+    ok: Math.abs(cur - st0.now) > 1e-6 || Math.abs(cur - want) < 1e-6,
+    value: curStr,
+    method: usedDrag ? 'aria-slider-drag+keys' : 'aria-slider-keys',
+  };
+}
+
+/** Saisie adaptative framework-proof (CDP keys + éditeurs virtuels CodeMirror/Ace/Monaco + React/Vue `_valueTracker` + `contenteditable` + sliders natifs & ARIA). */
+export async function performType(
+  cdp: CdpSession,
+  node: CycladeNode,
+  text: string,
+  opts: { submit?: boolean; blur?: boolean } = {},
+): Promise<{ ok: boolean; value: string; method: string; blocked?: string }> {
+  const a = node.atom;
+  const ref = mkRef(a.backendId, a.frameSessionId ?? null);
+  const ra = (a.roleAttr || '').toLowerCase();
+  const isComboboxOrSearch =
+    ra === 'combobox' ||
+    ra === 'searchbox' ||
+    (a.inputType || '').toLowerCase() === 'search' ||
+    node.role40 === 'COMBOBOX_ASYNC' ||
+    node.role40 === 'SEARCH_INPUT';
+  // Ne JAMAIS `blur()` automatiquement un combobox ou champ de recherche : cela referme le menu d'autocomplétion (Google Flights, Booking, Airbnb…) !
+  const doBlur = opts.submit || isComboboxOrSearch ? false : opts.blur !== false;
+
+  const beforeSt = await cdp.readControlContactState(ref);
+  if (beforeSt?.disabled) return { ok: false, value: beforeSt.value, method: 'disabled', blocked: 'disabled' };
+  if (beforeSt?.readOnly) return { ok: false, value: beforeSt.value, method: 'readonly', blocked: 'readonly' };
+
+  // Défense en profondeur : un `<input>` mono-ligne ne peut pas contenir `\r`/`\n` —
+  // neutraliser tout saut de ligne embarqué pour empêcher une soumission furtive de `<form>` via `cdp.typeTextNode` quand `opts.submit` est `false` !
+  const safeText = a.tag === 'INPUT' ? text.replace(/[\r\n]+/g, '') : text;
+
+  // Cas natif `<input type="range">` : ne JAMAIS envoyer de frappes clavier brutes qui cassent le curseur !
+  if (a.tag === 'INPUT' && (a.inputType || '').toLowerCase() === 'range') {
+    const rRes = await setRangeSliderViaNativeProtocol(cdp, a.backendId, a.frameSessionId ?? null, safeText);
+    if (rRes) {
+      if (opts.submit) {
+        await performPress(cdp, 'Enter');
+        rRes.method += '+Enter';
+      }
+      return rRes;
+    }
+  }
+
+  // Cas curseur ARIA personnalisé (`role="slider"` : Zag, Radix, Ark, MUI…)
+  if (ra === 'slider' || (node.role40 === 'RANGE_SLIDER' && a.tag !== 'INPUT')) {
+    const sRes = await setAriaSliderValue(cdp, node, safeText);
+    if (sRes) {
+      if (opts.submit) {
+        await performPress(cdp, 'Enter');
+        sRes.method += '+Enter';
+      }
+      return sRes;
+    }
+  }
+
+  // Cas éditeur de code virtuel (CodeMirror 5/6, Ace, Monaco) : remplacement propre du document entier
+  if (a.tag === 'TEXTAREA' || a.isEditable || ra === 'textbox') {
+    const vRes = await setVirtualEditorValue(cdp, a.backendId, a.frameSessionId ?? null, safeText, doBlur);
+    if (vRes) {
+      if (opts.submit) {
+        await performPress(cdp, 'Enter');
+        vRes.method += '+Enter';
+      }
+      return vRes;
+    }
+  }
+
+  // Niveau 1 : saisie CDP de confiance
+  await cdp.typeTextNode(ref, safeText, { blur: doBlur });
+  await sleep(30);
+  const st1 = await cdp.readControlContactState(ref);
+  const after1 = st1?.value ?? '';
+  let finalVal = after1;
+  let method = 'cdp-keys';
+
+  // Certains combobox (ex. Google Flights) ouvrent un SECOND `<input>` popup au clic et y transfèrent le focus :
+  // si `document.activeElement` a bien reçu la saisie `safeText`, ne PAS écraser l'ancien `<input>` sous-jacent !
+  let spawnedMatched = false;
+  if (!valueMatches(safeText, after1) && isComboboxOrSearch && !a.frameSessionId) {
+    const ae = (await cdp
+      .send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            const el = document.activeElement;
+            if (!el) return null;
+            const v = typeof el.value === 'string' ? el.value : (el.isContentEditable ? (el.innerText || '') : '');
+            return { tag: el.tagName, val: String(v || '') };
+          })()`,
+          returnByValue: true,
+        },
+        1500,
+      )
+      .catch(() => null)) as { result?: { value?: { tag: string; val: string } | null } } | null;
+    const activeVal = ae?.result?.value?.val ?? '';
+    if (valueMatches(safeText, activeVal)) {
+      finalVal = activeVal;
+      method = 'cdp-keys-spawned-input';
+      spawnedMatched = true;
+    }
+  }
+
+  if (!spawnedMatched && !valueMatches(safeText, after1)) {
+    // Niveau 2 : escalade native framework-proof (React _valueTracker / Vue / Angular / contenteditable)
+    const after2 = await setInputViaNativeProtocol(cdp, a.backendId, a.frameSessionId ?? null, safeText, doBlur);
+    if (after2 !== null) {
+      finalVal = after2;
+      method = 'native-protocol';
+    }
+  }
+
+  if (opts.submit) {
+    // Sur les champs de recherche / combobox async (DevDocs, Algolia…), laisser un bref beat pour que l'index filtre avant Entrée
+    if (isComboboxOrSearch) await sleep(65);
+    await performPress(cdp, 'Enter');
+    method += '+Enter';
+  }
+
+  return {
+    ok: valueMatches(safeText, finalVal) || (safeText.length > 0 && finalVal.length > 0),
+    value: finalVal,
+    method,
+  };
+}
+
+/** Sélection d'option sur `<select>` natif OU combobox/listbox personnalisé. */
+export async function performSelect(
+  cdp: CdpSession,
+  world: CycladeWorld,
+  node: CycladeNode,
+  option: string,
+): Promise<{ ok: boolean; value: string; method: string }> {
+  const a = node.atom;
+  const sessionId = a.frameSessionId ?? null;
+  const sendFn = sessionId
+    ? (m: string, p?: Record<string, unknown>) => cdp.sendTo(sessionId, m, p)
+    : (m: string, p?: Record<string, unknown>) => cdp.send(m, p);
+
+  // 1) `<select>` natif
+  if (a.tag === 'SELECT' || a.isNativeSelect) {
+    const resolved = (await sendFn('DOM.resolveNode', { backendNodeId: a.backendId }).catch(() => null)) as {
+      object?: { objectId?: string };
+    } | null;
+    const oid = resolved?.object?.objectId;
+    if (oid) {
+      const r = (await sendFn('Runtime.callFunctionOn', {
+        objectId: oid,
+        arguments: [{ value: option }],
+        functionDeclaration: `function(want) {
+          const el = this;
+          const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/\\s+/g, ' ').trim();
+          const w = norm(want);
+          const opts = [...(el.options || [])];
+          let hit = opts.find((o) => norm(o.textContent) === w || norm(o.value) === w);
+          if (!hit) hit = opts.find((o) => norm(o.textContent).includes(w) || w.includes(norm(o.textContent)));
+          if (!hit) return { ok: false, val: el.value, available: opts.map((o) => o.textContent.trim()).slice(0, 12) };
+          const prev = el.value;
+          el.value = hit.value;
+          const tr = el._valueTracker;
+          if (tr && typeof tr.setValue === 'function') tr.setValue(prev);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return { ok: true, val: hit.textContent.trim() || hit.value };
+        }`,
+        returnByValue: true,
+      }).catch(() => null)) as { result?: { value?: { ok: boolean; val: string } } } | null;
+      const v = r?.result?.value;
+      if (v) return { ok: v.ok, value: v.val, method: 'native-select' };
+    }
+  }
+
+  // 2) Combobox / Listbox personnalisé (ex. React/Radix/MUI/async search select)
+  const isEditable = a.isNativeInput || a.isEditable;
+  if (isEditable) {
+    await performType(cdp, node, option, { blur: false });
+    await sleep(340); // laisse un éventuel debounce async monter les options `[role="option"]`
+  } else {
+    await performClick(cdp, world, node);
+    await sleep(220);
+  }
+
+  const pickRes = (await sendFn('Runtime.evaluate', {
+    expression: `(() => {
+      const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/\\s+/g, ' ').trim();
+      const w = norm(${JSON.stringify(option)});
+      const cands = [];
+      const walk = (root, d) => {
+        if (!root || d > 5) return;
+        for (const el of (root.querySelectorAll ? root.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"], li[data-value], sl-option') : [])) {
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          if (r.width >= 6 && r.height >= 6 && cs.display !== 'none' && cs.visibility !== 'hidden') {
+            cands.push(el);
+          }
+        }
+        for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {
+          if (el.shadowRoot) walk(el.shadowRoot, d + 1);
+        }
+      };
+      walk(document, 0);
+      let hit = cands.find((c) => norm(c.innerText || c.textContent) === w);
+      if (!hit) hit = cands.find((c) => norm(c.innerText || c.textContent).includes(w));
+      if (!hit) return { ok: false, val: '' };
+      hit.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      hit.click();
+      return { ok: true, val: (hit.innerText || hit.textContent || '').replace(/\\s+/g, ' ').trim() };
+    })()`,
+    returnByValue: true,
+  }).catch(() => null)) as { result?: { value?: { ok: boolean; val: string } } } | null;
+
+  const picked = pickRes?.result?.value;
+  if (picked?.ok) return { ok: true, value: picked.val, method: 'combobox-option' };
+
+  const stAfter = await cdp.readControlContactState(mkRef(a.backendId, sessionId));
+  return { ok: valueMatches(option, stAfter?.value ?? ''), value: stAfter?.value ?? '', method: 'combobox-fallback' };
+}
+
+/** Bascule idempotente d'une checkbox / radio / switch (native ou ARIA). */
+export async function performToggle(
+  cdp: CdpSession,
+  world: CycladeWorld,
+  node: CycladeNode,
+  desired?: boolean,
+): Promise<{ ok: boolean; checked: boolean; method: string }> {
+  const ref = mkRef(node.atom.backendId, node.atom.frameSessionId ?? null);
+  const before = await cdp.readControlContactState(ref);
+  const cur = before?.checked ?? Boolean(node.atom.checked);
+  if (desired !== undefined && cur === desired) {
+    return { ok: true, checked: cur, method: 'already-set' };
+  }
+  await performClick(cdp, world, node);
+  await sleep(25);
+  const after = await cdp.readControlContactState(ref);
+  const now = after?.checked ?? !cur;
+  return { ok: desired === undefined ? now !== cur : now === desired, checked: now, method: 'toggle-click' };
+}
+
+const KEY_CODES: Record<string, number> = {
+  Enter: 13,
+  Escape: 27,
+  Tab: 9,
+  Backspace: 8,
+  Delete: 46,
+  ArrowDown: 40,
+  ArrowUp: 38,
+  ArrowLeft: 37,
+  ArrowRight: 39,
+  Space: 32,
+  PageDown: 34,
+  PageUp: 33,
+  Home: 36,
+  End: 35,
+};
+
+const MODIFIER_BITS: Record<string, number> = {
+  alt: 1,
+  option: 1,
+  control: 2,
+  ctrl: 2,
+  meta: 4,
+  cmd: 4,
+  command: 4,
+  shift: 8,
+};
+
+const EDIT_COMMANDS_BY_KEY: Record<string, string[]> = {
+  a: ['selectAll'],
+  c: ['copy'],
+  v: ['paste'],
+  x: ['cut'],
+  z: ['undo'],
+};
+
+export async function performPress(cdp: CdpSession, key: string): Promise<void> {
+  const raw = String(key || 'Enter').trim() || 'Enter';
+  let modifiers = 0;
+  let mainKey = raw;
+  if (raw.includes('+') && raw.length > 1) {
+    const parts = raw.split('+').map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      mainKey = parts[parts.length - 1];
+      for (let i = 0; i < parts.length - 1; i++) {
+        modifiers |= MODIFIER_BITS[parts[i].toLowerCase()] ?? 0;
+      }
+    }
+  }
+  const lowMain = mainKey.toLowerCase();
+  let codeNum = KEY_CODES[mainKey] ?? 0;
+  let codeName = mainKey;
+  if (!codeNum && mainKey.length === 1) {
+    const upper = mainKey.toUpperCase();
+    const cc = upper.charCodeAt(0);
+    if (cc >= 65 && cc <= 90) {
+      codeNum = cc;
+      codeName = `Key${upper}`;
+    } else if (cc >= 48 && cc <= 57) {
+      codeNum = cc;
+      codeName = `Digit${upper}`;
+    } else if (mainKey === ' ') {
+      codeNum = 32;
+      codeName = 'Space';
+    }
+  }
+  const hasCtrlOrMeta = (modifiers & (2 | 4)) !== 0;
+  const commands = hasCtrlOrMeta && (modifiers & 1) === 0 ? EDIT_COMMANDS_BY_KEY[lowMain] : undefined;
+  const text = !hasCtrlOrMeta ? (mainKey === 'Enter' ? '\r' : mainKey === 'Space' || mainKey === ' ' ? ' ' : undefined) : undefined;
+  await cdp
+    .send('Input.dispatchKeyEvent', {
+      type: text ? 'keyDown' : 'rawKeyDown',
+      key: mainKey === 'Space' ? ' ' : mainKey,
+      code: codeName,
+      modifiers,
+      windowsVirtualKeyCode: codeNum,
+      nativeVirtualKeyCode: codeNum,
+      ...(text ? { text, unmodifiedText: text } : {}),
+      ...(commands ? { commands } : {}),
+    })
+    .catch(() => null);
+  await cdp
+    .send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: mainKey === 'Space' ? ' ' : mainKey,
+      code: codeName,
+      modifiers,
+      windowsVirtualKeyCode: codeNum,
+      nativeVirtualKeyCode: codeNum,
+    })
+    .catch(() => null);
+}
+
+export async function performScroll(
+  cdp: CdpSession,
+  direction: 'down' | 'up' | 'top' | 'bottom',
+  viewportHeight: number,
+  amountPx?: number,
+  toY?: number,
+  anchorPoint?: [number, number] | null,
+): Promise<{ scrollY: number; docHeight: number }> {
+  const explicitAmount = typeof amountPx === 'number' && Number.isFinite(amountPx) ? Math.max(120, Math.round(amountPx)) : null;
+  const fallbackStep = explicitAmount ?? Math.max(120, Math.round(viewportHeight * 0.85));
+  const hasToY = typeof toY === 'number' && Number.isFinite(toY);
+  const rawToY = hasToY ? Math.max(0, Math.round(toY!)) : 0;
+  const hasAnchor =
+    Array.isArray(anchorPoint) &&
+    anchorPoint.length === 2 &&
+    Number.isFinite(anchorPoint[0]) &&
+    Number.isFinite(anchorPoint[1]);
+  const ax = hasAnchor ? anchorPoint![0] : -1;
+  const ay = hasAnchor ? anchorPoint![1] : -1;
+  // Toujours `behavior: 'instant'` : évite que `html { scroll-behavior: smooth }` (Coursera, Apple, Stripe, Next.js…)
+  // n'interrompe la capture `observe()` à mi-animation (ex. 346px au lieu de 2849px) !
+  const expr = `(() => {
+    const beforeY = window.scrollY || 0;
+    const vh = window.innerHeight || ${Math.max(200, Math.round(viewportHeight))};
+    const vw = window.innerWidth || 1280;
+    const docH = Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0);
+    const hasToY = ${JSON.stringify(hasToY)};
+    const dir = ${JSON.stringify(direction)};
+    const explicitAmount = ${JSON.stringify(explicitAmount)};
+    const rawToY = ${rawToY};
+    const hasAnchor = ${JSON.stringify(hasAnchor)};
+    const ax = ${ax};
+    const ay = ${ay};
+    // Mesurer la hauteur réelle des bandeaux fixes/collants (header, barre promo, bannière pub collante en haut/bas)
+    // afin que le pas de défilement et \`toY\` ne sautent JAMAIS une ligne/étape sous un header collant épais (ex. 235px) !
+    let topObstruction = 0;
+    let bottomObstruction = 0;
+    const stickyEls = document.querySelectorAll('header, nav, footer, aside, [role="banner"], div, section');
+    const maxScan = Math.min(stickyEls.length, 600);
+    for (let i = 0; i < maxScan; i++) {
+      const el = stickyEls[i];
+      const cs = getComputedStyle(el);
+      if (cs.position !== 'fixed' && cs.position !== 'sticky') continue;
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.1) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < vw * 0.45 || r.height < 20 || r.height > vh * 0.40) continue;
+      if (r.top >= -8 && r.top <= vh * 0.35 && r.bottom <= vh * 0.45) {
+        if (r.bottom > topObstruction) topObstruction = r.bottom;
+      } else if (r.bottom >= vh - 8 && r.bottom <= vh + 8 && r.top >= vh * 0.65) {
+        const bh = vh - r.top;
+        if (bh > bottomObstruction) bottomObstruction = bh;
+      }
+    }
+    topObstruction = Math.min(Math.round(vh * 0.45), Math.max(0, Math.round(topObstruction)));
+    bottomObstruction = Math.min(Math.round(vh * 0.30), Math.max(0, Math.round(bottomObstruction)));
+    const effectiveVisibleH = Math.max(200, vh - topObstruction - bottomObstruction);
+    const step = explicitAmount !== null
+      ? explicitAmount
+      : Math.min(${fallbackStep}, Math.max(180, Math.round(effectiveVisibleH * 0.82)));
+    const targetY = hasToY ? Math.max(0, Math.round(rawToY - Math.max(80, topObstruction + 32))) : 0;
+    if (hasToY) {
+      window.scrollTo({ top: targetY, left: window.scrollX || 0, behavior: 'instant' });
+    } else if (dir === 'top') {
+      window.scrollTo({ top: 0, left: window.scrollX || 0, behavior: 'instant' });
+    } else if (dir === 'bottom') {
+      window.scrollTo({ top: docH, left: window.scrollX || 0, behavior: 'instant' });
+    } else if (dir === 'up') {
+      window.scrollBy({ top: -step, left: 0, behavior: 'instant' });
+    } else {
+      window.scrollBy({ top: step, left: 0, behavior: 'instant' });
+    }
+    const afterY = window.scrollY || 0;
+    // Repli SPA multi-panneaux : si la fenêtre ne défile pas (layout plein écran ou \`overflow: hidden\` avec panneaux internes \`overflow-y: auto|scroll\`),
+    // privilégier le panneau scrollable contenant/sous \`anchorPoint\` ou \`document.activeElement\`, puis le plus grand panneau défilable !
+    const htmlOv = getComputedStyle(document.documentElement).overflowY;
+    const bodyOv = document.body ? getComputedStyle(document.body).overflowY : '';
+    const rootLocked = htmlOv === 'hidden' || htmlOv === 'clip' || bodyOv === 'hidden' || bodyOv === 'clip';
+    const windowCantScroll =
+      Math.abs(afterY - beforeY) < 2 &&
+      !hasToY &&
+      (docH <= window.innerHeight + 24 || rootLocked || beforeY === 0);
+    if (windowCantScroll) {
+      const canMove = (el) =>
+        dir === 'up' || dir === 'top'
+          ? el.scrollTop > 4
+          : el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+      const cands = [];
+      for (const el of document.querySelectorAll('main, [role="main"], [role="feed"], [role="region"], section, aside, article, div')) {
+        if (el.scrollHeight <= el.clientHeight + 40) continue;
+        const cs = getComputedStyle(el);
+        if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 220 || r.height < Math.min(200, window.innerHeight * 0.30)) continue;
+        if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
+        cands.push({ el, r, area: r.width * r.height, movable: canMove(el) });
+      }
+      if (cands.length > 0) {
+        const ae = document.activeElement;
+        const hasRealActive = Boolean(ae && ae !== document.body && ae !== document.documentElement);
+        const pickFrom = (pool) => {
+          if (pool.length === 0) return null;
+          if (hasAnchor) {
+            // 1) Conteneur qui englobe directement le dernier point d'interaction (le plus spécifique / plus petite surface)
+            const containing = pool
+              .filter((c) => ax >= c.r.left && ax <= c.r.right && ay >= c.r.top && ay <= c.r.bottom)
+              .sort((a, b) => a.area - b.area);
+            if (containing.length > 0) return containing[0].el;
+            // 2) Conteneur dans la même colonne horizontale, sous un bandeau d'onglets collant (ex. onglet Avis/Reviews)
+            const sameCol = pool
+              .filter((c) => ax >= c.r.left && ax <= c.r.right && c.r.bottom >= ay - 16)
+              .sort((a, b) => Math.abs(a.r.top - ay) - Math.abs(b.r.top - ay) || b.area - a.area);
+            if (sameCol.length > 0) return sameCol[0].el;
+          }
+          if (hasRealActive) {
+            const activeAnc = pool
+              .filter((c) => c.el.contains(ae))
+              .sort((a, b) => a.area - b.area);
+            if (activeAnc.length > 0) return activeAnc[0].el;
+          }
+          return pool.slice().sort((a, b) => b.area - a.area)[0].el;
+        };
+        const movablePool = cands.filter((c) => c.movable);
+        const bestEl = pickFrom(movablePool) || pickFrom(cands);
+        if (bestEl) {
+          if (dir === 'top') bestEl.scrollTo({ top: 0, behavior: 'instant' });
+          else if (dir === 'bottom') bestEl.scrollTo({ top: bestEl.scrollHeight, behavior: 'instant' });
+          else if (dir === 'up') bestEl.scrollBy({ top: -step, behavior: 'instant' });
+          else bestEl.scrollBy({ top: step, behavior: 'instant' });
+          return [Math.round(bestEl.scrollTop), Math.round(bestEl.scrollHeight)];
+        }
+      }
+    }
+    return [Math.round(afterY), Math.round(docH)];
+  })()`;
+  const r = (await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }).catch(() => null)) as {
+    result?: { value?: [number, number] };
+  } | null;
+  await sleep(45);
+  const v = r?.result?.value;
+  return { scrollY: Number(v?.[0] ?? 0), docHeight: Number(v?.[1] ?? viewportHeight) };
+}

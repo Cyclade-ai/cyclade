@@ -1,0 +1,18 @@
+{
+  "name": "webvoyager_2_verify",
+  "count": 2,
+  "tasks": [
+    {
+      "id": "Wolfram Alpha--1",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give a constraint on the set of inequalities for the inner region of the pentagram."
+    },
+    {
+      "id": "BBC News--7",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Find a AI-related story under Technology of Business. What is in the first picture in the story?"
+    }
+  ]
+}

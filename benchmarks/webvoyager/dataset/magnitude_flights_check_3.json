@@ -1,0 +1,24 @@
+{
+  "source": "magnitudedev/webvoyager (patchedTasks_2026dec)",
+  "count": 3,
+  "tasks": [
+    {
+      "web_name": "Google Flights",
+      "id": "Google Flights--1",
+      "ques": "Show me the list of one-way flights on February 17, 2027 from Chicago to Paris.",
+      "web": "https://www.google.com/travel/flights/"
+    },
+    {
+      "web_name": "Google Flights",
+      "id": "Google Flights--14",
+      "ques": "Compare flight options and find the lowest round trip fare from New York to London departing on January 10, 2027, and returning on January 17, 2027.",
+      "web": "https://www.google.com/travel/flights/"
+    },
+    {
+      "web_name": "Booking",
+      "id": "Booking--5",
+      "ques": "Search a hotel with free WiFi and air conditioning in Bali from Jan 1 to Jan 4, 2027.",
+      "web": "https://www.booking.com/"
+    }
+  ]
+}

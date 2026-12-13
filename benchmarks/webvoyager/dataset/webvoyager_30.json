@@ -1,0 +1,212 @@
+{
+  "benchmark": "WebVoyager (Official MinorJerry/WebVoyager)",
+  "official_source_sha256": "69b19fd86c23f1a500244a3724e039aa7ca6a1223d03e11eb10e308d4f11c488",
+  "selection_rule": "First 3 non-(2020..2025)-hardcoded tasks per site across 10 zero-CAPTCHA iconic sites (canonical file order, zero cherry-picking)",
+  "sites": [
+    "Amazon",
+    "Apple",
+    "ArXiv",
+    "BBC News",
+    "Cambridge Dictionary",
+    "Coursera",
+    "ESPN",
+    "GitHub",
+    "Huggingface",
+    "Wolfram Alpha"
+  ],
+  "per_site_counts": {
+    "Amazon": 3,
+    "Apple": 3,
+    "ArXiv": 3,
+    "BBC News": 3,
+    "Cambridge Dictionary": 3,
+    "Coursera": 3,
+    "ESPN": 3,
+    "GitHub": 3,
+    "Huggingface": 3,
+    "Wolfram Alpha": 3
+  },
+  "total_tasks": 30,
+  "tasks": [
+    {
+      "id": "Amazon--0",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Search an Xbox Wireless controller with green color and rated above 4 stars."
+    },
+    {
+      "id": "Amazon--1",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Search for women's golf polos in m size, priced between 50 to 75 dollars, and save the lowest priced among results."
+    },
+    {
+      "id": "Amazon--2",
+      "web_name": "Amazon",
+      "web": "https://www.amazon.com/",
+      "ques": "Find a gaming desktop with Windows 11 Home, and the disk size should be 1TB."
+    },
+    {
+      "id": "Apple--0",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Compare the prices of the latest models of MacBook Air available on Apple's website."
+    },
+    {
+      "id": "Apple--1",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Research the new features of the iOS 17 on Apple support and check its compatibility with the iPhone 12."
+    },
+    {
+      "id": "Apple--2",
+      "web_name": "Apple",
+      "web": "https://www.apple.com/",
+      "ques": "Compare the prices and chips for the iPhone 14 Pro and iPhone 15 Pro models directly from Apple's website."
+    },
+    {
+      "id": "ArXiv--0",
+      "web_name": "ArXiv",
+      "web": "https://arxiv.org/",
+      "ques": "Search for the latest preprints about 'quantum computing'."
+    },
+    {
+      "id": "ArXiv--1",
+      "web_name": "ArXiv",
+      "web": "https://arxiv.org/",
+      "ques": "Search for the latest research papers on quantum computing submitted to ArXiv within the last two days."
+    },
+    {
+      "id": "ArXiv--2",
+      "web_name": "ArXiv",
+      "web": "https://arxiv.org/",
+      "ques": "Look up the most recent papers related to 'cs.CL', select one and show its abstract."
+    },
+    {
+      "id": "BBC News--0",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Find a report on the BBC News website about recent developments in renewable energy technologies in the UK."
+    },
+    {
+      "id": "BBC News--1",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Read the latest health-related news article published on BBC News and summarize the key points discussed."
+    },
+    {
+      "id": "BBC News--2",
+      "web_name": "BBC News",
+      "web": "https://www.bbc.com/news/",
+      "ques": "Read the latest article regarding the environmental impacts of deforestation published within the last two days."
+    },
+    {
+      "id": "Cambridge Dictionary--0",
+      "web_name": "Cambridge Dictionary",
+      "web": "https://dictionary.cambridge.org/",
+      "ques": "Look up the pronunciation and definition of the word \"sustainability\" on the Cambridge Dictionary."
+    },
+    {
+      "id": "Cambridge Dictionary--1",
+      "web_name": "Cambridge Dictionary",
+      "web": "https://dictionary.cambridge.org/",
+      "ques": "Find the pronunciation, definition, and a sample sentence for the word 'serendipity'."
+    },
+    {
+      "id": "Cambridge Dictionary--2",
+      "web_name": "Cambridge Dictionary",
+      "web": "https://dictionary.cambridge.org/",
+      "ques": "Look up the pronunciation, definition, and example sentence for the word \"ubiquitous\" in UK and US English."
+    },
+    {
+      "id": "Coursera--0",
+      "web_name": "Coursera",
+      "web": "https://www.coursera.org/",
+      "ques": "Find a beginner-level online course about '3d printing' which lasts 1-3 months, and is provided by a renowned university."
+    },
+    {
+      "id": "Coursera--1",
+      "web_name": "Coursera",
+      "web": "https://www.coursera.org/",
+      "ques": "Search for a beginner-level online course about Python programming, suitable for someone who has no programming experience on Coursera."
+    },
+    {
+      "id": "Coursera--2",
+      "web_name": "Coursera",
+      "web": "https://www.coursera.org/",
+      "ques": "Find a Beginner's Spanish Specialization on Coursera and show all the courses in this Specialization."
+    },
+    {
+      "id": "ESPN--0",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Look up the current standings for the NBA Eastern Conference on ESPN."
+    },
+    {
+      "id": "ESPN--1",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Check the latest articles on ESPN for updates on any trades that occurred in the NBA within the past 2 days."
+    },
+    {
+      "id": "ESPN--2",
+      "web_name": "ESPN",
+      "web": "https://www.espn.com/",
+      "ques": "Show the scores and main highlight of the Milwaukee Bucks game that took place within the last 2 days on ESPN."
+    },
+    {
+      "id": "GitHub--0",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Search for an open-source project related to 'climate change data visualization' on GitHub and report the project with the most stars."
+    },
+    {
+      "id": "GitHub--1",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Search for an open-source repository for machine learning in Python, specifically focused on decision trees, updated within the last 2 days."
+    },
+    {
+      "id": "GitHub--2",
+      "web_name": "GitHub",
+      "web": "https://github.com/",
+      "ques": "Look for the trending Python repositories on GitHub with most stars."
+    },
+    {
+      "id": "Huggingface--1",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Use the Huggingface Inference API to generate a short story about a dragon and a wizard."
+    },
+    {
+      "id": "Huggingface--2",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Discover three new and popular open-source NLP models for language translation released in the past month on Huggingface."
+    },
+    {
+      "id": "Huggingface--3",
+      "web_name": "Huggingface",
+      "web": "https://huggingface.co/",
+      "ques": "Look up a model with a license of cc-by-sa-4.0 with the most likes on Hugging face."
+    },
+    {
+      "id": "Wolfram Alpha--0",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "derivative of x^2 when x=5.6"
+    },
+    {
+      "id": "Wolfram Alpha--1",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Give a constraint on the set of inequalities for the inner region of the pentagram."
+    },
+    {
+      "id": "Wolfram Alpha--2",
+      "web_name": "Wolfram Alpha",
+      "web": "https://www.wolframalpha.com/",
+      "ques": "Calculate 3^71 and retain 5 significant figures in scientific notation."
+    }
+  ]
+}
