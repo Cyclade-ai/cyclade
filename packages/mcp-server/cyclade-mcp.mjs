@@ -879,7 +879,10 @@ export function startStdioServer(argv = process.argv.slice(2)) {
               result: {
                 protocolVersion: '2024-11-05',
                 capabilities: { tools: { listChanged: true } },
-                serverInfo: { name: 'cyclade-browser', version: '1.0.0' },
+                serverInfo: {
+                  name: 'cyclade-browser',
+                  version: JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '1.0.0',
+                },
               },
             });
             if (cdpEndpoint && !prewarmTimer) {

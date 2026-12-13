@@ -24,6 +24,7 @@ import { pullCycladeModels, verifyLocalModels, buildModelManifest, sha256File } 
 const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = fileURLToPath(import.meta.url);
+const CLI_CMD = /[\\/]_npx[\\/]/.test(CLI_PATH) ? 'npx @cyclade/mcp' : 'cyclade';
 
 const { findChromiumBinary } = require('@cyclade/cdp-core');
 const {
@@ -64,8 +65,8 @@ Usage:
   cyclade run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit] [--allow-localhost]
                                                  Validate & execute a .webmcp skill/flow at Speed 1/2 (0 LLM tokens)
   cyclade skills [list|validate <file>]          Inspect or validate local ~/.cyclade/webmcp/ skills
-  cyclade mcp [--cdp-endpoint <url>] [--allow-localhost] [--allow-commit] [--commit-gate-ui]
-              [--allow-webmcp-write] [--no-crops]
+  cyclade mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>] [--proxy-bypass <list>]
+              [--allow-localhost] [--allow-commit] [--commit-gate-ui] [--allow-webmcp-write] [--no-crops]
                                                  Run the pure Cyclade Browser stdio MCP server`);
   process.exit(0);
 }
@@ -124,8 +125,8 @@ if (cmd === 'mcp') {
   } else {
     console.log(`Cyclade Init (${apply ? 'APPLY' : 'DRY-RUN preview — pass --apply to write configs'})`);
     console.log(`  Chromium : ${chrome || 'NOT FOUND'}`);
-    console.log(`  Cyclade-1: ${onnxPath || 'NOT FOUND (run "cyclade pull")'}`);
-    console.log(`  Potion101: ${potionDir || 'NOT FOUND (run "cyclade pull")'}`);
+    console.log(`  Cyclade-1: ${onnxPath || `NOT FOUND (run "${CLI_CMD} pull")`}`);
+    console.log(`  Potion101: ${potionDir || `NOT FOUND (run "${CLI_CMD} pull")`}`);
     console.log('');
     if (actions.length === 0) {
       console.log('No supported AI clients detected. Pass --all or --client <id> to preview/configure a specific client.');
@@ -134,7 +135,7 @@ if (cmd === 'mcp') {
         console.log(`  [${a.action.toUpperCase()}] ${a.name} (${a.id}) -> ${a.configPath}`);
       }
       if (!apply) {
-        console.log('\nRe-run with `cyclade init --apply` to write these MCP entries (existing files are backed up with a timestamp).');
+        console.log(`\nRe-run with \`${CLI_CMD} init --apply\` to write these MCP entries (existing files are backed up with a timestamp).`);
       }
     }
   }
@@ -228,7 +229,7 @@ if (cmd === 'mcp') {
     if (jsonOut) console.log(JSON.stringify(out, null, 2));
     else {
       console.log(`Chromium : ${chrome || 'NOT FOUND'}`);
-      console.log(`Cyclade-1: ${onnxPath || 'NOT FOUND (run "cyclade pull")'}`);
+      console.log(`Cyclade-1: ${onnxPath || `NOT FOUND (run "${CLI_CMD} pull")`}`);
       console.log(`Potion101: ${potionPackDir || 'NOT FOUND'}`);
     }
     process.exit(1);
@@ -299,24 +300,26 @@ if (cmd === 'mcp') {
   }
 } else if (cmd === 'observe') {
   const url = argv[1];
-  if (!url) { console.error('Usage: cyclade observe <http(s)://...> [--allow-localhost] [--viewport WxH]'); process.exit(1); }
+  if (!url) { console.error(`Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--viewport WxH]`); process.exit(1); }
   const vpRaw = flag('--viewport', '');
   const vpMatch = /^(\d+)x(\d+)$/i.exec(vpRaw);
   const viewport = vpMatch ? { width: Number(vpMatch[1]), height: Number(vpMatch[2]) } : undefined;
-  const browser = await CycladeBrowser.launch({
-    headless: true,
-    allowLocalhost: argv.includes('--allow-localhost'),
-    ...(viewport ? { viewport } : {}),
-  });
+  let browser = null;
   try {
+    browser = await CycladeBrowser.launch({
+      headless: true,
+      allowLocalhost: argv.includes('--allow-localhost'),
+      ...(viewport ? { viewport } : {}),
+    });
     const pg = await browser.newPage(viewport ? { width: viewport.width, height: viewport.height } : {});
     const res = await pg.goto(url);
     console.log(res.view1d.text);
     console.error(`\n[cyclade-1d] scene=${res.world.scene12}(${res.world.sceneConf.toFixed(2)}) | nodes=${res.view1d.visibleNodes}/${res.view1d.totalNodes} | interactive=${res.view1d.interactiveCount} | ~${res.view1d.tokenEstimate} tok | capture=${res.world.captureMs}ms | onnx=${res.world.inferMs.toFixed(1)}ms`);
+  } catch (err) {
+    console.error(`ERROR (observe): ${err instanceof Error ? err.message : String(err)}`);
+    process.exitCode = 1;
   } finally {
-    await browser.close().catch(() => {});
-    smokeServer.closeAllConnections?.();
-    await new Promise((resolve) => smokeServer.close(() => resolve()));
+    if (browser) await browser.close().catch(() => {});
   }
 } else if (cmd === 'skills') {
   const sub = argv[1] || 'list';

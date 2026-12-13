@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/engine",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "Apache-2.0",
   "description": "Cyclade AI-Native Browser Engine (Retina Anti-IPI + Cyclade-1 ONNX INT8 + Cyclade-1D + Hands + .webmcp)",
   "homepage": "https://cyclade.ai",

@@ -51,9 +51,9 @@ export interface FlowExecutionResult {
 function resolveSiteForAlias(flow: WebMcpFlowDocument, alias: string, registry?: WebMcpRegistry): WebMcpSiteDocument {
   if (flow.bundledSites?.[alias]) return flow.bundledSites[alias];
   const ref = flow.uses?.[alias];
-  if (!ref) throw new Error(`Alias de site "${alias}" non déclaré dans uses / bundledSites du flow "${flow.id}"`);
+  if (!ref) throw new Error(`Site alias "${alias}" is not declared in uses / bundledSites of flow "${flow.id}"`);
   const found = registry?.getSite(ref.id);
-  if (!found) throw new Error(`Site "${ref.id}" (alias "${alias}") introuvable dans le registre local ~/.cyclade/webmcp/`);
+  if (!found) throw new Error(`Site "${ref.id}" (alias "${alias}") not found in local registry ~/.cyclade/webmcp/`);
   return found;
 }
 

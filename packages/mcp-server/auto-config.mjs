@@ -131,32 +131,38 @@ export function configureAiClient(client, { nodePath, cliPath, apply = false }) 
   }
 
   fs.mkdirSync(path.dirname(client.configPath), { recursive: true });
-  let backupPath = null;
-  if (fs.existsSync(client.configPath)) {
+  const existed = fs.existsSync(client.configPath);
+  const existing = existed ? fs.readFileSync(client.configPath, 'utf8') : '';
+
+  const makeBackup = () => {
+    if (!existed) return null;
     const ts = new Date().toISOString().replace(/[:.]/g, '-');
-    backupPath = `${client.configPath}.bak.${ts}`;
-    fs.copyFileSync(client.configPath, backupPath);
-  }
+    const bp = `${client.configPath}.bak.${ts}`;
+    fs.copyFileSync(client.configPath, bp);
+    return bp;
+  };
 
   if (client.format === 'json') {
     let data = {};
-    if (fs.existsSync(client.configPath)) {
-      const txt = fs.readFileSync(client.configPath, 'utf8').trim();
-      if (txt) data = parseJsonc(txt);
-    }
+    if (existing.trim()) data = parseJsonc(existing.trim());
     if (!data[client.rootKey] || typeof data[client.rootKey] !== 'object') {
       data[client.rootKey] = {};
     }
+    const prevEntry = data[client.rootKey].cyclade;
+    if (prevEntry && JSON.stringify(prevEntry) === JSON.stringify(entry)) {
+      return { id: client.id, name: client.name, configPath: client.configPath, backupPath: null, action: 'already_present' };
+    }
+    const backupPath = makeBackup();
     data[client.rootKey].cyclade = entry;
     fs.writeFileSync(client.configPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
     return { id: client.id, name: client.name, configPath: client.configPath, backupPath, action: 'written' };
   }
 
   // TOML (Codex CLI / Mistral Vibe)
-  const existing = fs.existsSync(client.configPath) ? fs.readFileSync(client.configPath, 'utf8') : '';
   if (isTomlConfigured(existing, client.format)) {
-    return { id: client.id, name: client.name, configPath: client.configPath, backupPath, action: 'already_present' };
+    return { id: client.id, name: client.name, configPath: client.configPath, backupPath: null, action: 'already_present' };
   }
+  const backupPath = makeBackup();
   const argsToml = entry.args.map((a) => JSON.stringify(a)).join(', ');
   const block =
     client.format === 'toml-table'

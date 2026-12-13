@@ -22,7 +22,7 @@ export class CommitGateError extends Error {
   constructor(target: string, nodeIdx: number, verdict: CausalGuardVerdict, detail?: string) {
     super(
       detail ||
-        `Commit Gate matériel : action bloquée sur "${target}" (@${nodeIdx}, ${verdict.reason}). Confirmez explicitement avec confirmCommit: true.`,
+        `Hardware Commit Gate: action blocked on "${target}" (@${nodeIdx}, ${verdict.reason}). Confirm explicitly with confirmCommit: true.`,
     );
     this.name = 'CommitGateError';
     this.target = target;
@@ -37,7 +37,7 @@ export class ActionPolicyError extends Error {
   readonly target?: string;
 
   constructor(action: string, target?: string, detail?: string) {
-    super(detail || `Politique d'action refusée : "${action}"${target ? ` sur "${target}"` : ''}`);
+    super(detail || `Action policy denied: "${action}"${target ? ` on "${target}"` : ''}`);
     this.name = 'ActionPolicyError';
     this.action = action;
     this.target = target;

@@ -885,9 +885,14 @@ export class Cyclade1OnnxEngine {
 
   static resolveDefaultModelPath(): string | null {
     const home = process.env.HOME || process.env.USERPROFILE || '';
+    const cycladeHome = process.env.CYCLADE_HOME
+      ? path.resolve(process.env.CYCLADE_HOME)
+      : home
+        ? path.join(home, '.cyclade')
+        : '';
     const candidates = [
       process.env.CYCLADE1_ONNX_PATH || '',
-      home ? path.join(home, '.cyclade', 'models', 'cyclade-1-int8.onnx') : '',
+      cycladeHome ? path.join(cycladeHome, 'models', 'cyclade-1-int8.onnx') : '',
     ].filter(Boolean);
     for (const c of candidates) {
       if (fs.existsSync(c)) return c;
@@ -897,11 +902,21 @@ export class Cyclade1OnnxEngine {
 
   static resolveDefaultPotionPackDir(): string | null {
     const home = process.env.HOME || process.env.USERPROFILE || '';
+    const explicitCycladeHome = Boolean(process.env.CYCLADE_HOME);
+    const cycladeHome = process.env.CYCLADE_HOME
+      ? path.resolve(process.env.CYCLADE_HOME)
+      : home
+        ? path.join(home, '.cyclade')
+        : '';
     const candidates = [
       process.env.CYCLADE_POTION_DIR || '',
-      home ? path.join(home, '.cyclade', 'models', 'potion101_32k') : '',
-      path.join(process.cwd(), 'ml', 'train', 'artifacts', 'potion101_32k'),
-      path.resolve(__dirname, '../../../../ml/train/artifacts/potion101_32k'),
+      cycladeHome ? path.join(cycladeHome, 'models', 'potion101_32k') : '',
+      ...(explicitCycladeHome
+        ? []
+        : [
+            path.join(process.cwd(), 'ml', 'train', 'artifacts', 'potion101_32k'),
+            path.resolve(__dirname, '../../../../ml/train/artifacts/potion101_32k'),
+          ]),
     ].filter(Boolean);
     for (const dir of candidates) {
       if (
