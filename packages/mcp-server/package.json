@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/mcp",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "Apache-2.0",
   "description": "Cyclade Browser CLI & thin MCP adapter (Retina + Cyclade-1 + Cyclade-1D + .webmcp)",
   "homepage": "https://cyclade.ai",

@@ -42,10 +42,10 @@ export async function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-/** Extract a 64-hex SHA-256 from Hugging Face LFS ETag / X-Linked-ETag headers (transport check only). */
+/** Extract a 64-hex SHA-256 from explicit SHA-256 headers (ignoring opaque CDN/Xet ETags). */
 export function extractSha256FromHeaders(headers) {
   if (!headers || typeof headers.get !== 'function') return null;
-  for (const key of ['x-linked-etag', 'etag', 'x-checksum-sha256']) {
+  for (const key of ['x-linked-etag', 'x-checksum-sha256']) {
     const raw = headers.get(key);
     if (!raw) continue;
     const cleaned = raw.replace(/^W\//i, '').replace(/^"+|"+$/g, '').trim().toLowerCase();
@@ -169,9 +169,9 @@ export async function downloadAndVerifyFile(url, destPath, opts = {}) {
         `SHA-256 mismatch for ${path.basename(destPath)}: expected ${wantHash}, got ${actualSha}`,
       );
     }
-    if (headerSha && actualSha !== headerSha) {
+    if (!wantHash && headerSha && actualSha !== headerSha) {
       throw new Error(
-        `Transport ETag SHA-256 mismatch for ${path.basename(destPath)}: server header ${headerSha}, got ${actualSha}`,
+        `Transport SHA-256 mismatch for ${path.basename(destPath)}: server header ${headerSha}, got ${actualSha}`,
       );
     }
 
