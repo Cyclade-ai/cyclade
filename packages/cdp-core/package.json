@@ -2,13 +2,33 @@
   "name": "@cyclade/cdp-core",
   "version": "1.0.3",
   "license": "Apache-2.0",
-  "description": "Zero-Electron WebSocket CDP transport, CdpSession, HeadlessBrowser, and anti-SSRF net-guard for Cyclade",
+  "description": "Zero-Electron WebSocket Chrome DevTools Protocol (CDP) client, HeadlessBrowser launcher & anti-SSRF network guard for Node.js",
+  "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",
   "homepage": "https://cyclade.ai",
+  "bugs": {
+    "url": "https://github.com/Cyclade-ai/cyclade/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/cyclade-ai/cyclade.git",
+    "url": "https://github.com/Cyclade-ai/cyclade.git",
     "directory": "packages/cdp-core"
   },
+  "keywords": [
+    "cdp",
+    "chrome-devtools-protocol",
+    "headless-chrome",
+    "chromium",
+    "websocket",
+    "oopif",
+    "shadow-dom",
+    "ssrf",
+    "network-security",
+    "browser-automation",
+    "zero-electron",
+    "nodejs",
+    "typescript",
+    "cyclade"
+  ],
   "publishConfig": {
     "access": "public"
   },

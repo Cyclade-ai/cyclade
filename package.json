@@ -2,7 +2,15 @@
   "name": "cyclade-monorepo",
   "version": "1.0.0",
   "private": true,
-  "description": "Cyclade — AI-Native Web Browser Engine (Retina + Cyclade-1 + Cyclade-1D + .webmcp)",
+  "description": "Open-source local AI browser engine & MCP server — 28.5M CPU ONNX model (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & 0-token .webmcp replay",
+  "homepage": "https://cyclade.ai",
+  "bugs": {
+    "url": "https://github.com/Cyclade-ai/cyclade/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cyclade-ai/cyclade.git"
+  },
   "license": "Apache-2.0",
   "bin": {
     "cyclade": "./packages/mcp-server/cyclade-cli.mjs"

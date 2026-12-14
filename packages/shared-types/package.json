@@ -2,13 +2,29 @@
   "name": "@cyclade/shared-types",
   "version": "1.0.3",
   "license": "Apache-2.0",
-  "description": "Shared pure TypeScript contracts for Cyclade Browser Engine",
+  "description": "Shared TypeScript contracts, visual DOM types & commit-risk helpers for the Cyclade AI browser engine",
+  "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",
   "homepage": "https://cyclade.ai",
+  "bugs": {
+    "url": "https://github.com/Cyclade-ai/cyclade/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/cyclade-ai/cyclade.git",
+    "url": "https://github.com/Cyclade-ai/cyclade.git",
     "directory": "packages/shared-types"
   },
+  "keywords": [
+    "cyclade",
+    "browser-automation",
+    "ai-agents",
+    "browser-agent",
+    "cdp",
+    "webmcp",
+    "mcp",
+    "prompt-injection",
+    "types",
+    "typescript"
+  ],
   "publishConfig": {
     "access": "public"
   },

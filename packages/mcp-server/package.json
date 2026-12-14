@@ -2,13 +2,41 @@
   "name": "@cyclade/mcp",
   "version": "1.0.7",
   "license": "Apache-2.0",
-  "description": "Cyclade Browser CLI & thin MCP adapter (Retina + Cyclade-1 + Cyclade-1D + .webmcp)",
+  "description": "Local AI browser MCP server & CLI — 28.5M CPU ONNX model (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & 0-token .webmcp replay",
+  "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",
   "homepage": "https://cyclade.ai",
+  "bugs": {
+    "url": "https://github.com/Cyclade-ai/cyclade/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/cyclade-ai/cyclade.git",
+    "url": "https://github.com/Cyclade-ai/cyclade.git",
     "directory": "packages/mcp-server"
   },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "browser-agent",
+    "web-agent",
+    "browser-automation",
+    "computer-use",
+    "gui-agent",
+    "headless-chrome",
+    "cdp",
+    "claude",
+    "claude-desktop",
+    "cursor",
+    "windsurf",
+    "onnx",
+    "local-ai",
+    "prompt-injection",
+    "ai-security",
+    "webmcp",
+    "qa-automation",
+    "cyclade"
+  ],
   "publishConfig": {
     "access": "public"
   },

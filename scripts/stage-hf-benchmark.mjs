@@ -29,6 +29,7 @@ function sha256File(filePath) {
 }
 
 const HF_DATASET_FRONTMATTER = `---
+pretty_name: Cyclade-RealWebBench v1.0
 license: cc-by-4.0
 language:
   - en
@@ -41,12 +42,25 @@ size_categories:
 task_categories:
   - other
 tags:
+  - web-agent
   - web-agents
+  - browser-agent
   - browser-automation
+  - ai-agents
+  - computer-use
+  - gui-agent
   - benchmark
+  - evaluation
   - prompt-injection
+  - ai-security
   - security
   - mcp
+  - model-context-protocol
+  - webmcp
+  - real-web
+  - shadow-dom
+  - multilingual
+  - cyclade
 configs:
   - config_name: default
     data_files:

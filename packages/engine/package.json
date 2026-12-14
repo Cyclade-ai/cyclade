@@ -2,13 +2,41 @@
   "name": "@cyclade/engine",
   "version": "1.0.5",
   "license": "Apache-2.0",
-  "description": "Cyclade AI-Native Browser Engine (Retina Anti-IPI + Cyclade-1 ONNX INT8 + Cyclade-1D + Hands + .webmcp)",
+  "description": "Local AI-native browser engine for TypeScript & Node.js — 28.5M CPU ONNX perception (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & .webmcp replay",
+  "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",
   "homepage": "https://cyclade.ai",
+  "bugs": {
+    "url": "https://github.com/Cyclade-ai/cyclade/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/cyclade-ai/cyclade.git",
+    "url": "https://github.com/Cyclade-ai/cyclade.git",
     "directory": "packages/engine"
   },
+  "keywords": [
+    "ai-agents",
+    "browser-engine",
+    "browser-automation",
+    "browser-agent",
+    "web-agent",
+    "computer-use",
+    "gui-agent",
+    "cdp",
+    "chrome-devtools-protocol",
+    "headless-chrome",
+    "shadow-dom",
+    "onnx",
+    "onnxruntime",
+    "local-ai",
+    "prompt-injection",
+    "anti-ipi",
+    "ssrf",
+    "ai-security",
+    "webmcp",
+    "qa-automation",
+    "typescript",
+    "cyclade"
+  ],
   "publishConfig": {
     "access": "public"
   },

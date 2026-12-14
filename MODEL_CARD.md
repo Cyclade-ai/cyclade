@@ -13,14 +13,32 @@ language:
   - nl
 license: apache-2.0
 library_name: onnxruntime
+datasets:
+  - Cyclade-AI/cyclade-realwebbench-v1
 tags:
   - web-agent
+  - web-agents
+  - browser-agent
   - browser-automation
+  - ai-agents
+  - computer-use
+  - gui-agent
+  - mcp
+  - mcp-server
+  - model-context-protocol
+  - webmcp
   - multimodal
   - onnx
+  - onnxruntime
   - int8
+  - quantized
   - cpu
-  - webmcp
+  - local-ai
+  - edge-ai
+  - prompt-injection
+  - ai-security
+  - cdp
+  - dom
   - cyclade
 ---
 
