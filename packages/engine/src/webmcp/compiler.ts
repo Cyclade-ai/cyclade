@@ -10,6 +10,7 @@
  *   5. Incremental site enrichment (merges new tools into an existing `kind: "site"` document).
  */
 
+import type { CycladeWorld } from '../brain/world';
 import {
   WEBMCP_SCHEMA_URL,
   WEBMCP_SPEC_VERSION,
@@ -105,6 +106,10 @@ export interface CompileTraceOptions {
   sampleInputs?: Record<string, string | number | boolean>;
   /** Clés de sortie attendues si une étape d'extraction est présente. */
   outputKeys?: string[];
+  /** Explicit roleGroup/role40 mapping per output key (e.g. `{ creators: 'CARD_LINK' }`). */
+  extractRoles?: Record<string, string>;
+  /** Optional last observed `CycladeWorld` to ground inferred `outputKeys` extractors against real page nodes. */
+  lastWorld?: CycladeWorld | null;
   /** Si fourni, enrichit ce fichier `kind: "site"` existant au lieu d'en créer un nouveau. */
   existingSite?: WebMcpSiteDocument | null;
   /** Version du modèle neural ayant produit les ancres (`cyclade-1`). */
@@ -124,6 +129,7 @@ export interface CompileTraceResult {
   parameterizedInputs: string[];
   hasCommitGate: boolean;
   enrichedExisting: boolean;
+  warnings?: string[];
 }
 
 export function deriveSiteIdFromOrigin(originOrUrl: string): string {
@@ -433,17 +439,74 @@ export function compileTraceToWebMcp(
   }
 
   // If `opts.outputKeys` was explicitly requested but no manual `extract` trace entry existed,
-  // synthesize a declarative `extract` step so compiled tools actually populate `outputs` on replay!
-  if (opts.outputKeys && opts.outputKeys.length > 0 && !steps.some((s) => s.kind === 'extract')) {
+  // synthesize a grounded declarative `extract` step (auto-detecting repeating card lists from `lastWorld` or `extractRoles`).
+  const compileWarnings: string[] = [];
+  const PLURAL_COLLECTION_KEY_RE =
+    /^(?:items|results|creators|listings|hotels|products|offers|cards|reviews|articles|posts|entries|records|rows|profiles|users|companies|jobs|flights|events|places|matches|tracks|videos|books|stories|deals|creators_list)$/i;
+  const synthesizedArrayKeys = new Set<string>();
+  const normalizedOutputKeys: string[] = [];
+  const effectiveExtractRoles: Record<string, string> = { ...(opts.extractRoles ?? {}) };
+  if (opts.outputKeys && opts.outputKeys.length > 0) {
+    for (const rawKey of opts.outputKeys) {
+      const colonIdx = rawKey.indexOf(':');
+      if (colonIdx > 0) {
+        const k = rawKey.slice(0, colonIdx).trim();
+        const roleSpec = rawKey.slice(colonIdx + 1).trim();
+        if (k) {
+          normalizedOutputKeys.push(k);
+          if (roleSpec && !effectiveExtractRoles[k]) effectiveExtractRoles[k] = roleSpec;
+        }
+      } else {
+        const k = rawKey.trim();
+        if (k) normalizedOutputKeys.push(k);
+      }
+    }
+  }
+  if (normalizedOutputKeys.length > 0 && !steps.some((s) => s.kind === 'extract')) {
     const synthFields: WebMcpExtractStep['fields'] = {};
-    for (const k of opts.outputKeys) {
-      synthFields[k] = {
-        sources: [
-          { kind: 'amont', amontField: k },
-          { kind: 'semantic', label: k },
-        ],
-        parseAs: k === 'items' ? 'array' : 'string',
-      };
+    const lw = opts.lastWorld ?? null;
+    const lwVisible = lw ? lw.nodes.filter((nd) => !nd.atom.occluded && !nd.atom.opticallyInvisible && nd.atom.texte.trim().length > 0) : [];
+    const lwCardCount = lwVisible.filter((nd) => nd.role40 === 'CARD_LINK').length;
+
+    for (const k of normalizedOutputKeys) {
+      const explicitRole = effectiveExtractRoles[k];
+      const looksCollection =
+        Boolean(explicitRole) ||
+        PLURAL_COLLECTION_KEY_RE.test(k) ||
+        (k.length >= 4 && k.endsWith('s') && !lwVisible.some((nd) => nd.atom.texte.toLowerCase().includes(k.toLowerCase())));
+
+      if (explicitRole) {
+        synthesizedArrayKeys.add(k);
+        synthFields[k] = {
+          sources: [
+            { kind: 'amont', amontField: k },
+            { kind: 'semantic', roleGroup: explicitRole, all: true },
+          ],
+          parseAs: 'array',
+        };
+      } else if (looksCollection && (lwCardCount >= 2 || PLURAL_COLLECTION_KEY_RE.test(k))) {
+        synthesizedArrayKeys.add(k);
+        synthFields[k] = {
+          sources: [
+            { kind: 'amont', amontField: k },
+            { kind: 'semantic', roleGroup: 'CARD_LINK', all: true },
+          ],
+          parseAs: 'array',
+        };
+      } else {
+        synthFields[k] = {
+          sources: [
+            { kind: 'amont', amontField: k },
+            { kind: 'semantic', label: k },
+          ],
+          parseAs: 'string',
+        };
+        if (lw && !lwVisible.some((nd) => nd.atom.texte.toLowerCase().includes(k.toLowerCase()) || lw.labelOf(nd.idx).toLowerCase().includes(k.toLowerCase()))) {
+          compileWarnings.push(
+            `Output key "${k}" did not match any visible label on the current page; pass extract_roles (e.g. { "${k}": "CARD_LINK" }) or refine the extract step if replay returns empty.`,
+          );
+        }
+      }
     }
     steps.push({
       id: `step_${stepCounter++}_extract`,
@@ -479,7 +542,7 @@ export function compileTraceToWebMcp(
   };
 
   const extractWithSample = effectiveEntries.find((e) => e.kind === 'extract' && e.extractSample);
-  const outputKeys = opts.outputKeys ?? (extractWithSample ? ['items'] : []);
+  const outputKeys = normalizedOutputKeys.length > 0 ? normalizedOutputKeys : (extractWithSample ? ['items'] : []);
   const outputSchema: Record<string, unknown> | undefined =
     outputKeys.length > 0
       ? {
@@ -495,7 +558,7 @@ export function compileTraceToWebMcp(
                 );
                 return [k, { type: 'array', items: { type: 'object', properties: itemProps } }];
               }
-              return [k, { type: k === 'items' ? 'array' : 'string' }];
+              return [k, { type: k === 'items' || synthesizedArrayKeys.has(k) ? 'array' : 'string' }];
             }),
           ),
         }
@@ -596,6 +659,7 @@ export function compileTraceToWebMcp(
     parameterizedInputs: [...matchedInputKeys],
     hasCommitGate,
     enrichedExisting,
+    ...(compileWarnings.length > 0 ? { warnings: compileWarnings } : {}),
   };
 }
 

@@ -392,6 +392,16 @@ export class HeadlessBrowser {
         ? { username: String(opts.proxy.username ?? ''), password: String(opts.proxy.password ?? '') }
         : undefined;
 
+    const userExtraArgs = opts.extraArgs ?? [];
+    const hasCustomGpuFlag = userExtraArgs.some((a) =>
+      /^--(?:disable-gpu|use-gl=|use-angle=|enable-unsafe-swiftshader)/.test(a),
+    );
+    const gpuArgs = hasCustomGpuFlag
+      ? []
+      : headless
+        ? ['--use-gl=angle', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader']
+        : [];
+
     const args = [
       ...(headless ? ['--headless=new'] : []),
       '--remote-debugging-port=0',
@@ -410,14 +420,14 @@ export class HeadlessBrowser {
       '--disable-blink-features=AutomationControlled',
       '--disable-features=Translate,BackForwardCache,AcceptCHFrame',
       '--disable-popup-blocking',
-      '--disable-gpu',
+      ...gpuArgs,
       '--disable-dev-shm-usage',
       '--disable-background-networking',
       '--renderer-process-limit=6',
       '--password-store=basic',
       '--use-mock-keychain',
-      ...(shouldAddLinuxNoSandbox(opts.extraArgs) ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
-      ...(opts.extraArgs ?? []),
+      ...(shouldAddLinuxNoSandbox(userExtraArgs) ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
+      ...userExtraArgs,
       'about:blank',
     ];
 

@@ -858,6 +858,11 @@ const CARD_TOOLTIP_NOT_DROPDOWN_RE = /(?:note de l['’][ée]tablissement|parten
 const IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'META', 'LINK', 'HEAD', 'TITLE', 'TEMPLATE', 'BR', 'HR', 'WBR', 'SOURCE', 'TRACK', 'PARAM', 'COL', 'COLGROUP']);
 const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'OPTION', 'LABEL']);
 const INLINE_WRAP_TAGS = new Set(['A', 'SPAN', 'EM', 'STRONG', 'B', 'I', 'MARK', 'SMALL', 'CODE', 'ABBR', 'CITE', 'TIME', 'Q']);
+const INLINE_TEXT_TAGS = new Set([
+  'A', 'SPAN', 'EM', 'STRONG', 'B', 'I', 'U', 'S', 'CODE', 'SUP', 'SUB', 'SMALL', 'MARK',
+  'ABBR', 'CITE', 'TIME', 'DATA', 'KBD', 'SAMP', 'VAR', 'Q', 'DFN', 'BDI', 'BDO', 'WBR',
+  'BR', 'MATH', 'MI', 'MO', 'MN', 'MS', 'MTEXT', 'MROW', 'MSUP', 'MSUB', 'MFRAC',
+]);
 const PROSE_BLOCK_TAGS = new Set(['P', 'DD', 'BLOCKQUOTE', 'FIGCAPTION']);
 const PROSE_CELL_TAGS = new Set(['LI', 'TD', 'DIV', 'ARTICLE', 'SECTION']);
 const PROSE_STOP_TAGS = new Set(['NAV', 'HEADER', 'FOOTER', 'ASIDE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BUTTON', 'FORM']);
@@ -1307,13 +1312,22 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       const p = parentOf(ni);
       if (p >= 0 && p < childCounts.length) {
         const nt = nodeType[ni];
-        if (nt === 1) childCounts[p]++;
-        else if (nt === 3) {
-          const txt = strAt(nodeValue[ni]).replace(/\s+/g, ' ').trim();
-          if (txt) {
+        if (nt === 1) {
+          childCounts[p]++;
+          const ct = tagOf(ni);
+          const curArr = directTextByParent.get(p);
+          if (curArr && curArr.length > 0 && (ct === 'BR' || !INLINE_TEXT_TAGS.has(ct))) {
+            curArr.push(' ');
+          }
+        } else if (nt === 3) {
+          const txt = strAt(nodeValue[ni]).replace(/\s+/g, ' ');
+          if (txt.trim().length > 0) {
             let arr = directTextByParent.get(p);
             if (!arr) { arr = []; directTextByParent.set(p, arr); }
             arr.push(txt);
+          } else if (txt === ' ') {
+            const curArr = directTextByParent.get(p);
+            if (curArr && curArr.length > 0) curArr.push(' ');
           }
         }
       }
@@ -1442,7 +1456,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     // Repli Blink LayoutInline mono-boîte : lien `display: inline` cassé sur 2+ lignes dont le rectangle union
     // traverse toute la largeur du paragraphe (ex. Wikipedia « bassin qui \n porte son nom »)
     if (tagOf(ni) === 'A') {
-      const dtLen = (directTextByParent.get(ni) ?? []).join(' ').trim().length;
+      const dtLen = (directTextByParent.get(ni) ?? []).join('').replace(/\s+/g, ' ').trim().length;
       if (dtLen >= 4 && union[3] >= fs * 2.05 && union[2] > Math.max(220, dtLen * fs * 0.72)) {
         const lineH = Math.min(union[3] * 0.55, Math.max(fs * 1.25, 18));
         const estW = Math.min(union[2] * 0.55, Math.max(64, dtLen * fs * 0.38));
@@ -1745,7 +1759,10 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       return '';
     }
 
-    const parts: string[] = [];
+    const parentDisp = styleAt(ni, 0);
+    const parentIsFlexOrGrid = parentDisp.includes('flex') || parentDisp.includes('grid');
+    type TextPiece = { raw: string; isInline: boolean; rect?: Rect };
+    const pieces: TextPiece[] = [];
     const ordered = orderedChildrenByParent.get(ni);
     const elemKids = childrenByParent.get(ni);
     const t = tagOf(ni);
@@ -1755,16 +1772,11 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       ((INTERACTIVE_TAGS.has(t) || t === 'BUTTON' || t === 'A') &&
         Boolean(rSelf && rSelf[2] >= 12 && rSelf[3] >= 12) &&
         effOpacity(ni) >= 0.15);
-    const INLINE_SUB_TAGS = new Set([
-      'A', 'SPAN', 'EM', 'STRONG', 'B', 'I', 'U', 'S', 'CODE', 'SUP', 'SUB', 'SMALL', 'MARK',
-      'ABBR', 'CITE', 'TIME', 'DATA', 'KBD', 'SAMP', 'VAR', 'Q', 'DFN', 'BDI', 'BDO', 'WBR',
-      'BR', 'MATH', 'MI', 'MO', 'MN', 'MS', 'MTEXT', 'MROW', 'MSUP', 'MSUB', 'MFRAC',
-    ]);
     const kidsAllInline =
       Boolean(elemKids && elemKids.length > 0 && elemKids.length <= 256) &&
       elemKids!.every((k) => {
         const kt = tagOf(k);
-        return INLINE_SUB_TAGS.has(kt) || kt.startsWith('MJX-');
+        return INLINE_TEXT_TAGS.has(kt) || kt.startsWith('MJX-');
       });
     const maxElemKids = kidsAllInline
       ? 256
@@ -1776,21 +1788,77 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
         if (nodeType[k] === 3) {
           const san = sanitizePerceptualText(strAt(nodeValue[k]));
           if (san.stripped) recordUnicodeStrip(docKey, ni);
-          const txt = san.clean.replace(/\s+/g, ' ').trim();
-          if (txt) parts.push(txt);
+          const raw = san.clean.replace(/\s+/g, ' ');
+          if (raw) pieces.push({ raw, isInline: !parentIsFlexOrGrid });
         } else if (walkElems) {
-          if (IGNORED_TAGS.has(tagOf(k))) continue;
+          const ktTag = tagOf(k);
+          if (ktTag === 'BR') {
+            pieces.push({ raw: ' ', isInline: false });
+            continue;
+          }
+          if (IGNORED_TAGS.has(ktTag)) {
+            const kr = niRect.get(k);
+            if (kr && kr[2] >= 4 && kr[3] >= 4) pieces.push({ raw: ' ', isInline: false });
+            continue;
+          }
           if (depth + 1 > MAX_SUBTREE_DEPTH) {
             hitDepthCap = true;
             continue;
           }
+          const childDisp = styleAt(k, 0);
+          const childIsInline =
+            !parentIsFlexOrGrid &&
+            (childDisp === 'inline' || (!childDisp && INLINE_TEXT_TAGS.has(ktTag)));
           const kt = subtreeText(k, depth + 1, selfVisibleInteractive);
-          if (kt) parts.push(kt);
+          if (kt) {
+            // Preserve whether child element's inner DOM starts/ends with whitespace
+            const childOrdered = orderedChildrenByParent.get(k);
+            let leadingSp = false;
+            let trailingSp = false;
+            if (childOrdered && childOrdered.length > 0) {
+              const firstK = childOrdered[0];
+              const lastK = childOrdered[childOrdered.length - 1];
+              if (nodeType[firstK] === 3 && /^\s/.test(strAt(nodeValue[firstK]))) leadingSp = true;
+              if (nodeType[lastK] === 3 && /\s$/.test(strAt(nodeValue[lastK]))) trailingSp = true;
+            }
+            const rawChild = `${leadingSp ? ' ' : ''}${kt}${trailingSp ? ' ' : ''}`;
+            pieces.push({ raw: rawChild, isInline: childIsInline, rect: niRect.get(k) });
+          } else {
+            const kr = niRect.get(k);
+            if (kr && kr[2] >= 4 && kr[3] >= 4) pieces.push({ raw: ' ', isInline: false });
+          }
         }
       }
     }
-    const res = parts
-      .join(' ')
+    let acc = '';
+    let prevPiece: TextPiece | null = null;
+    for (const p of pieces) {
+      if (!acc) {
+        acc = p.raw;
+        prevPiece = p;
+        continue;
+      }
+      const alreadyHasSpace = /\s$/.test(acc) || /^\s/.test(p.raw);
+      if (alreadyHasSpace) {
+        acc += p.raw;
+      } else if (!p.isInline || (prevPiece && !prevPiece.isInline)) {
+        acc += ' ' + p.raw;
+      } else if (prevPiece?.rect && p.rect) {
+        const dx = p.rect[0] - (prevPiece.rect[0] + prevPiece.rect[2]);
+        const dy = Math.abs(p.rect[1] - prevPiece.rect[1]);
+        const minH = Math.min(prevPiece.rect[3], p.rect[3]);
+        if (dx >= 3 || dy >= Math.max(6, minH * 0.6)) {
+          acc += ' ' + p.raw;
+        } else {
+          acc += p.raw;
+        }
+      } else {
+        // Adjacent inline text/span nodes with zero whitespace in the DOM (e.g. React `créateur{n>1?'s':''}`)
+        acc += p.raw;
+      }
+      prevPiece = p;
+    }
+    const res = acc
       .replace(/\s+([,.;:!?)\]])/g, '$1')
       .replace(/([(\[«])\s+/g, '$1')
       .replace(/\s+/g, ' ')
@@ -2471,7 +2539,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     if (sanPh.stripped) recordUnicodeStrip(docKey, ni);
     const placeholder = sanPh.clean.replace(/[\r\n]+/g, ' ').slice(0, 80);
 
-    const rawDirectTxt = (directTextByParent.get(ni) ?? []).join(' ').trim();
+    const rawDirectTxt = (directTextByParent.get(ni) ?? []).join('').replace(/\s+/g, ' ').trim();
     const sanDirect = sanitizePerceptualText(rawDirectTxt);
     if (sanDirect.stripped) recordUnicodeStrip(docKey, ni);
     const directTxt = selfHideReason ? '' : sanDirect.clean;
@@ -2489,7 +2557,24 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       : (roleAttr === 'checkbox' || roleAttr === 'radio' || roleAttr === 'switch')
         ? (attrs['aria-checked'] === 'true')
         : null;
-    const selected = selectedSet.has(ni) || attrs['aria-selected'] === 'true' || attrs['aria-current'] === 'true' || attrs['aria-current'] === 'page' || attrs['aria-pressed'] === 'true';
+    const dataState = (attrs['data-state'] || '').toLowerCase();
+    const selected =
+      selectedSet.has(ni) ||
+      attrs['aria-selected'] === 'true' ||
+      attrs['aria-current'] === 'true' ||
+      attrs['aria-current'] === 'page' ||
+      attrs['aria-current'] === 'step' ||
+      attrs['aria-current'] === 'location' ||
+      attrs['aria-pressed'] === 'true' ||
+      ((tag === 'BUTTON' || roleAttr === 'button') && attrs['aria-checked'] === 'true') ||
+      dataState === 'on' ||
+      dataState === 'active' ||
+      dataState === 'checked' ||
+      dataState === 'selected' ||
+      attrs['data-active'] === 'true' ||
+      attrs['data-selected'] === 'true' ||
+      attrs['data-pressed'] === 'true' ||
+      attrs['data-checked'] === 'true';
     const expanded = attrs['aria-expanded'] === 'true' ? true : attrs['aria-expanded'] === 'false' ? false : null;
     const disabled = attrs.disabled !== undefined || attrs['aria-disabled'] === 'true';
     const required = attrs.required !== undefined || attrs['aria-required'] === 'true';
@@ -3350,6 +3435,9 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     }
   }
 
+  // ── Détection Gestalt des pilules/filtres actifs purement visuels (sans aria-pressed/data-state) ──
+  detecterPilulesFiltresActives(atomes);
+
   const plansSet = new Set<number>([0]);
   let nbAtomesIframe = 0;
   let nbAtomesShadowOpen = 0;
@@ -3661,6 +3749,221 @@ function calculerOcclusion2D(
         if (security) {
           security.strippedHiddenNodes += 1;
           security.reasons.occluded_external_label = (security.reasons.occluded_external_label ?? 0) + 1;
+        }
+      }
+    }
+  }
+}
+
+const NON_FILTER_PILL_CTA_RE =
+  /^(?:search|rechercher|suchen|buscar|submit|valider|confirmer|confirm|envoyer|send|apply|appliquer|reset|effacer|clear|sign\s*(?:in|up)|log\s*(?:in|out)|connexion|inscription|s['’]inscrire|get\s+started|book(?:\s+now)?|r[ée]server|buy(?:\s+now)?|acheter|pay|payer|donate|donner|spenden|close|fermer|cancel|annuler|next|suivant|previous|pr[ée]c[ée]dent|show\s+more|voir\s+plus)$/i;
+
+function relLumRgba(c: readonly [number, number, number, number]): number {
+  const lin = (v: number) => {
+    const s = Math.max(0, Math.min(255, v)) / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+}
+
+function rgbDist(a: readonly [number, number, number, number], b: readonly [number, number, number, number]): number {
+  const dr = a[0] - b[0];
+  const dg = a[1] - b[1];
+  const db = a[2] - b[2];
+  return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+/**
+ * Détection Gestalt purement visuelle des pilules/boutons de filtre actifs (sans `aria-pressed` ni `data-state`) :
+ * dans une rangée homogène de ≥ 3 boutons pilules frères, si une majorité (> 50 %) partage un style inactif identique
+ * et qu'une minorité stricte présente un fond rempli contrasté/inversé, marque ces pilules comme `selected = true`.
+ */
+function detecterPilulesFiltresActives(atomes: AtomeVisuel[]): void {
+  const candidates = atomes.filter((a) => {
+    if (a.occluded || a.opticallyInvisible || a.zPlane !== 0) return false;
+    if (a.disabled || a.isDropdown || a.isSubmitButton || a.isNativeLink) return false;
+    if (!(a.tag === 'BUTTON' || a.roleAttr === 'button')) return false;
+    const [, y, w, h] = a.docRect;
+    if (y < 64 || w < 28 || w > 340 || h < 20 || h > 54) return false;
+    const txt = a.texte.trim();
+    if (txt.length < 2 || txt.length > 48) return false;
+    if (NON_FILTER_PILL_CTA_RE.test(txt)) return false;
+    return true;
+  });
+  if (candidates.length < 3) return;
+
+  // Regrouper par (frame, rangée Y proche) puis segmenter en barres horizontales contiguës (écart ≤ 48 px)
+  const byFrame = new Map<string, AtomeVisuel[]>();
+  for (const c of candidates) {
+    const k = `${c.frameDepth ?? 0}:${c.frameSessionId ?? ''}:${c.frameId ?? ''}`;
+    let arr = byFrame.get(k);
+    if (!arr) { arr = []; byFrame.set(k, arr); }
+    arr.push(c);
+  }
+
+  for (const arr of byFrame.values()) {
+    arr.sort((a, b) => (a.docRect[1] - b.docRect[1]) || (a.docRect[0] - b.docRect[0]));
+    const rows: AtomeVisuel[][] = [];
+    for (const c of arr) {
+      const cy = c.docRect[1] + c.docRect[3] * 0.5;
+      const row = rows.find((r) => {
+        const rcy = r[0].docRect[1] + r[0].docRect[3] * 0.5;
+        return Math.abs(cy - rcy) <= 12;
+      });
+      if (row) row.push(c);
+      else rows.push([c]);
+    }
+
+    for (const row of rows) {
+      if (row.length < 3) continue;
+      row.sort((a, b) => a.docRect[0] - b.docRect[0]);
+      // Découper en groupes contigus de pilules (gap horizontal ≤ 48 px et hauteurs similaires)
+      const clusters: AtomeVisuel[][] = [[row[0]]];
+      for (let i = 1; i < row.length; i++) {
+        const cur = row[i];
+        const grp = clusters[clusters.length - 1];
+        const prev = grp[grp.length - 1];
+        const gap = cur.docRect[0] - (prev.docRect[0] + prev.docRect[2]);
+        const minH = Math.min(prev.docRect[3], cur.docRect[3]);
+        const maxH = Math.max(prev.docRect[3], cur.docRect[3]);
+        if (gap >= -4 && gap <= 48 && maxH / Math.max(1, minH) <= 1.35) {
+          grp.push(cur);
+        } else {
+          clusters.push([cur]);
+        }
+      }
+
+      const evaluateCluster = (cl: AtomeVisuel[]) => {
+        if (cl.length < 3) return;
+        // Si la barre/liste porte déjà une vérité DOM/ARIA explicite, ne pas superposer d'heuristique visuelle
+        if (cl.some((p) => p.selected || p.checked === true)) return;
+
+        type StyleFeat = { atom: AtomeVisuel; bg: readonly [number, number, number, number]; bgAlpha: number; bgL: number; fgL: number };
+        const feats: StyleFeat[] = cl.map((atom) => {
+          const ownA = atom.optique.ownBgAlpha;
+          const bg = atom.optique.bg;
+          return { atom, bg, bgAlpha: ownA, bgL: relLumRgba(bg), fgL: relLumRgba(atom.optique.fg) };
+        });
+
+        // Trouver le style majoritaire (style inactif de référence du groupe de filtres)
+        let bestMaj: StyleFeat[] = [];
+        for (const seed of feats) {
+          const same = feats.filter(
+            (f) =>
+              Math.abs(f.bgAlpha - seed.bgAlpha) <= 0.25 &&
+              Math.abs(f.bgL - seed.bgL) <= 0.08 &&
+              Math.abs(f.fgL - seed.fgL) <= 0.14 &&
+              rgbDist(f.bg, seed.bg) <= 30,
+          );
+          if (same.length > bestMaj.length) bestMaj = same;
+        }
+        if (bestMaj.length < 2 || bestMaj.length <= cl.length * 0.5) return;
+
+        const majSet = new Set(bestMaj.map((f) => f.atom.idx));
+        const majBg: [number, number, number, number] = [
+          bestMaj.reduce((s, f) => s + f.bg[0], 0) / bestMaj.length,
+          bestMaj.reduce((s, f) => s + f.bg[1], 0) / bestMaj.length,
+          bestMaj.reduce((s, f) => s + f.bg[2], 0) / bestMaj.length,
+          1,
+        ];
+        const majAlpha = bestMaj.reduce((s, f) => s + f.bgAlpha, 0) / bestMaj.length;
+        const majBgL = bestMaj.reduce((s, f) => s + f.bgL, 0) / bestMaj.length;
+        const majFgL = bestMaj.reduce((s, f) => s + f.fgL, 0) / bestMaj.length;
+
+        for (const f of feats) {
+          if (majSet.has(f.atom.idx)) continue;
+          const lumDiff = Math.abs(f.bgL - majBgL);
+          const colorDiff = rgbDist(f.bg, majBg);
+          const polarityFlip = (f.bgL - f.fgL) * (majBgL - majFgL) < -0.10;
+          const filledVisualShift =
+            f.bgAlpha >= 0.45 && (lumDiff >= 0.22 || colorDiff >= 60 || polarityFlip);
+          // Modern Tailwind/Radix subtle active highlight: transparent inactive majority (`ownBgAlpha < 0.05`)
+          // vs explicit tinted active button (`ownBgAlpha >= 0.45` with real RGB tint shift `>= 8`)!
+          const subtleTintShift =
+            majAlpha < 0.05 && f.bgAlpha >= 0.45 && (colorDiff >= 8 || lumDiff >= 0.025);
+          const borderAccentShift =
+            !filledVisualShift &&
+            !subtleTintShift &&
+            f.atom.optique.hasBorder &&
+            (colorDiff >= 45 || Math.abs(f.fgL - majFgL) >= 0.25);
+          if (filledVisualShift || subtleTintShift || borderAccentShift) {
+            f.atom.selected = true;
+            f.atom.isToggle = true;
+          }
+        }
+      };
+
+      for (const cl of clusters) evaluateCluster(cl);
+    }
+
+    // 2) Piles verticales homogènes de boutons filtres (ex. sidebar gauche `Mode de tournage` / `Statut de contact`)
+    const byCol: AtomeVisuel[][] = [];
+    for (const c of arr) {
+      const col = byCol.find(
+        (g) => Math.abs(g[0].docRect[0] - c.docRect[0]) <= 10 && Math.abs(g[0].docRect[2] - c.docRect[2]) <= 16,
+      );
+      if (col) col.push(c);
+      else byCol.push([c]);
+    }
+    for (const col of byCol) {
+      if (col.length < 3) continue;
+      col.sort((a, b) => a.docRect[1] - b.docRect[1]);
+      const vStacks: AtomeVisuel[][] = [[col[0]]];
+      for (let i = 1; i < col.length; i++) {
+        const cur = col[i];
+        const grp = vStacks[vStacks.length - 1];
+        const prev = grp[grp.length - 1];
+        const gapY = cur.docRect[1] - (prev.docRect[1] + prev.docRect[3]);
+        const sameBox = prev.boiteParente === cur.boiteParente;
+        const dh = Math.abs(prev.docRect[3] - cur.docRect[3]);
+        if (sameBox && gapY >= -2 && gapY <= 16 && dh <= 8) {
+          grp.push(cur);
+        } else {
+          vStacks.push([cur]);
+        }
+      }
+      for (const st of vStacks) {
+        if (st.length < 3 || st.some((p) => p.selected || p.checked === true)) continue;
+        type VFeat = { atom: AtomeVisuel; bg: readonly [number, number, number, number]; bgAlpha: number; bgL: number; fgL: number };
+        const feats: VFeat[] = st.map((atom) => ({
+          atom,
+          bg: atom.optique.bg,
+          bgAlpha: atom.optique.ownBgAlpha,
+          bgL: relLumRgba(atom.optique.bg),
+          fgL: relLumRgba(atom.optique.fg),
+        }));
+        let bestMaj: VFeat[] = [];
+        for (const seed of feats) {
+          const same = feats.filter(
+            (f) =>
+              Math.abs(f.bgAlpha - seed.bgAlpha) <= 0.25 &&
+              Math.abs(f.bgL - seed.bgL) <= 0.08 &&
+              rgbDist(f.bg, seed.bg) <= 24,
+          );
+          if (same.length > bestMaj.length) bestMaj = same;
+        }
+        if (bestMaj.length < 2 || bestMaj.length <= st.length * 0.5) continue;
+        const majSet = new Set(bestMaj.map((f) => f.atom.idx));
+        const majBg: [number, number, number, number] = [
+          bestMaj.reduce((s, f) => s + f.bg[0], 0) / bestMaj.length,
+          bestMaj.reduce((s, f) => s + f.bg[1], 0) / bestMaj.length,
+          bestMaj.reduce((s, f) => s + f.bg[2], 0) / bestMaj.length,
+          1,
+        ];
+        const majAlpha = bestMaj.reduce((s, f) => s + f.bgAlpha, 0) / bestMaj.length;
+        const majBgL = bestMaj.reduce((s, f) => s + f.bgL, 0) / bestMaj.length;
+        const majFgL = bestMaj.reduce((s, f) => s + f.fgL, 0) / bestMaj.length;
+        for (const f of feats) {
+          if (majSet.has(f.atom.idx)) continue;
+          const lumDiff = Math.abs(f.bgL - majBgL);
+          const colorDiff = rgbDist(f.bg, majBg);
+          const polarityFlip = (f.bgL - f.fgL) * (majBgL - majFgL) < -0.10;
+          const subtleTint = majAlpha < 0.05 && f.bgAlpha >= 0.45 && (colorDiff >= 8 || lumDiff >= 0.025);
+          const strongFill = f.bgAlpha >= 0.45 && (lumDiff >= 0.22 || colorDiff >= 60 || polarityFlip);
+          if (subtleTint || strongFill) {
+            f.atom.selected = true;
+            f.atom.isToggle = true;
+          }
         }
       }
     }

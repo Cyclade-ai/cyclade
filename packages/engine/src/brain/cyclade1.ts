@@ -2318,6 +2318,14 @@ export function evaluateCausalGuard(
       role40 === 'INLINE_LINK' ||
       role40 === 'CARD_LINK' ||
       role40 === 'FILTER_OPTION' ||
+      role40 === 'FILTER_GROUP' ||
+      role40 === 'DISCLOSURE_TOGGLE' ||
+      role40 === 'SELECT_DROPDOWN' ||
+      role40 === 'COMBOBOX_ASYNC' ||
+      role40 === 'RANGE_SLIDER' ||
+      role40 === 'STEPPER_CONTROL' ||
+      role40 === 'DATE_TIME_INPUT' ||
+      role40 === 'SEARCH_INPUT' ||
       role40 === 'BREADCRUMB' ||
       role40 === 'TAB' ||
       role40 === 'PAGINATION' ||

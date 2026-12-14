@@ -110,6 +110,69 @@ function areaOf(r: readonly [number, number, number, number]): number {
 
 // ── 1. Ordre de lecture 2D → 1D par XY-Cut récursif + Pelage de bandes pleine largeur ──
 
+const SHORT_METRIC_VALUE_RE =
+  /^\s*[+-]?\d+(?:[.,]\d+)?(?:\s*(?:\/\s*\d+|%|€|\$|£|¥|km|m|kg|ms|s|★|☆|pts?))?\s*$/i;
+
+function isShortMetricValueNode(nd: CycladeNode): boolean {
+  if (nd.interactive) return false;
+  const txt = nd.atom.texte.trim();
+  if (!txt || txt.length > 18) return false;
+  return (
+    SHORT_METRIC_VALUE_RE.test(txt) ||
+    ((nd.role40 === 'RATING_BADGE' || nd.role40 === 'METRIC_VALUE' || nd.role40 === 'PRICE_VALUE') && /\d/.test(txt))
+  );
+}
+
+/**
+ * Détecte si une coupe verticale `cutPos` tranche en deux des paires clé→valeur alignées en Y
+ * (ex. sous-notes d'avis Booking `Propreté ........ 9,1` en 1, 2 ou 3 colonnes) plutôt qu'une
+ * véritable gouttière entre colonnes autonomes.
+ */
+function isInteriorKeyValueSplit(cutPos: number, ids: number[], nodes: readonly CycladeNode[]): boolean {
+  const rectOf = (i: number) => nodes[i].atom.docRect;
+  const rows: Array<{ cy: number; leftMostRight: number; leftNode: number; rightMostLeft: number; rightNode: number }> = [];
+  for (const i of ids) {
+    const r = rectOf(i);
+    const cx = r[0] + r[2] * 0.5;
+    const cy = r[1] + r[3] * 0.5;
+    let row = rows.find((rw) => Math.abs(rw.cy - cy) <= 12);
+    if (!row) {
+      row = { cy, leftMostRight: -Infinity, leftNode: -1, rightMostLeft: Infinity, rightNode: -1 };
+      rows.push(row);
+    }
+    if (cx < cutPos) {
+      if (r[0] + r[2] > row.leftMostRight) {
+        row.leftMostRight = r[0] + r[2];
+        row.leftNode = i;
+      }
+    } else {
+      if (r[0] < row.rightMostLeft) {
+        row.rightMostLeft = r[0];
+        row.rightNode = i;
+      }
+    }
+  }
+  const straddling = rows.filter((rw) => rw.leftNode >= 0 && rw.rightNode >= 0);
+  if (straddling.length < 2) return false;
+
+  let kvPairs = 0;
+  let sharedBoxPairs = 0;
+  for (const rw of straddling) {
+    const ln = nodes[rw.leftNode];
+    const rn = nodes[rw.rightNode];
+    if (isShortMetricValueNode(rn) && !isShortMetricValueNode(ln)) {
+      kvPairs++;
+    }
+    if (ln.atom.boiteParente >= 0 && ln.atom.boiteParente === rn.atom.boiteParente) {
+      sharedBoxPairs++;
+    }
+  }
+  return (
+    (kvPairs >= 2 && kvPairs / straddling.length >= 0.6) ||
+    (sharedBoxPairs >= 2 && sharedBoxPairs / straddling.length >= 0.6)
+  );
+}
+
 function xyCut2DTo1D(ids: number[], nodes: readonly CycladeNode[], depth = 0): number[] {
   if (ids.length <= 1 || depth > 14) return ids;
   const rectOf = (i: number) => nodes[i].atom.docRect;
@@ -145,7 +208,9 @@ function xyCut2DTo1D(ids: number[], nodes: readonly CycladeNode[], depth = 0): n
   };
 
   const bestGap = (sub: number[], axis: 'x' | 'y', minGap: number) => {
-    const g = findGaps(sub, axis, minGap);
+    const raw = findGaps(sub, axis, minGap);
+    if (!raw.length) return null;
+    const g = axis === 'x' ? raw.filter((cand) => !isInteriorKeyValueSplit(cand.pos, sub, nodes)) : raw;
     if (!g.length) return null;
     return g.reduce((a, b) => (b.gap > a.gap ? b : a));
   };
@@ -1218,6 +1283,7 @@ function renderFlowRegion(
   splicedProse: Map<number, string>,
   opts: {
     includeUrls?: boolean;
+    compact?: boolean;
     suppressDelta?: boolean;
     taintedValues?: ReadonlySet<string>;
     taintedBackendIds?: ReadonlySet<number>;
@@ -1418,6 +1484,7 @@ function renderFlowRegion(
   let inlineLine: string[] = [];
   let inlineY = -9999;
   let inlineRight = -9999;
+  let inlineEndedWithKvMetric = false;
 
   const flushInline = () => {
     if (!inlineLine.length) return;
@@ -1433,6 +1500,7 @@ function renderFlowRegion(
     inlineLine = [];
     inlineY = -9999;
     inlineRight = -9999;
+    inlineEndedWithKvMetric = false;
   };
 
   for (const it of items) {
@@ -1582,6 +1650,7 @@ function renderFlowRegion(
     used.add(id);
     const piece = renderNodePiece(nd, world, splicedProse, {
       includeUrls: opts.includeUrls,
+      compact: opts.compact,
       suppressDelta: opts.suppressDelta,
       taintedValues: opts.taintedValues,
       taintedBackendIds: opts.taintedBackendIds,
@@ -1597,15 +1666,21 @@ function renderFlowRegion(
 
     const r = nd.atom.docRect;
     const cy = r[1] + r[3] * 0.5;
+    const isKvMetricTail = isShortMetricValueNode(nd) && inlineLine.length === 1 && !inlineEndedWithKvMetric;
+    const maxInlineGap = isKvMetricTail ? 280 : 52;
     const sameHorizLine =
       inlineLine.length > 0 &&
+      !inlineEndedWithKvMetric &&
       Math.abs(cy - inlineY) <= 12 &&
       r[0] >= inlineRight - 16 &&
-      r[0] - inlineRight <= 52 &&
+      r[0] - inlineRight <= maxInlineGap &&
       !isFormControl(nd);
 
     if (sameHorizLine) {
       inlineLine.push(piece);
+      if (isKvMetricTail && r[0] - inlineRight > 36) {
+        inlineEndedWithKvMetric = true;
+      }
       inlineRight = Math.max(inlineRight, r[0] + r[2]);
     } else {
       flushInline();
@@ -2082,11 +2157,42 @@ export function projectWorldTo1D(
     out.push('\n## MAIN\n[Occluded by blocking overlay above — dismiss overlay to see page content]');
   }
 
-  // 4. LEFT_RAIL / RIGHT_RAIL (filtres & sommaires latéraux compacts sur lignes groupées)
-  const packRailLines = (rawLines: string[], maxPacked: number): string[] => {
+  // 4. LEFT_RAIL / RIGHT_RAIL (filtres & sommaires latéraux compacts — préserve 100 % des filtres cochés, plie les longues listes non cochées)
+  const compactFilterRailLines = (rawLines: string[], maxUncheckedPerGroup = 5): string[] => {
+    const outLines: string[] = [];
+    let uncheckedRun = 0;
+    let hiddenUnchecked = 0;
+    const flushHidden = () => {
+      if (hiddenUnchecked > 0) {
+        outLines.push(`(+${hiddenUnchecked} more filters — use find("...") or scroll)`);
+        hiddenUnchecked = 0;
+      }
+      uncheckedRun = 0;
+    };
+    const isUncheckedFilterLine = (ln: string) =>
+      /^\[@\d+\s+(?:checkbox|radio)\s+[^|]+\|\s*unchecked(?:\s*·|\])/.test(ln);
+    for (const ln of rawLines) {
+      if (isUncheckedFilterLine(ln)) {
+        uncheckedRun++;
+        if (uncheckedRun <= maxUncheckedPerGroup) {
+          outLines.push(ln);
+        } else {
+          hiddenUnchecked++;
+        }
+      } else {
+        flushHidden();
+        outLines.push(ln);
+      }
+    }
+    flushHidden();
+    return outLines;
+  };
+
+  const packRailLines = (rawLines: string[], maxPacked: number, compactFilters = false): string[] => {
+    const pre = compactFilters ? compactFilterRailLines(rawLines, 5) : rawLines;
     const packed: string[] = [];
     let cur = '';
-    for (const ln of rawLines.slice(0, 60)) {
+    for (const ln of pre.slice(0, 60)) {
       if (ln.startsWith('#') || ln.startsWith('|') || ln.length > 72) {
         if (cur) { packed.push(cur); cur = ''; }
         packed.push(ln);
@@ -2100,31 +2206,36 @@ export function projectWorldTo1D(
       }
     }
     if (cur) packed.push(cur);
-    return packed.slice(0, maxPacked);
+    if (packed.length > maxPacked) {
+      return [...packed.slice(0, maxPacked), `(+${packed.length - maxPacked} more lines in rail)`];
+    }
+    return packed;
   };
 
   if (leftRailIds.length > 0) {
     const lLines = renderFlowRegion(leftRailIds, world, consumed, splicedProseText, {
       includeUrls: false,
+      compact: true,
       suppressDelta,
       taintedValues: opts.taintedValues,
       taintedBackendIds: opts.taintedBackendIds,
     });
     if (lLines.length) {
       out.push('\n## LEFT_RAIL');
-      out.push(...packRailLines(lLines, 24));
+      out.push(...packRailLines(lLines, 16, true));
     }
   }
   if (rightRailIds.length > 0) {
     const rLines = renderFlowRegion(rightRailIds, world, consumed, splicedProseText, {
       includeUrls: false,
+      compact: true,
       suppressDelta,
       taintedValues: opts.taintedValues,
       taintedBackendIds: opts.taintedBackendIds,
     });
     if (rLines.length) {
       out.push('\n## RIGHT_RAIL');
-      out.push(...packRailLines(rLines, 20));
+      out.push(...packRailLines(rLines, 16, true));
     }
   }
 

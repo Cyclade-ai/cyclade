@@ -781,45 +781,105 @@ export class CycladePage {
     };
   }
 
-  async back(): Promise<PageActionOutcome & { url: string }> {
+  private async navigateHistoryDelta(delta: -1 | 1): Promise<PageActionOutcome & { url: string; reason?: string }> {
+    const opName = delta < 0 ? 'back' : 'forward';
     const t0 = Date.now();
-    await this.guardPolicy('back');
+    await this.guardPolicy(opName);
     const prevUrl = this.lastWorld?.url || '';
     this.lastFocusedBackendId = 0;
     this.lastInteractedPoint = null;
+
+    type HistEntry = { id: number; url: string };
+    let usedCdpHistory = false;
+    let targetIdx = -1;
+    let targetUrl = '';
+    let sameDocHint = false;
+
     try {
-      await this.cdp.send('Runtime.evaluate', { expression: 'history.back()', returnByValue: true });
+      const hist = (await this.cdp.send('Page.getNavigationHistory')) as {
+        currentIndex?: number;
+        entries?: HistEntry[];
+      } | null;
+      if (hist && Array.isArray(hist.entries) && typeof hist.currentIndex === 'number') {
+        const curIdx = hist.currentIndex;
+        targetIdx = curIdx + delta;
+        if (targetIdx < 0 || targetIdx >= hist.entries.length) {
+          const obs = await this.observe();
+          const reason = delta < 0 ? 'no_previous_history_entry' : 'no_next_history_entry';
+          this.notifyDone(opName, t0, false, obs.world.url);
+          return { ok: false, reason, url: obs.world.url, ...obs };
+        }
+        const targetEntry = hist.entries[targetIdx];
+        targetUrl = String(targetEntry?.url || '');
+        if (delta < 0 && (!targetUrl || targetUrl === 'about:blank')) {
+          const obs = await this.observe();
+          this.notifyDone(opName, t0, false, obs.world.url);
+          return { ok: false, reason: 'at_initial_history_entry', url: obs.world.url, ...obs };
+        }
+        if (targetUrl && !targetUrl.startsWith('data:') && !targetUrl.startsWith('about:')) {
+          await assertSafeNavigationUrlWithDns(targetUrl, prevUrl, Boolean(this.opts.allowLocalhost), this.navGuardOpts);
+        }
+        const curUrl = String(hist.entries[curIdx]?.url || prevUrl);
+        const stripHash = (u: string) => u.split('#')[0];
+        sameDocHint = stripHash(curUrl) === stripHash(targetUrl);
+        await this.cdp.send('Page.navigateToHistoryEntry', { entryId: targetEntry.id });
+        usedCdpHistory = true;
+      }
     } catch (err) {
-      this.notifyDone('back', t0, false);
-      throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
+      if (err instanceof ActionPolicyError || err instanceof CycladeError) {
+        this.notifyDone(opName, t0, false, targetUrl || prevUrl);
+        throw err;
+      }
+      usedCdpHistory = false;
     }
-    await this.sleepAbortable(80);
-    await waitForDocumentReady(this.cdp, 1800);
-    await settleAfterAction(this.cdp, { mode: 'navigation', getInflightRequests: () => this.network.inflightCount }).catch(() => {});
-    await this.enforceLandedUrlSafe('back', prevUrl, t0);
+
+    if (!usedCdpHistory) {
+      try {
+        await this.cdp.send('Runtime.evaluate', {
+          expression: delta < 0 ? 'history.back()' : 'history.forward()',
+          returnByValue: true,
+        });
+      } catch (err) {
+        this.notifyDone(opName, t0, false);
+        throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    // Wait deterministically for the history index to commit (crucial for SPA pushState / review modals!)
+    if (usedCdpHistory && targetIdx >= 0) {
+      const deadline = Date.now() + (sameDocHint ? 700 : 2200);
+      while (Date.now() < deadline) {
+        try {
+          const hNow = (await this.cdp.send('Page.getNavigationHistory')) as { currentIndex?: number } | null;
+          if (hNow && hNow.currentIndex === targetIdx) break;
+        } catch {
+          // Document navigation in flight — keep waiting
+        }
+        await this.sleepAbortable(40);
+      }
+    } else {
+      await this.sleepAbortable(100);
+    }
+
+    if (!sameDocHint) {
+      await waitForDocumentReady(this.cdp, 3000);
+    }
+    await settleAfterAction(this.cdp, {
+      mode: sameDocHint ? 'action' : 'navigation',
+      getInflightRequests: () => this.network.inflightCount,
+    }).catch(() => {});
+    await this.enforceLandedUrlSafe(opName, prevUrl, t0);
     const obs = await this.observe();
-    this.notifyDone('back', t0, true, obs.world.url);
+    this.notifyDone(opName, t0, true, obs.world.url);
     return { ok: true, url: obs.world.url, ...obs };
   }
 
-  async forward(): Promise<PageActionOutcome & { url: string }> {
-    const t0 = Date.now();
-    await this.guardPolicy('forward');
-    const prevUrl = this.lastWorld?.url || '';
-    this.lastFocusedBackendId = 0;
-    this.lastInteractedPoint = null;
-    try {
-      await this.cdp.send('Runtime.evaluate', { expression: 'history.forward()', returnByValue: true });
-    } catch (err) {
-      this.notifyDone('forward', t0, false);
-      throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
-    }
-    await this.sleepAbortable(80);
-    await waitForDocumentReady(this.cdp, 1800);
-    await this.enforceLandedUrlSafe('forward', prevUrl, t0);
-    const obs = await this.observe();
-    this.notifyDone('forward', t0, true, obs.world.url);
-    return { ok: true, url: obs.world.url, ...obs };
+  async back(): Promise<PageActionOutcome & { url: string; reason?: string }> {
+    return this.navigateHistoryDelta(-1);
+  }
+
+  async forward(): Promise<PageActionOutcome & { url: string; reason?: string }> {
+    return this.navigateHistoryDelta(1);
   }
 
   async reload(): Promise<PageActionOutcome & { url: string }> {
@@ -1927,7 +1987,10 @@ export class CycladePage {
     if (!this.opts.trace) {
       throw new CycladeError('WEBMCP_ERROR', 'compileTrace() requires a CausalTraceBuffer passed to newPage({ trace }).');
     }
-    return compileTraceToWebMcp(this.opts.trace.list(), opts);
+    return compileTraceToWebMcp(this.opts.trace.list(), {
+      ...(this.lastWorld && opts.lastWorld === undefined ? { lastWorld: this.lastWorld } : {}),
+      ...opts,
+    });
   }
 
   /** Executes a `.webmcp` tool (Vitesse 1A native or Vitesse 2 `Anchor 128-D`, 0 LLM tokens) on this page. */

@@ -190,6 +190,7 @@ export const TOOLS = [
         site_id: { type: 'string' },
         sample_inputs: { type: 'object' },
         output_keys: { type: 'array', items: { type: 'string' } },
+        extract_roles: { type: 'object' },
         save: { type: 'boolean' },
       },
       required: ['name', 'description'],
@@ -593,9 +594,10 @@ export function createCycladeMcpController(options = {}) {
             return { isError: true, content: [{ type: 'text', text: 'ERROR (webmcp_compile): no recorded browser actions in this session yet.' }] };
           }
           const firstOrigin = entries.find((e) => e.origin)?.origin || page?.world?.url || '';
-          const existingSite =
-            (reqSiteId ? registry.getSite(reqSiteId) : null) ||
-            (firstOrigin ? registry.findSiteByOrigin(firstOrigin) : null);
+          // When caller explicitly provides a distinct `site_id`, NEVER hijack it with an existing file from the same origin!
+          const existingSite = reqSiteId
+            ? registry.getSite(reqSiteId)
+            : (firstOrigin ? registry.findSiteByOrigin(firstOrigin) : null);
 
           // SECURITY: Protect existing / signed `.webmcp` skills from LLM overwrite or origin poisoning!
           if (existingSite && args.save !== false) {
@@ -608,10 +610,19 @@ export function createCycladeMcpController(options = {}) {
             if (!allowWebMcpWrite) {
               return {
                 isError: true,
-                content: [{ type: 'text', text: `ERROR (webmcp_compile): refused to overwrite existing .webmcp "${existingSite.id}" without host --allow-webmcp-write policy (use a unique site_id or save=false).` }],
+                content: [{ type: 'text', text: `ERROR (webmcp_compile): refused to overwrite existing .webmcp "${existingSite.id}" without host --allow-webmcp-write policy (pass a distinct site_id, e.g. "${existingSite.id}_2", or save=false).` }],
               };
             }
           }
+
+          const extractRoles =
+            args.extract_roles && typeof args.extract_roles === 'object' && !Array.isArray(args.extract_roles)
+              ? Object.fromEntries(
+                  Object.entries(args.extract_roles)
+                    .filter(([k, v]) => typeof k === 'string' && typeof v === 'string' && k.trim() && v.trim())
+                    .map(([k, v]) => [k.trim(), v.trim()]),
+                )
+              : undefined;
 
           const compiled = compileTraceToWebMcp(entries, {
             name: toolName,
@@ -620,6 +631,8 @@ export function createCycladeMcpController(options = {}) {
             ...(reqSiteId ? { siteId: reqSiteId } : {}),
             ...(args.sample_inputs && typeof args.sample_inputs === 'object' ? { sampleInputs: args.sample_inputs } : {}),
             ...(Array.isArray(args.output_keys) ? { outputKeys: args.output_keys.map(String) } : {}),
+            ...(extractRoles && Object.keys(extractRoles).length > 0 ? { extractRoles } : {}),
+            ...(page?.world ? { lastWorld: page.world } : {}),
             existingSite,
           });
 
@@ -673,6 +686,7 @@ export function createCycladeMcpController(options = {}) {
             enrichedExisting: compiled.enrichedExisting,
             integrity: compiled.doc.integrity,
             savedPath,
+            ...(compiled.warnings && compiled.warnings.length > 0 ? { warnings: compiled.warnings } : {}),
           };
           return { isError: false, content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }] };
         } catch (err) {

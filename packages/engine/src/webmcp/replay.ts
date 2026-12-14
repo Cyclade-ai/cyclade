@@ -68,6 +68,7 @@ export interface WebMcpExecutionResult {
   healRequest?: HealRequest & { stepId: string; fieldIndex?: number; patchKey?: string };
   commitGate?: { stepId: string; label: string; reason: string; message: string };
   untrustedContent?: boolean;
+  warnings?: string[];
   error?: string;
 }
 
@@ -159,8 +160,33 @@ function parseExtractedValue(raw: unknown, parseAs?: 'string' | 'number' | 'bool
   return typeof raw === 'string' ? raw : raw == null ? '' : String(raw);
 }
 
-function runExtractStep(step: WebMcpExtractStep, world: CycladeWorld, page: CycladePage): Record<string, unknown> {
+function normExtractCmp(s: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function rectEnclosesTol(
+  outer: readonly [number, number, number, number],
+  inner: readonly [number, number, number, number],
+  tol = 8,
+): boolean {
+  return (
+    inner[0] >= outer[0] - tol &&
+    inner[1] >= outer[1] - tol &&
+    inner[0] + inner[2] <= outer[0] + outer[2] + tol &&
+    inner[1] + inner[3] <= outer[1] + outer[3] + tol
+  );
+}
+
+function runExtractStep(
+  step: WebMcpExtractStep,
+  world: CycladeWorld,
+  page: CycladePage,
+): { outputs: Record<string, unknown>; emptyFields: string[] } {
   const out: Record<string, unknown> = {};
+  const emptyFields: string[] = [];
   for (const [fieldName, spec] of Object.entries(step.fields)) {
     let val: unknown = undefined;
     for (const src of spec.sources) {
@@ -184,7 +210,7 @@ function runExtractStep(step: WebMcpExtractStep, world: CycladeWorld, page: Cycl
       } else if (src.kind === 'semantic') {
         if (spec.parseAs === 'array' || src.all) {
           const wantLbl = (src.label || '').trim().toLowerCase();
-          const matchedNodes = world.nodes.filter((nd) => {
+          const rawMatched = world.nodes.filter((nd) => {
             if (nd.atom.occluded || nd.atom.opticallyInvisible) return false;
             const t = nd.atom.texte.trim();
             if (!t) return false;
@@ -195,14 +221,56 @@ function runExtractStep(step: WebMcpExtractStep, world: CycladeWorld, page: Cycl
             }
             return true;
           });
-          if (matchedNodes.length > 0) {
-            val = matchedNodes.map((nd) => {
+          if (rawMatched.length > 0) {
+            // Deduplicate nested ancestor/descendant card elements (e.g. outer `<a class="card">` + inner child `<h3>`/`<span>` sharing `CARD_LINK`)
+            const textOfNode = (nd: (typeof rawMatched)[number]): string => {
               const valDst = world.edges.valueOf.get(nd.idx)?.[0];
               if (valDst !== undefined && world.nodes[valDst]?.atom.texte.trim()) {
                 return world.nodes[valDst].atom.texte.trim();
               }
               return nd.atom.texte.trim();
-            });
+            };
+            const areaOf = (r: readonly [number, number, number, number]) => Math.max(0, r[2]) * Math.max(0, r[3]);
+            const droppedIdx = new Set<number>();
+            for (let i = 0; i < rawMatched.length; i++) {
+              const outer = rawMatched[i];
+              const outerArea = areaOf(outer.atom.docRect);
+              const outerNorm = normExtractCmp(textOfNode(outer));
+              const outerHref = (outer.atom.href || '').trim();
+              for (let j = 0; j < rawMatched.length; j++) {
+                if (i === j || droppedIdx.has(rawMatched[j].idx)) continue;
+                const inner = rawMatched[j];
+                if (inner.atom.zPlane !== outer.atom.zPlane) continue;
+                const innerArea = areaOf(inner.atom.docRect);
+                if (innerArea > outerArea * 1.05) continue;
+                const innerNorm = normExtractCmp(textOfNode(inner));
+                const innerHref = (inner.atom.href || '').trim();
+                const enclosed = rectEnclosesTol(outer.atom.docRect, inner.atom.docRect, 8);
+                const sameCardHref =
+                  Boolean(outerHref && innerHref && outerHref === innerHref) &&
+                  (outerNorm.length > innerNorm.length || (outerNorm.length === innerNorm.length && outer.idx < inner.idx));
+                if (
+                  (enclosed &&
+                    outerNorm.length >= innerNorm.length &&
+                    (outerNorm.includes(innerNorm) || Boolean(outerHref && innerHref && outerHref === innerHref)) &&
+                    (outerArea > innerArea * 1.02 || outerNorm.length > innerNorm.length || outer.idx < inner.idx)) ||
+                  sameCardHref
+                ) {
+                  droppedIdx.add(inner.idx);
+                }
+              }
+            }
+            const deduped: string[] = [];
+            const seenNorm = new Set<string>();
+            for (const nd of rawMatched) {
+              if (droppedIdx.has(nd.idx)) continue;
+              const txt = textOfNode(nd);
+              const nk = normExtractCmp(txt);
+              if (!nk || seenNorm.has(nk)) continue;
+              seenNorm.add(nk);
+              deduped.push(txt);
+            }
+            if (deduped.length > 0) val = deduped;
           }
         } else {
           const r = resolveSemanticAnchor(
@@ -229,9 +297,16 @@ function runExtractStep(step: WebMcpExtractStep, world: CycladeWorld, page: Cycl
       }
       if (val !== undefined && val !== '') break;
     }
-    out[fieldName] = parseExtractedValue(val, spec.parseAs);
+    const parsedVal = parseExtractedValue(val, spec.parseAs);
+    out[fieldName] = parsedVal;
+    const isEmpty =
+      parsedVal === undefined ||
+      parsedVal === null ||
+      parsedVal === '' ||
+      (Array.isArray(parsedVal) && parsedVal.length === 0);
+    if (isEmpty) emptyFields.push(fieldName);
   }
-  return out;
+  return { outputs: out, emptyFields };
 }
 
 function mergeAnchorPatch(
@@ -375,6 +450,7 @@ export async function executeWebMcpTool(
     ctx.allowLocalhost !== undefined ? Boolean(ctx.allowLocalhost) : Boolean(pageNavPolicy?.allowLocalhost);
   const steps: WebMcpStepTrace[] = [];
   const outputs: Record<string, unknown> = {};
+  const warnings: string[] = [];
 
   const checkOrigin = (urlStr: string, isTrustedEntry = false) => {
     if (!isUrlConfinedToOrigins(urlStr, doc.origins)) {
@@ -888,9 +964,21 @@ export async function executeWebMcpTool(
       }
 
       if (step.kind === 'extract') {
-        const extracted = runExtractStep(step, obs.world, page);
+        const { outputs: extracted, emptyFields } = runExtractStep(step, obs.world, page);
         Object.assign(outputs, extracted);
-        steps.push({ stepId: step.id, kind: 'extract', ok: true, speed: 2, note: `keys=[${Object.keys(extracted).join(', ')}]`, elapsedMs: Date.now() - tStep });
+        if (emptyFields.length > 0) {
+          warnings.push(
+            `extract step "${step.id}" matched 0 values for field(s): ${emptyFields.join(', ')}`,
+          );
+        }
+        steps.push({
+          stepId: step.id,
+          kind: 'extract',
+          ok: true,
+          speed: 2,
+          note: `keys=[${Object.keys(extracted).join(', ')}]${emptyFields.length > 0 ? ` (empty: ${emptyFields.join(', ')})` : ''}`,
+          elapsedMs: Date.now() - tStep,
+        });
       }
     }
 
@@ -905,6 +993,7 @@ export async function executeWebMcpTool(
       elapsedMs: Date.now() - t0,
       llmTokens: 0,
       url: obs.world.url,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   } catch (err) {
     return {
