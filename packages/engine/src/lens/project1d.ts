@@ -2169,8 +2169,17 @@ export function projectWorldTo1D(
       }
       uncheckedRun = 0;
     };
-    const isUncheckedFilterLine = (ln: string) =>
-      /^\[@\d+\s+(?:checkbox|radio)\s+[^|]+\|\s*unchecked(?:\s*·|\])/.test(ln);
+    const isUncheckedFilterLine = (ln: string) => {
+      if (!ln.startsWith('[@')) return false;
+      const barIdx = ln.indexOf('|');
+      if (barIdx < 0) return false;
+      const head = ln.slice(0, barIdx);
+      const tail = ln.slice(barIdx + 1).trimStart();
+      return (
+        /^\[@\d+ (?:checkbox|radio)(?: |$)/.test(head) &&
+        (tail.startsWith('unchecked]') || tail.startsWith('unchecked ·') || tail.startsWith('unchecked·'))
+      );
+    };
     for (const ln of rawLines) {
       if (isUncheckedFilterLine(ln)) {
         uncheckedRun++;
