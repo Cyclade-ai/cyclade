@@ -47,6 +47,7 @@ export {
   CYCLADE1_CAUSAL8_NAMES,
   CYCLADE1_REGION8_NAMES,
   CYCLADE1_ACTION_KIND_TO_ID,
+  CANONICAL_CYCLADE1_ONNX_SHA256,
   Cyclade1OnnxEngine,
   Potion101JsTokenizer,
   buildCropPrioritySetsFromProbe,
@@ -71,6 +72,7 @@ export {
   type Cyclade1Role40,
   type Cyclade1Scene12,
   type Cyclade1State12,
+  type CycladeOnnxSessionOptions,
   type GuardEdgeIndex,
   type LiveDomElementProbeLite,
   type LiveDomPageProbeLite,
@@ -89,6 +91,7 @@ export {
 } from './retina/physics';
 export {
   auditPixelPerceptualParityFromPng,
+  compute2dStructureTensorCoherence,
   decodePngRgb,
   extractLiveFovealCropsFromPng,
   type DecodedRgbImage,

@@ -1,5 +1,5 @@
 /**
- * CYCLADE PEEK & COMMIT GATE WINDOW — Zero Electron (`docs/08-DISTRIBUTION-CLI-AGENT-FIRST.md`).
+ * CYCLADE PEEK & COMMIT GATE WINDOW — Zero Electron.
  *
  * Security invariants:
  *   1. 256-bit CSPRNG auth token is NEVER placed in Chrome `--app=` CLI arguments or URL query

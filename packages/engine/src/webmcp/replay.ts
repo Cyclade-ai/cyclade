@@ -369,7 +369,10 @@ export async function executeWebMcpTool(
   }
 
   const page = ctx.page;
-  const allowLocalhost = Boolean(ctx.allowLocalhost);
+  const pageNavPolicy =
+    typeof page.getNavigationSecurityPolicy === 'function' ? page.getNavigationSecurityPolicy() : undefined;
+  const allowLocalhost =
+    ctx.allowLocalhost !== undefined ? Boolean(ctx.allowLocalhost) : Boolean(pageNavPolicy?.allowLocalhost);
   const steps: WebMcpStepTrace[] = [];
   const outputs: Record<string, unknown> = {};
 
@@ -377,7 +380,7 @@ export async function executeWebMcpTool(
     if (!isUrlConfinedToOrigins(urlStr, doc.origins)) {
       throw new Error(`.webmcp domain confinement violated: "${urlStr}" is outside [${doc.origins.join(', ')}]`);
     }
-    assertSafeNavigationUrl(urlStr, isTrustedEntry ? '' : (page.world?.url || ''), allowLocalhost);
+    assertSafeNavigationUrl(urlStr, isTrustedEntry ? '' : (page.world?.url || ''), allowLocalhost, pageNavPolicy);
   };
 
   const hasSecretPlaceholder = (raw: unknown): boolean =>

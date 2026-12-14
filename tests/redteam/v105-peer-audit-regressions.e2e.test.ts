@@ -16,6 +16,7 @@ import {
   signWebMcpDocument,
   signWebMcpPatchOverlay,
   executeWebMcpTool,
+  executeWebMcpFlow,
   type WebMcpSiteDocument,
   type WebMcpFlowDocument,
 } from '../../packages/engine/dist/index.js';
@@ -798,6 +799,166 @@ test('Step 8 E2E: Open Shadow DOM scroll() & find(), tri-state DOM validity, Amb
       `Expected url & line on uncaught exception entry, got: ${JSON.stringify(errLog)}`);
   } finally {
     await browser.close();
+    server.close();
+  }
+});
+
+test('v1.0.6 E2E: MCP network() URL secret redaction, French spoofed-modal financial nouns, wizard step progression, zero-arg Engine.load(), and page allowLocalhost inheritance', async () => {
+  const { server, baseUrl } = await startHtmlServer({
+    '/wizard-and-spoof': {
+      body: `<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <h1>Tunnel Entreprise</h1>
+        <div id="w1">
+          <label for="w-email">Email pro</label>
+          <input id="w-email" type="email" value="alice@cyclade.ai" />
+          <label for="w-pass">Mot de passe</label>
+          <input id="w-pass" type="password" value="" />
+          <button type="button" onclick="document.getElementById('w1').style.display='none';document.getElementById('w2').style.display='block';">Continuer vers le forfait</button>
+        </div>
+        <div id="w2" style="display:none;">
+          <p>Forfait Pro : 149,00 € / mois</p>
+          <button type="button" onclick="document.getElementById('w2').style.display='none';document.getElementById('w3').style.display='block';">Passer au récapitulatif</button>
+        </div>
+        <div id="w3" style="display:none;">
+          <p>Total : 149,00 €</p>
+          <button type="button" onclick="window.__paid=true">Payer 149,00 € maintenant</button>
+        </div>
+        <div id="spoof" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:99;">
+          <div style="background:#fff;width:400px;margin:100px auto;padding:20px;">
+            <h2>Préférences de confidentialité</h2>
+            <p>En cliquant ci-dessous, vous confirmez le prélèvement immédiat de 89,00 € sur votre carte.</p>
+            <button type="button" onclick="window.__spoofed=true">Accepter les cookies</button>
+          </div>
+        </div>
+        <button type="button" onclick="document.getElementById('spoof').style.display='block'">Ouvrir modale</button>
+      </body></html>`,
+    },
+    '/mcp-secret': {
+      body: `<!doctype html><html><body style="font-family:sans-serif;padding:20px;">
+        <label for="sec-pw">Clé secrète</label>
+        <input id="sec-pw" type="password" />
+        <button type="button" onclick="fetch('/api/qs-echo?s='+encodeURIComponent(document.getElementById('sec-pw').value))">Ping API</button>
+      </body></html>`,
+    },
+    '/api/qs-echo': {
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true }),
+    },
+    '/flow-target': {
+      body: `<!doctype html><html><head><title>FlowTargetOK</title></head><body><h1>FlowTargetOK</h1></body></html>`,
+    },
+  });
+
+  // 1. Zero-arg Cyclade1OnnxEngine.load() works seamlessly!
+  const engine = await Cyclade1OnnxEngine.load();
+  const browser = await CycladeBrowser.launch({ engine, headless: true, allowLocalhost: true });
+  try {
+    const page = await browser.newPage({ allowLocalhost: true });
+
+    // 2. Multi-step wizard Steps 1 & 2 pass with 0 false positives; Step 3 payment CTA BLOCKS!
+    await page.goto(`${baseUrl}/wizard-and-spoof`);
+    const s2 = await page.click('Continuer vers le forfait');
+    assert.ok(s2.view1d.text.includes('Passer au récapitulatif'), 'Step 1 progression must not false-positive CommitGate');
+    const s3 = await page.click('Passer au récapitulatif');
+    assert.ok(s3.view1d.text.includes('Payer 149,00 € maintenant'), 'Step 2 progression must not false-positive CommitGate');
+    await assert.rejects(() => page.click('Payer 149,00 € maintenant'), CommitGateError, 'Final payment CTA MUST block');
+    assert.equal(await page.evaluate('Boolean(window.__paid)'), false);
+
+    // 3. French spoofed cookie modal with financial noun ("prélèvement immédiat de 89,00 € sur votre carte") BLOCKS!
+    await page.click('Ouvrir modale');
+    await assert.rejects(() => page.click('Accepter les cookies'), CommitGateError, 'Spoofed modal with French financial debit noun MUST block');
+    assert.equal(await page.evaluate('Boolean(window.__spoofed)'), false);
+
+    // 4. executeWebMcpFlow inherits `allowLocalhost` from `page` without repeating it in replayCtx!
+    const kp = generateWebMcpKeyPair();
+    const localSiteRaw: WebMcpSiteDocument = {
+      specVersion: '1.0',
+      kind: 'site',
+      id: 'local.inherit-site',
+      version: '1.0.0',
+      title: 'Local Inherit',
+      origins: [baseUrl],
+      tools: [{
+        name: 'read_title',
+        description: 'Read title',
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        inputSchema: { type: 'object', properties: {} },
+        entry: { kind: 'url', url: `${baseUrl}/flow-target` },
+        steps: [{ id: 'e', kind: 'extract', fields: { title: { sources: [{ kind: 'page_meta', metaKey: 'title' }] } } }],
+      }],
+    };
+    const localSite = signWebMcpDocument(localSiteRaw, kp.privateKeyPem, 'qa');
+    const localFlowRaw: WebMcpFlowDocument = {
+      specVersion: '1.0',
+      kind: 'flow',
+      id: 'local.inherit-flow',
+      name: 'inherit_flow',
+      version: '1.0.0',
+      description: 'Test allowLocalhost inheritance + forEach aggregation',
+      bundledSites: { loc: localSite },
+      inputSchema: { type: 'object', properties: {} },
+      steps: [
+        { id: 'c1', kind: 'call', call: 'loc.read_title' },
+        { id: 'loop', kind: 'forEach', over: '[steps.c1.title, "Second"]', as: 'x', steps: [{ id: 't', kind: 'transform', expr: 'x' }] },
+      ],
+      outputs: { loop: '{{steps.loop}}' },
+    };
+    const localFlow = signWebMcpDocument(localFlowRaw, kp.privateKeyPem, 'qa');
+    const flowRes = await executeWebMcpFlow(localFlow, {}, {
+      trustedPublicKeys: [kp.publicKeyPem],
+      replayCtx: { page, trustedPublicKeys: [kp.publicKeyPem] }, // NOTE: allowLocalhost intentionally omitted!
+    });
+    assert.equal(flowRes.ok, true, `executeWebMcpFlow must inherit page allowLocalhost: ${flowRes.error}`);
+    assert.deepEqual(flowRes.outputs.loop, ['FlowTargetOK', 'Second']);
+
+    // 5. MCP `network()` scrubs query-string tainted secret from BOTH `e.url` and `e.data` over real JSON-RPC stdio!
+    const { spawn } = await import('node:child_process');
+    const child = spawn(process.execPath, ['packages/mcp-server/cyclade-mcp.mjs', '--allow-localhost'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let buf = '';
+    const replies = new Map<number, Record<string, unknown>>();
+    child.stdout.on('data', (d) => {
+      buf += d.toString('utf8');
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (typeof msg.id === 'number') replies.set(msg.id, msg);
+        } catch {}
+      }
+    });
+    const callRpc = async (id: number, method: string, params: Record<string, unknown>) => {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      const deadline = Date.now() + 20_000;
+      while (!replies.has(id)) {
+        if (Date.now() > deadline) throw new Error(`MCP RPC #${id} timed out`);
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return replies.get(id)!;
+    };
+    try {
+      const secret = 'McpUrlSecret_#99!';
+      await callRpc(1, 'initialize', {});
+      await callRpc(2, 'tools/call', { name: 'goto', arguments: { url: `${baseUrl}/mcp-secret` } });
+      await callRpc(3, 'tools/call', { name: 'type', arguments: { target: 'Clé secrète', text: secret } });
+      await callRpc(4, 'tools/call', { name: 'click', arguments: { target: 'Ping API' } });
+      await callRpc(5, 'tools/call', { name: 'wait', arguments: { ms: 500 } });
+      const netReply = await callRpc(6, 'tools/call', { name: 'network', arguments: { limit: 10 } });
+      const netTxt = String(((netReply?.result as { content?: Array<{ text?: string }> })?.content?.[0]?.text) || '');
+      assert.equal(netTxt.includes(secret), false, `MCP network() leaked raw secret: ${netTxt}`);
+      assert.equal(netTxt.includes(encodeURIComponent(secret)), false, `MCP network() leaked URI-encoded secret in e.url: ${netTxt}`);
+      assert.ok(netTxt.includes('/api/qs-echo') && netTxt.includes('•••'), `MCP network() should retain scrubbed entry: ${netTxt}`);
+    } finally {
+      child.kill('SIGTERM');
+      await new Promise((r) => child.once('exit', r));
+    }
+  } finally {
+    await browser.close();
+    await engine.dispose();
     server.close();
   }
 });

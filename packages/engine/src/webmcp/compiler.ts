@@ -1,15 +1,13 @@
 /**
- * Compilateur Conversationnel `CausalTraceBuffer → .webmcp v1` (`docs/03 §6`).
+ * Declarative `CausalTraceBuffer -> .webmcp v1` compiler (`docs/WEBMCP_SPEC.md`).
  *
- * Enregistre chaque geste vérifié effectué dans `CycladePage`,
- * puis le compile en un fichier `.webmcp` v1 100 % déclaratif :
- *   1. Dead-Branch Pruning : élague les essais ratés, les retries et les fermetures de bandeaux cookies
- *      (remplacés par `obstacles: { autoDismiss: true }`).
- *   2. Paramétrage automatique & Purge absolue des secrets : remplace les valeurs correspondant à
- *      `sampleInputs` par `{{input.<key>}}` et purge tout secret/mot de passe en `{{secret:<alias>}}`.
- *   3. Détection automatique des `fastPaths` Vitesse 1 (`document.modelContext` natif ou GET Amont).
- *   4. Inférence de la frontière `commit` (Cyclade-1 `COMMIT_ACTION` / `COMMIT_CTA` ou mutation HTTP).
- *   5. Enrichissement intelligent d'un `kind: "site"` existant (ajoute/met à jour l'outil dans `tools[]`).
+ * Records each verified interaction performed on a `CycladePage` and compiles it into
+ * a 100% declarative `.webmcp` v1 skill:
+ *   1. Dead-Branch Pruning: strips failed retries and auto-handled cookie banners (`obstacles: { autoDismiss: true }`).
+ *   2. Automatic parameterization & secret purging: replaces `sampleInputs` with `{{input.<key>}}` and scrubs passwords into `{{secret:<alias>}}`.
+ *   3. Speed 1 fast-path detection (`document.modelContext` native tools or observed read-only JSON GET routes).
+ *   4. Commit boundary inference (Cyclade-1 `COMMIT_ACTION` / `COMMIT_CTA` or mutating HTTP requests).
+ *   5. Incremental site enrichment (merges new tools into an existing `kind: "site"` document).
  */
 
 import {
@@ -50,7 +48,7 @@ export interface RecordedTraceEntry {
   /** Preuve observée après l'action (texte / URL / deltas). */
   afterUrl?: string;
   afterTextHint?: string;
-  /** Fast-path Vitesse 1 observé (outil W3C `document.modelContext` ou endpoint GET Amont). */
+  /** Observed Speed 1 fast-path (W3C `document.modelContext` tool or passive read-only JSON GET endpoint). */
   nativeWebMcpTool?: { toolName: string; args?: Record<string, unknown> };
   amontGetEndpoint?: string;
   extractKeys?: string[];
@@ -231,14 +229,17 @@ export function compileTraceToWebMcp(
   traceEntries: RecordedTraceEntry[],
   opts: CompileTraceOptions,
 ): CompileTraceResult {
+  if (!opts || typeof opts.name !== 'string' || !opts.name.trim()) {
+    throw new Error('compileTraceToWebMcp requires a non-empty `name` option (e.g. "search_catalog").');
+  }
   const toolName = normalizeToolName(opts.name);
   const sampleInputs = opts.sampleInputs ?? {};
   const matchedInputKeys = new Set<string>();
   const autoParams = new Map<string, { defaultVal: string | number | boolean; label: string }>();
 
   // 1. Dead-Branch Pruning : ne garder que les étapes réussies et utiles (ignorer obstacles cookies auto-gérés)
-  // Si la trace contient plusieurs `goto` d'entrée (ex. sessions exploratoires précédentes dans cycladed),
-  // ne retenir que la séquence depuis le DERNIER `goto` suivi d'actions utiles !
+  // If the trace contains multiple entry `goto` calls from earlier exploratory navigation,
+  // retain only the sequence starting at the LAST `goto` that has follow-up actions.
   let startIdx = 0;
   for (let i = traceEntries.length - 1; i >= 0; i--) {
     if (traceEntries[i].succeeded && traceEntries[i].kind === 'goto') {

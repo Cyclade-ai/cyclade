@@ -328,6 +328,23 @@ export class CycladePage {
     return this.taintedSecrets;
   }
 
+  /** Returns this page's effective Anti-SSRF navigation policy (for `.webmcp` replay/flow inheritance). */
+  getNavigationSecurityPolicy(): {
+    allowLocalhost: boolean;
+    allowedLoopbackOrigins?: ReadonlySet<string>;
+    blockedLoopbackPorts?: ReadonlySet<number>;
+  } {
+    return {
+      allowLocalhost: Boolean(this.opts.allowLocalhost),
+      ...(this.navGuardOpts.allowedLoopbackOrigins
+        ? { allowedLoopbackOrigins: this.navGuardOpts.allowedLoopbackOrigins }
+        : {}),
+      ...(this.navGuardOpts.blockedLoopbackPorts
+        ? { blockedLoopbackPorts: this.navGuardOpts.blockedLoopbackPorts }
+        : {}),
+    };
+  }
+
   /** Returns the configured Commit Gate handler adapter for `.webmcp` replay & flow runners. */
   getCommitGateHandler():
     | ((req: { action: string; target: string; url: string; reason: string }) => Promise<boolean> | boolean)

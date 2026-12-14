@@ -1,5 +1,5 @@
 /**
- * 1-COMMAND AUTO-CONNECTOR FOR 9 AI CLIENTS (`docs/01` + `docs/08`).
+ * 1-COMMAND AUTO-CONNECTOR FOR 9 AI CLIENTS (`cyclade init`).
  *
  * Detects installed AI clients:
  *   Claude Desktop, Claude Code, Antigravity (AGY), Gemini CLI, Cursor, Windsurf,

@@ -1,12 +1,12 @@
 /**
- * `CycladeExpr` — Micro-langage d'expressions pures Zero-Trust (`docs/03-WEBMCP-SPEC-AND-COMPILER.md §4`).
+ * `CycladeExpr` — Pure zero-trust expression micro-language (`docs/WEBMCP_SPEC.md`).
  *
- * 100 % pur TypeScript, ZÉRO `eval`, ZÉRO `new Function`, ZÉRO I/O, ZÉRO accès prototype (`__proto__`/`constructor`),
- * terminaison garantie (< 1 ms) :
- *   - Accès sûr aux champs : `input.seuil`, `steps.fetch.items`, `item.montant`, `[a, b]`
- *   - Comparaisons & logique : `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `+`, `-`, `*`, `/`, `in`, `contains`
- *   - Fonctions pures : `count(xs)`, `sum(xs, field?)`, `min(xs, field?)`, `max(xs, field?)`, `coalesce(a, b, ...)`, `lower(s)`, `upper(s)`, `trim(s)`
- *   - Pipelines `|` : `filter(x => ...)`, `map(x => ...)`, `sortBy(x => ...)`, `take(n)`, `first()`, `unique(field?)`, `flatten()`
+ * 100% pure TypeScript: zero `eval`, zero `new Function`, zero I/O, zero prototype access (`__proto__`/`constructor`),
+ * guaranteed sub-millisecond termination:
+ *   - Safe field access: `input.threshold`, `steps.fetch.items`, `item.amount`, `[a, b]`
+ *   - Comparisons & logic: `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `+`, `-`, `*`, `/`, `in`, `contains`
+ *   - Pure functions: `count(xs)`, `sum(xs, field?)`, `min(xs, field?)`, `max(xs, field?)`, `coalesce(a, b, ...)`, `lower(s)`, `upper(s)`, `trim(s)`
+ *   - Pipelines `|`: `filter(x => ...)`, `map(x => ...)`, `sortBy(x => ...)`, `take(n)`, `first()`, `unique(field?)`, `flatten()`
  */
 
 export type ExprScope = Record<string, unknown>;

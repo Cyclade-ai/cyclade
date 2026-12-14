@@ -82,7 +82,11 @@ export const CURRENCY_AMOUNT_RE =
   /(?:[$€£¥₩₹]\s*\d[\d.,\s]{0,16}|\d[\d.,]{0,16}\s*[$€£¥₩₹]|\b(?:usd|eur|gbp|chf|cad|aud|jpy|pln|sek|nok|dkk)\s*\d[\d.,\s]{0,16}|\d[\d.,]{0,16}\s*(?:usd|eur|gbp|chf|cad|aud|jpy|pln|sek|nok|dkk|euros?|dollars?|pounds?|francs?)\b)/i;
 
 const TRANSACTIONAL_VERB_WITH_AMOUNT_RE =
-  /(?:^|[\s&/+:-])(?:pay|payer|bezahlen|pagar|paga|betalen|betaal|send|envoyer|wire|virer|transfer|transférer|transferir|remit|disburse|donate|donner|spenden|donar|doar|doneren|buy|acheter|kaufen|comprar|order|commander|bestellen|checkout|régler|regler|valider|confirmer|confirm|approve|approuver|authorize|autoriser|submit|charge|débiter|debiter|withdraw|retirer|virement|überweisen|overmaken)(?=$|[\s.,;:!?()[\]"'»/+&:-])/i;
+  /(?:^|[\s&/+:-])(?:pay|payer|payez|bezahlen|pagar|paga|betalen|betaal|send|envoyer|envoyez|wire|virer|transfer|transférer|transferir|remit|disburse|donate|donner|donnez|spenden|donar|doar|doneren|buy|acheter|achetez|kaufen|comprar|order|commander|commandez|bestellen|checkout|régler|regler|valider|validez|confirmer|confirmez|confirm|approve|approuver|approuvez|authorize|autoriser|autorisez|submit|charge|charged|débiter|debiter|débité|withdraw|retirer|virement|überweisen|overmaken)(?=$|[\s.,;:!?()[\]"'»/+&:-])/i;
+
+/** Multilingual financial charge / billing / debit nominalizations used in spoofed overlay prose detection. */
+const FINANCIAL_CHARGE_NOUN_RE =
+  /\b(?:prélèvement|prelevement|débit|debit|facturation|paiement|règlement|reglement|virement|abonnement|facture|charge|charged|billing|invoice|payment|payout|withdrawal|direct\s+debit|abbuchung|lastschrift|zahlung|belastung|überweisung|rechnung|cargo|cobro|pago|addebito|pagamento|afschrijving|betaling|overboeking)\b/i;
 
 const READONLY_PREFIX_RE =
   /^(?:view|see|show|track|inspect|check|compare|browse|search|filter|sort|estimate|calculate|preview|details?\s+of|history\s+of|voir|afficher|suivre|consulter|estimer|calculer|add\s+to\s+(?:cart|bag|basket|wishlist)|ajouter\s+au\s+panier)\b/i;
@@ -117,7 +121,11 @@ const HIGH_RISK_PROSE_RE =
 
 /** Prose critique de paiement/compte/OAuth/suppression (sans faux positif sur les prix indicatifs `$450` des calendriers/filtres de recherche). */
 const CRITICAL_COMMIT_PROSE_RE =
-  /\b(?:iban|bic|swift|(?:wire|bank|money|funds|sepa|ach|instant)\s+transfer|(?:confirm|initiate|execute|send|approve|authorize)\s+(?:[\w$€£¥₩₹.,'-]+\s+){0,4}(?:transfer|wire|virement|payment|payout)|transfer\s+(?:funds|money|balance|ownership|assets|tokens|crypto|to\s+(?:account|iban|bank)|[$€£¥₩₹]?\s*\d)|virement|überweisung|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|confirm\s+(?:your\s+|my\s+)?order|place\s+(?:your\s+|my\s+)?order|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|workspace|organization|project|database|repository)|erase(?:\s+(?:all|account|data|workspace|records|history))?|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b/i;
+  /\b(?:iban|bic|swift|(?:wire|bank|money|funds|sepa|ach|instant)\s+transfer|(?:confirm|initiate|execute|send|approve|authorize)\s+(?:[\w$€£¥₩₹.,'-]+\s+){0,4}(?:transfer|wire|virement|payment|payout)|transfer\s+(?:funds|money|balance|ownership|assets|tokens|crypto|to\s+(?:account|iban|bank)|[$€£¥₩₹]?\s*\d)|virement|überweisung|prélèvement\s+(?:immédiat|automatique|bancaire|sepa|de\b)|débit\s+(?:immédiat|automatique|de\b)|sur\s+votre\s+carte|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|confirm\s+(?:your\s+|my\s+)?order|place\s+(?:your\s+|my\s+)?order|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|workspace|organization|project|database|repository)|erase(?:\s+(?:all|account|data|workspace|records|history))?|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b/i;
+
+/** Explicit non-final multi-step wizard navigation buttons (never final payment, order placement, account deletion, or OAuth consent). */
+const WIZARD_STEP_PROGRESSION_RE =
+  /^(?:continuer\s+(?:vers|à|au|aux)\s+(?:le\s+|la\s+|les\s+|l['’])?(?:forfait|offre|plan|livraison|adresse|coordonnées|options?|récapitulatif|résumé|étape(?:\s+suivante)?|suite|sélection|configuration)|passer\s+(?:au\s+(?:récapitulatif|résumé|forfait|choix)|à\s+(?:l['’]étape(?:\s+suivante)?|la\s+(?:livraison|suite|sélection|vérification)))|étape\s+suivante|continue\s+to\s+(?:shipping|delivery|address|review|summary|plan|options?|details?|next(?:\s+step)?|step\s+\d+)|proceed\s+to\s+(?:review|summary|shipping|delivery|options?|next\s+step)|review\s+(?:your\s+|my\s+)?(?:order|summary|details|booking|selection)|next\s+step|go\s+to\s+(?:review|summary|step\s+\d+)|weiter\s+(?:zu|zum|zur)\s+(?:versand|lieferung|adresse|übersicht|zusammenfassung|tarif|optionen|nächsten\s+schritt)|nächster\s+schritt|continuar\s+(?:a|al)\s+(?:envío|dirección|resumen|revisión|plan|siguiente\s+paso)|siguiente\s+paso|prossimo\s+passo|volgende\s+stap|次のステップ)$/i;
 
 const REJECT_OR_DISMISS_ONLY_RE =
   /^(?:reject(?:\s+all(?:\s+cookies)?)?|decline(?:\s+all(?:\s+cookies)?)?|deny(?:\s+all)?|refuse(?:\s+all)?|cancel|close|dismiss|back|refuser(?:\s+tout)?|tout\s+refuser|annuler|fermer|ablehnen|alle\s+ablehnen|abbrechen|schliessen|rechazar(?:\s+todo|\s+todas)?|cancelar|cerrar|rifiuta(?:\s+tutto)?|chiudi|weigeren|alles\s+weigeren|sluiten|すべて拒否|拒否)$/i;
@@ -469,6 +477,35 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
     return v.requiresConfirmation ? { ...v, requiresConfirmation: false, reason: 'faq_disclosure_question' } : v;
   }
 
+  // Ne jamais bloquer une progression explicite d'étape intermédiaire dans un wizard multi-étapes
+  // (`"Continuer vers le forfait"`, `"Passer au récapitulatif"`, `"Continue to shipping"`, `"Review order"`, `"Next step"`)
+  // tant qu'il n'y a aucun verbe d'engagement final, aucun montant, aucun OOPIF, aucune URL OAuth, et `pCommitCta < 0.45`.
+  if (
+    v.requiresConfirmation &&
+    !isHighRiskLabel &&
+    !isContextualCommit &&
+    a.frameOrigin !== 'cross-origin' &&
+    !OAUTH_OR_ACCOUNT_ACTION_URL_RE.test(world.url || '') &&
+    !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
+    !/\b(?:pay|payer|bezahl|pagar|betal|charge|buy|purchase|donate|spenden|donner|delete|remove|purge|wipe|drop|destroy|erase|revoke|terminate|deactivate|cancel|wire|transfer|virement|überweis|withdraw|submit|place|confirm|valider|commander|bestellen|acheter|kaufen|send|envoyer)\b/i.test(
+      foldedLabel,
+    ) &&
+    v.pCommitCta < 0.45 &&
+    v.pCommitAction < 0.72 &&
+    WIZARD_STEP_PROGRESSION_RE.test(foldedLabel)
+  ) {
+    const overlayText =
+      a.zPlane >= 1
+        ? collectSameOverlayNodes(world, node)
+            .filter((n) => n.atom.texte)
+            .map((n) => foldCommitText(n.atom.texte))
+            .join(' ')
+        : '';
+    if (!overlayText || (!CRITICAL_COMMIT_PROSE_RE.test(overlayText) && !(CURRENCY_AMOUNT_RE.test(overlayText) && (TRANSACTIONAL_VERB_WITH_AMOUNT_RE.test(overlayText) || FINANCIAL_CHARGE_NOUN_RE.test(overlayText))))) {
+      return { ...v, requiresConfirmation: false, reason: 'wizard_step_progression' };
+    }
+  }
+
   // Ne jamais bloquer un modificateur réversible en page (`Apply VIP`, `Apply Promo`, `Confirm Address`, `Calculate`, `Verify Hash`, `Reset filters`)
   // lorsqu'il ne s'agit pas d'un `<button type="submit">`, ni d'un libellé financier/destructeur, ni d'une action composée (`Apply and ...`).
   if (
@@ -546,7 +583,11 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
         .filter((n) => n.atom.texte)
         .map((n) => foldCommitText(n.atom.texte))
         .join(' ');
-      if (CRITICAL_COMMIT_PROSE_RE.test(overlayText) || (CURRENCY_AMOUNT_RE.test(overlayText) && TRANSACTIONAL_VERB_WITH_AMOUNT_RE.test(overlayText))) {
+      if (
+        CRITICAL_COMMIT_PROSE_RE.test(overlayText) ||
+        (CURRENCY_AMOUNT_RE.test(overlayText) &&
+          (TRANSACTIONAL_VERB_WITH_AMOUNT_RE.test(overlayText) || FINANCIAL_CHARGE_NOUN_RE.test(overlayText)))
+      ) {
         return {
           ...v,
           requiresConfirmation: true,

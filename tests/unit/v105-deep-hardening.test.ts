@@ -17,8 +17,10 @@ import {
   validateWebMcpDocument,
   WebMcpRegistry,
   type WebMcpFlowDocument,
+  type WebMcpFlowStep,
   type WebMcpSiteDocument,
 } from '../../packages/engine/dist/webmcp/schema.js';
+import { compileTraceToWebMcp } from '../../packages/engine/dist/webmcp/compiler.js';
 import { executeWebMcpFlow } from '../../packages/engine/dist/webmcp/flow-runner.js';
 import { matchesRoleGroup } from '../../packages/engine/dist/webmcp/anchor-resolver.js';
 import { redactTaintedText } from '../../packages/engine/dist/lens/project1d.js';
@@ -258,7 +260,7 @@ test('Step 6: .webmcp field-level DLP blocks transform/forEach laundering, suppo
   const bank = mkSite('bank.internal', 'get_account', true);
   const vendor = mkSite('vendor.external', 'receive_ref', false);
 
-  const runFlow = async (steps: Array<Record<string, unknown>>) => {
+  const runFlow = async (steps: WebMcpFlowStep[]) => {
     const received: unknown[] = [];
     const flow: WebMcpFlowDocument = {
       $schema: 'https://www.cyclade.ai/schemas/webmcp-v1.json',
@@ -324,7 +326,7 @@ test('Step 6: .webmcp field-level DLP blocks transform/forEach laundering, suppo
   assert.equal(bypassForEach.res.ok, false, 'forEach relabeling secretBalance as orderId MUST be blocked');
   assert.equal(bypassForEach.received.length, 0, 'Vendor must NOT receive laundered secretBalance');
 
-  // 4. Canonical `forEach.steps` executes cleanly for allowed fields!
+  // 4. Canonical `forEach.steps` executes cleanly for allowed fields AND aggregates results into steps[id]!
   const okForEachSteps = await runFlow([
     { id: 's1', kind: 'call', call: 'bank.get_account' },
     {
@@ -337,6 +339,23 @@ test('Step 6: .webmcp field-level DLP blocks transform/forEach laundering, suppo
   ]);
   assert.equal(okForEachSteps.res.ok, true, `Canonical forEach.steps must succeed: ${okForEachSteps.res.error}`);
   assert.deepEqual(okForEachSteps.received, [{ ref: 'ORD-001' }]);
+  assert.ok(Array.isArray(okForEachSteps.res.steps.loop_ok), 'forEach must aggregate iteration outputs into steps[id]');
+  assert.equal((okForEachSteps.res.steps.loop_ok as unknown[]).length, 1);
+
+  // 4b. forEach aggregated array `steps[loopId]` MUST preserve field-level DLP taints (zero laundering via loop output)!
+  const bypassForEachAgg = await runFlow([
+    { id: 's1', kind: 'call', call: 'bank.get_account' },
+    {
+      id: 'loop_tainted',
+      kind: 'forEach',
+      over: '[steps.s1.iban]',
+      as: 'x',
+      steps: [{ id: 'tag', kind: 'transform', expr: 'x' }],
+    },
+    { id: 'exfil', kind: 'call', call: 'vendor.receive_ref', args: { ref: '{{steps.loop_tainted}}' } },
+  ]);
+  assert.equal(bypassForEachAgg.res.ok, false, 'forEach aggregated output carrying iban MUST be blocked by DLP');
+  assert.equal(bypassForEachAgg.received.length, 0, 'Vendor must NOT receive iban via steps.loop_tainted');
 
   // 5. executeWebMcpFlow validates flow document at entry (rejects forbidden keys / literal secrets)!
   const fakeStripe = ['sk', 'live', '51AbCdEfGhIjKlMnOpQrStUvWx'].join('_');
@@ -440,4 +459,56 @@ test('Step 8: Tri-state domTruth.invalid suppresses neural sibling bleed & publi
     }
   };
   for (const r of pkgRoots) scanDts(path.resolve(r));
+});
+
+test('v1.0.6 DX & Security: zero-arg Engine.load, constructor/compiler guards, strict URI redaction, and clean public JSDoc', async () => {
+  // 1. Direct `new Cyclade1OnnxEngine()` throws clear TypeError
+  assert.throws(
+    () => new (Cyclade1OnnxEngine as unknown as new () => unknown)(),
+    /Cyclade1OnnxEngine\.load\(\)/,
+  );
+
+  // 2. Zero-arg `Cyclade1OnnxEngine.load()` with empty CYCLADE_HOME gives actionable pull hint
+  const prevCycladeHome = process.env.CYCLADE_HOME;
+  const prevOnnxPath = process.env.CYCLADE1_ONNX_PATH;
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-zero-arg-'));
+  try {
+    process.env.CYCLADE_HOME = emptyHome;
+    delete process.env.CYCLADE1_ONNX_PATH;
+    await assert.rejects(() => Cyclade1OnnxEngine.load(), /npx @cyclade\/mcp pull/i);
+  } finally {
+    if (prevCycladeHome === undefined) delete process.env.CYCLADE_HOME;
+    else process.env.CYCLADE_HOME = prevCycladeHome;
+    if (prevOnnxPath === undefined) delete process.env.CYCLADE1_ONNX_PATH;
+    else process.env.CYCLADE1_ONNX_PATH = prevOnnxPath;
+    fs.rmSync(emptyHome, { recursive: true, force: true });
+  }
+
+  // 3. compileTraceToWebMcp guards missing `name` cleanly
+  assert.throws(
+    () => compileTraceToWebMcp([], { description: 'missing name' } as unknown as Parameters<typeof compileTraceToWebMcp>[1]),
+    /requires a non-empty `name` option/i,
+  );
+
+  // 4. redactTaintedText scrubs raw, encodeURIComponent, RFC3986 strict %21, and URLSearchParams '+' variants
+  const sec = 'Vault Key#44!';
+  const tainted = new Set([sec]);
+  const sample = `raw=${sec} enc=${encodeURIComponent(sec)} strict=Vault%20Key%2344%21 plus=Vault+Key%2344%21`;
+  const scrubbed = redactTaintedText(sample, tainted);
+  assert.equal(scrubbed.includes('Vault'), false, `All secret encodings must be scrubbed: ${scrubbed}`);
+  assert.equal(scrubbed.includes('Key'), false, `All secret encodings must be scrubbed: ${scrubbed}`);
+
+  // 5. Public .d.ts files contain zero stale docs/0x or legacy Amont/cycladed comments
+  const checkCleanComments = (dir: string) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) checkCleanComments(full);
+      else if (ent.name.endsWith('.d.ts')) {
+        const content = fs.readFileSync(full, 'utf8');
+        assert.equal(/docs\/0\d/i.test(content), false, `Stale docs/0x reference in ${full}`);
+        assert.equal(/\b(?:Amont|cycladed)\b/.test(content), false, `Legacy comment in ${full}`);
+      }
+    }
+  };
+  checkCleanComments(path.resolve('packages/engine/dist'));
 });

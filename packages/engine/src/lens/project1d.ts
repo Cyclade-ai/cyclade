@@ -1311,7 +1311,8 @@ function renderFlowRegion(
     const yHi = Math.max(rCy, mCy);
     const xOverlap = (a: readonly [number, number, number, number], b: readonly [number, number, number, number]) =>
       Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]) > -24;
-    // 1) Ne jamais franchir une autre carte/titre intermédiaire entre `rootId` et `memberId`
+    // 1) Ne jamais franchir une autre carte/titre intermédiaire entre `rootId` et `memberId`,
+    //    ni voler un élément situé sur la propre ligne horizontale d'une autre carte empilée dans la même colonne !
     for (const otherId of cardBoundaryRoots) {
       if (otherId === rootId || otherId === memberId) continue;
       const oNode = world.nodes[otherId];
@@ -1319,6 +1320,15 @@ function renderFlowRegion(
       const or = oNode.atom.docRect;
       const oCy = or[1] + or[3] * 0.5;
       if (oCy > yLo + 6 && oCy < yHi - 6 && (xOverlap(rr, or) || xOverlap(mr, or))) {
+        return false;
+      }
+      const sameRowBandTol = Math.max(10, Math.min(or[3], mr[3]) * 0.65);
+      if (
+        Math.abs(mCy - rCy) > sameRowBandTol &&
+        Math.abs(oCy - rCy) > sameRowBandTol &&
+        Math.abs(oCy - mCy) <= sameRowBandTol &&
+        xOverlap(rr, or)
+      ) {
         return false;
       }
     }
@@ -1619,8 +1629,19 @@ export function redactTaintedText(text: string, taintedValues?: ReadonlySet<stri
   for (const sec of secrets) {
     if (out.includes(sec)) out = out.split(sec).join('•••');
     try {
+      const variants = new Set<string>();
       const enc = encodeURIComponent(sec);
-      if (enc !== sec && out.includes(enc)) out = out.split(enc).join('•••');
+      if (enc !== sec) {
+        variants.add(enc);
+        // Also cover RFC 3986 strict encoding (!'()*) and URLSearchParams (+ for spaces)
+        const strictEnc = enc.replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+        variants.add(strictEnc);
+        if (enc.includes('%20')) variants.add(enc.replace(/%20/g, '+'));
+        if (strictEnc.includes('%20')) variants.add(strictEnc.replace(/%20/g, '+'));
+      }
+      for (const v of variants) {
+        if (v && out.includes(v)) out = out.split(v).join('•••');
+      }
     } catch { /* ignore */ }
   }
   return out;

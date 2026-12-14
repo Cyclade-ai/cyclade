@@ -799,6 +799,9 @@ export class Cyclade1OnnxEngine {
   readonly potionVocabSize: number;
 
   private constructor(ortMod: typeof OrtTypes, session: OrtTypes.InferenceSession, modelPath: string, potionPackDir?: string) {
+    if (!ortMod || !session || !modelPath) {
+      throw new TypeError('Use `await Cyclade1OnnxEngine.load()` instead of calling `new Cyclade1OnnxEngine()` directly.');
+    }
     this.ort = ortMod;
     this.session = session;
     this.modelPath = modelPath;
@@ -998,7 +1001,8 @@ export class Cyclade1OnnxEngine {
   }
 
   static async load(opts: {
-    onnxPath: string;
+    /** Path to `cyclade-1-int8.onnx` (auto-resolved via `CYCLADE1_ONNX_PATH` or `~/.cyclade/models/cyclade-1-int8.onnx` when omitted). */
+    onnxPath?: string;
     potionPackDir?: string;
     threads?: number;
     /** When true (or `CYCLADE_STRICT_VOCAB=1`), throws if `potion101_vocab.json` failed to load instead of falling back to FNV-1a hashing. */
@@ -1009,25 +1013,29 @@ export class Cyclade1OnnxEngine {
     expectedSha256?: string;
     /** Optional ONNX Runtime session overrides (e.g. `enableCpuMemArena`, `enableMemPattern`). */
     onnxSessionOptions?: CycladeOnnxSessionOptions;
-  }): Promise<Cyclade1OnnxEngine> {
-    if (!opts.onnxPath || !fs.existsSync(opts.onnxPath)) {
-      throw new Error(`Cyclade-1 ONNX model file not found at "${opts.onnxPath}". Run \`npx @cyclade/mcp pull\`.`);
+  } = {}): Promise<Cyclade1OnnxEngine> {
+    const safeOpts = opts ?? {};
+    const resolvedModelPath = (safeOpts.onnxPath || '').trim() || Cyclade1OnnxEngine.resolveDefaultModelPath() || '';
+    if (!resolvedModelPath || !fs.existsSync(resolvedModelPath)) {
+      throw new Error(
+        `Cyclade-1 ONNX model file not found${resolvedModelPath ? ` at "${resolvedModelPath}"` : ''}. Run \`npx @cyclade/mcp pull\` or pass \`{ onnxPath }\`.`,
+      );
     }
-    if (opts.verifyIntegrity !== false) {
-      const baseName = path.basename(opts.onnxPath);
-      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(opts.onnxPath)).digest('hex').toLowerCase();
-      const explicitSha = (opts.expectedSha256 || process.env.CYCLADE1_ONNX_SHA256 || '').trim().toLowerCase();
+    if (safeOpts.verifyIntegrity !== false) {
+      const baseName = path.basename(resolvedModelPath);
+      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(resolvedModelPath)).digest('hex').toLowerCase();
+      const explicitSha = (safeOpts.expectedSha256 || process.env.CYCLADE1_ONNX_SHA256 || '').trim().toLowerCase();
       if (explicitSha) {
         if (!/^[a-f0-9]{64}$/.test(explicitSha)) {
           throw new Error(`Cyclade-1 ONNX integrity check failed: invalid expectedSha256 "${explicitSha}" (must be 64 hex chars).`);
         }
         if (actualSha !== explicitSha) {
           throw new Error(
-            `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected sha256=${explicitSha}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
+            `Cyclade-1 ONNX integrity mismatch for "${resolvedModelPath}" (expected sha256=${explicitSha}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
           );
         }
       } else {
-        const manifestPath = path.join(path.dirname(opts.onnxPath), 'manifest.json');
+        const manifestPath = path.join(path.dirname(resolvedModelPath), 'manifest.json');
         let manifestSha: string | null = null;
         if (fs.existsSync(manifestPath)) {
           let manifest: { files?: Array<{ path?: string; sha256?: string }> };
@@ -1049,41 +1057,41 @@ export class Cyclade1OnnxEngine {
           manifestSha = entry.sha256.toLowerCase();
           if (actualSha !== manifestSha) {
             throw new Error(
-              `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected sha256=${manifestSha}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
+              `Cyclade-1 ONNX integrity mismatch for "${resolvedModelPath}" (expected sha256=${manifestSha}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
             );
           }
         }
         if (baseName === 'cyclade-1-int8.onnx') {
           if (actualSha !== CANONICAL_CYCLADE1_ONNX_SHA256) {
             throw new Error(
-              `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected canonical sha256=${CANONICAL_CYCLADE1_ONNX_SHA256}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\` or pass expectedSha256 for custom models.`,
+              `Cyclade-1 ONNX integrity mismatch for "${resolvedModelPath}" (expected canonical sha256=${CANONICAL_CYCLADE1_ONNX_SHA256}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\` or pass expectedSha256 for custom models.`,
             );
           }
         } else if (!manifestSha) {
           throw new Error(
-            `Cyclade-1 ONNX integrity check failed: missing manifest.json and expectedSha256 for custom model "${opts.onnxPath}". Pass expectedSha256 or verifyIntegrity: false to load unverified custom models.`,
+            `Cyclade-1 ONNX integrity check failed: missing manifest.json and expectedSha256 for custom model "${resolvedModelPath}". Pass expectedSha256 or verifyIntegrity: false to load unverified custom models.`,
           );
         }
       }
     }
-    if (opts.potionPackDir && !fs.existsSync(opts.potionPackDir)) {
-      throw new Error(`Configured potionPackDir="${opts.potionPackDir}" does not exist.`);
+    if (safeOpts.potionPackDir && !fs.existsSync(safeOpts.potionPackDir)) {
+      throw new Error(`Configured potionPackDir="${safeOpts.potionPackDir}" does not exist.`);
     }
-    const resolvedPotionDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
+    const resolvedPotionDir = safeOpts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
     const ortMod = loadOnnxRuntime();
-    const session = await ortMod.InferenceSession.create(opts.onnxPath, {
+    const session = await ortMod.InferenceSession.create(resolvedModelPath, {
       executionProviders: ['cpu'],
-      intraOpNumThreads: opts.threads ?? 4,
+      intraOpNumThreads: safeOpts.threads ?? 4,
       interOpNumThreads: 1,
       graphOptimizationLevel: 'all',
       // Prevent unbounded CPU BFCArena growth across variable-N dense web pages (fixes ~800 MB unshrunk RSS retention).
       enableCpuMemArena: false,
       enableMemPattern: false,
-      ...((opts.onnxSessionOptions ?? {}) as OrtTypes.InferenceSession.SessionOptions),
+      ...((safeOpts.onnxSessionOptions ?? {}) as OrtTypes.InferenceSession.SessionOptions),
     });
-    const engine = new Cyclade1OnnxEngine(ortMod, session, opts.onnxPath, resolvedPotionDir);
+    const engine = new Cyclade1OnnxEngine(ortMod, session, resolvedModelPath, resolvedPotionDir);
     if (!engine.potionLoaded) {
-      const strict = opts.strictVocab === true || process.env.CYCLADE_STRICT_VOCAB === '1';
+      const strict = safeOpts.strictVocab === true || process.env.CYCLADE_STRICT_VOCAB === '1';
       const detail = `Cyclade-1 Potion-101 vocabulary missing or invalid (packDir=${resolvedPotionDir ?? 'unresolved'}). Run \`npx @cyclade/mcp pull\` to install potion101_32k.`;
       if (strict) {
         await engine.dispose();

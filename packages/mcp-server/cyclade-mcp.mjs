@@ -827,19 +827,22 @@ export function createCycladeMcpController(options = {}) {
             entries = entries.filter((e) => String(e.url || '').toLowerCase().includes(urlFilter)).slice(-limit);
           }
           const tainted = typeof pg.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
+          const hasTainted = Boolean(tainted && tainted.size > 0 && typeof redactTaintedText === 'function');
           const bounded = entries.map((e) => {
+            const safeUrl = hasTainted && typeof e.url === 'string' ? redactTaintedText(e.url, tainted) : e.url;
             let rawData = '';
             try {
               rawData = JSON.stringify(e.data);
             } catch {
               rawData = String(e.data ?? '');
             }
-            if (tainted && tainted.size > 0 && typeof redactTaintedText === 'function') {
+            if (hasTainted) {
               rawData = redactTaintedText(rawData, tainted);
             }
             if (rawData.length > maxBodyChars) {
               return {
                 ...e,
+                url: safeUrl,
                 data: {
                   _truncated: true,
                   originalBytes: Buffer.byteLength(rawData, 'utf8'),
@@ -847,16 +850,19 @@ export function createCycladeMcpController(options = {}) {
                 },
               };
             }
-            if (tainted && tainted.size > 0) {
+            if (hasTainted) {
               try {
-                return { ...e, data: JSON.parse(rawData) };
+                return { ...e, url: safeUrl, data: JSON.parse(rawData) };
               } catch {
-                return { ...e, data: rawData };
+                return { ...e, url: safeUrl, data: rawData };
               }
             }
             return e;
           });
           let outText = JSON.stringify(bounded, null, 2);
+          if (hasTainted) {
+            outText = redactTaintedText(outText, tainted);
+          }
           if (outText.length > MAX_TOTAL_CHARS) {
             const totalBytes = Buffer.byteLength(outText, 'utf8');
             outText = outText.slice(0, MAX_TOTAL_CHARS - 120) + `\n... [truncated at ${MAX_TOTAL_CHARS} chars (original ${totalBytes} bytes) — narrow with url_contains or lower limit/max_body_chars]`;

@@ -1,13 +1,13 @@
 /**
- * `.webmcp` v1 — Spécification déclarative, validateur Zero-Trust & registre local.
+ * `.webmcp` v1 — Declarative specification, zero-trust validator, Ed25519 signing, and local registry.
  *
- * Implémente les 6 invariants non négociables de `docs/03-WEBMCP-SPEC-AND-COMPILER.md` :
- *   1. 100 % déclaratif, zéro JavaScript exécutable (aucun `eval`, `new Function`, `<script`, `javascript:`).
- *   2. Zéro sélecteur CSS ou XPath (adressage 100 % `SemanticAnchor` Cyclade-1 + contrats réseau passifs).
- *   3. Symétrie native W3C WebMCP (`document.modelContext`) & MCP 2026 (`annotations`, JSON Schema).
- *   4. Zéro secret littéral dans le fichier (sanitizer strict ; uniquement `{{secret:alias}}`).
- *   5. Confinement strict par domaine (`origins`).
- *   6. Immuabilité (`sha256` integrity) + Patch Overlay séparé (`<id>.patch.json`) pour Vitesse 3.
+ * Implements the 6 invariants of `docs/WEBMCP_SPEC.md`:
+ *   1. 100% declarative, zero executable JavaScript (no `eval`, `new Function`, `<script`, `javascript:`).
+ *   2. Zero CSS or XPath selectors (addressed purely via Cyclade-1 `SemanticAnchor` + passive JSON API contracts).
+ *   3. Native symmetry with W3C WebMCP (`document.modelContext`) and MCP (`annotations`, JSON Schema).
+ *   4. Zero literal secrets in files (strict sanitizer; `{{secret:alias}}` placeholders only).
+ *   5. Strict origin confinement (`origins`).
+ *   6. Immutability (`sha256` integrity + Ed25519 signature) with separate Vitesse 3 patch overlays (`<id>.patch.json`).
  */
 
 import * as crypto from 'node:crypto';
@@ -106,7 +106,7 @@ export interface WebMcpFillFormStep {
 
 export interface WebMcpExtractSource {
   kind: 'amont' | 'semantic' | 'page_meta';
-  /** Chemin dans les collections Amont (ex. `collections[0].items` ou champ JSON). */
+  /** Path inside passive JSON API collections (e.g. `collections[0].items` or a JSON field key). */
   amontField?: string;
   role40?: string;
   roleGroup?: string;
@@ -148,12 +148,12 @@ export type WebMcpStep =
   | WebMcpDismissObstaclesStep;
 
 export interface WebMcpToolFastPaths {
-  /** Outil natif W3C `document.modelContext` (Vitesse 1, ~150 ms). */
+  /** Native W3C `document.modelContext` tool fast-path (Speed 1, ~150 ms). */
   nativeWebMcp?: {
     toolName: string;
     argMap?: Record<string, string>;
   } | null;
-  /** Route API GET lecture-seule observée par Amont (Vitesse 1, ~200 ms). */
+  /** Observed read-only passive JSON GET API route fast-path (Speed 1, ~200 ms). */
   amontApi?: {
     method: 'GET';
     urlTemplate: string;
@@ -226,6 +226,52 @@ export interface WebMcpSiteDocument {
   signature?: WebMcpPublisherSignature;
 }
 
+export interface WebMcpFlowStepBase {
+  id: string;
+  when?: string;
+}
+
+export interface WebMcpFlowCallStep extends WebMcpFlowStepBase {
+  kind: 'call';
+  call: string;
+  args?: Record<string, unknown>;
+}
+
+export interface WebMcpFlowFanoutStep extends WebMcpFlowStepBase {
+  kind: 'fanout';
+  maxConcurrency?: number;
+  continueOnError?: boolean;
+  branches: Record<string, { call: string; args?: Record<string, unknown> }>;
+}
+
+export interface WebMcpFlowTransformStep extends WebMcpFlowStepBase {
+  kind: 'transform';
+  expr: string;
+}
+
+export interface WebMcpFlowGateStep extends WebMcpFlowStepBase {
+  kind: 'gate';
+  summary: string;
+  previewExpr?: string;
+}
+
+export interface WebMcpFlowForEachStep extends WebMcpFlowStepBase {
+  kind: 'forEach';
+  over: string;
+  as?: string;
+  maxItems?: number;
+  steps?: WebMcpFlowStep[];
+  /** Legacy alias for `steps` (retained for backward compatibility). */
+  do?: WebMcpFlowStep[];
+}
+
+export type WebMcpFlowStep =
+  | WebMcpFlowCallStep
+  | WebMcpFlowFanoutStep
+  | WebMcpFlowTransformStep
+  | WebMcpFlowGateStep
+  | WebMcpFlowForEachStep;
+
 export interface WebMcpFlowDocument {
   $schema?: string;
   specVersion?: typeof WEBMCP_SPEC_VERSION;
@@ -245,7 +291,7 @@ export interface WebMcpFlowDocument {
   };
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
-  steps: Array<Record<string, unknown>>;
+  steps: WebMcpFlowStep[];
   outputs?: Record<string, string>;
   integrity?: string;
   signature?: WebMcpPublisherSignature;

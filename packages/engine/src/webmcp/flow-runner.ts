@@ -1,13 +1,13 @@
 /**
- * Moteur d'exécution déclaratif `.webmcp` `kind: "flow"` (`docs/03-WEBMCP-SPEC-AND-COMPILER.md §4`).
+ * Declarative `.webmcp` `kind: "flow"` execution engine (`docs/WEBMCP_SPEC.md`).
  *
- * Orchestre 1 à N sites `.webmcp` (modulaires via `WebMcpRegistry` OU autonomes via `bundledSites`) :
- *   - `call`      : appelle `<siteAlias>.<toolName>` avec vérification `permissions.dataFlow`
- *   - `fanout`    : exécute N branches lecture-seule (`readOnlyHint: true`, `maxConcurrency <= 8`)
- *   - `transform` : filtre / trie / agrège via `CycladeExpr` (0 `eval`, < 1 ms)
- *   - `when`      : branchement conditionnel déterministe
- *   - `forEach`   : boucle strictement bornée (`maxItems <= 50`)
- *   - `gate`      : Commit Gate explicite avec résumé calculé et aperçu avant poursuite !
+ * Orchestrates 1..N `.webmcp` sites (via `WebMcpRegistry` or self-contained `bundledSites`):
+ *   - `call`      : invokes `<siteAlias>.<toolName>` with field-level `permissions.dataFlow` DLP
+ *   - `fanout`    : executes up to 8 read-only branches concurrently (`maxConcurrency <= 8`)
+ *   - `transform` : filters/maps/aggregates via `CycladeExpr` (0 `eval`, < 1 ms)
+ *   - `when`      : deterministic conditional branching
+ *   - `forEach`   : bounded iteration (`maxItems <= 50`) aggregating results into `steps[id]`
+ *   - `gate`      : explicit Commit Gate with computed summary & preview
  */
 
 import type { CycladePage } from '../browser/browser';
@@ -575,12 +575,32 @@ export async function executeWebMcpFlow(
         const inherited = collectReferencedOriginFields(overExpr, taintState, varTaints);
         const innerVarTaints = new Map<string, OriginFieldTaints>(varTaints);
         if (inherited.size > 0) innerVarTaints.set(asVar, inherited);
+        const bodyIds = body.map((b, idx) => String(b.id || `step_${idx + 1}`));
+        const collected: unknown[] = [];
+        const aggTaints: OriginFieldTaints = new Map();
+        mergeFieldTaints(aggTaints, inherited);
         let ran = 0;
         for (const el of list.slice(0, maxItems)) {
           const innerScope = { ...extraScope, [asVar]: el };
           const stop = await runSteps(body, innerScope, innerVarTaints);
           if (stop) return stop;
+          if (bodyIds.length === 1) {
+            collected.push(stepsOut[bodyIds[0]]);
+          } else if (bodyIds.length > 1) {
+            const snap: Record<string, unknown> = {};
+            for (const bid of bodyIds) snap[bid] = stepsOut[bid];
+            collected.push(snap);
+          }
+          for (const bid of bodyIds) {
+            mergeFieldTaints(aggTaints, taintState.derivedStepTaints.get(bid));
+            const directOrigin = taintState.directStepOrigin.get(bid);
+            if (directOrigin) addOriginField(aggTaints, directOrigin, '*');
+          }
           ran++;
+        }
+        stepsOut[id] = collected;
+        if (aggTaints.size > 0) {
+          taintState.derivedStepTaints.set(id, aggTaints);
         }
         trace.push({ stepId: id, kind, ok: true, note: `forEach ${ran}/${list.length} items` });
         continue;
@@ -592,7 +612,7 @@ export async function executeWebMcpFlow(
   };
 
   try {
-    const earlyStop = await runSteps(flow.steps, {}, new Map());
+    const earlyStop = await runSteps(flow.steps as unknown as Array<Record<string, unknown>>, {}, new Map());
     if (earlyStop) return earlyStop;
 
     const outputs: Record<string, unknown> = {};
