@@ -80,8 +80,9 @@ function main() {
   const licenseSrc = path.join(ROOT, 'benchmarks', 'LICENSE');
   const summarySrc = path.join(benchDir, 'results', 'official_realwebbench_v1', 'summary.json');
   const lbSrc = path.join(benchDir, 'results', 'official_realwebbench_v1', 'leaderboard.md');
+  const caseOutcomesSrc = path.join(benchDir, 'results', 'official_realwebbench_v1', 'case_outcomes.jsonl');
 
-  for (const req of [jsonlSrc, readmeSrc, methodSrc, contribSrc, licenseSrc, summarySrc, lbSrc]) {
+  for (const req of [jsonlSrc, readmeSrc, methodSrc, contribSrc, licenseSrc, summarySrc, lbSrc, caseOutcomesSrc]) {
     if (!fs.existsSync(req)) {
       throw new Error(`Missing required benchmark artifact: ${path.relative(ROOT, req)}`);
     }
@@ -133,6 +134,7 @@ function main() {
     [contribSrc, 'CONTRIBUTING_ADAPTERS.md'],
     [summarySrc, 'leaderboard/results_v1.json'],
     [lbSrc, 'leaderboard/leaderboard_v1.md'],
+    [caseOutcomesSrc, 'leaderboard/case_outcomes_v1.jsonl'],
   ];
   for (const [src, relDst] of copies) {
     const dst = path.join(outDir, relDst);
@@ -163,8 +165,8 @@ function main() {
     }
   }
 
-  // 4. Emit cryptographic manifest.json for data/test.jsonl & leaderboard/results_v1.json
-  const manifestFiles = ['data/test.jsonl', 'leaderboard/results_v1.json'].map((rel) => {
+  // 4. Emit cryptographic manifest.json for data/test.jsonl, leaderboard/results_v1.json & leaderboard/case_outcomes_v1.jsonl
+  const manifestFiles = ['data/test.jsonl', 'leaderboard/results_v1.json', 'leaderboard/case_outcomes_v1.jsonl'].map((rel) => {
     const full = path.join(outDir, rel);
     return {
       path: rel,

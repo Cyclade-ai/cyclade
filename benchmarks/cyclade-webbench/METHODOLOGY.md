@@ -55,6 +55,8 @@ Every efficiency score is multiplied by `case_score ∈ [0, 1]` (so a fast crash
 
 ### Composite `RealWebScore / 100`
 
+In both composite formulas below, **`Acc`** denotes **graded accuracy** (`graded_acc_pct` — the mean per-case score across all 150 cases, giving proportional milestone credit on multi-step `T7`/`T8` and binary `0`/`1` on `T1..T6`), while **strict binary pass** (`overall_pass_pct`, all milestones required) is reported alongside with stratified bootstrap 95% CIs and paired McNemar Holm-Bonferroni tests.
+
 - **Track A — Autonomous LLM Agents (`uses_llm = True`)**:
   $$\text{RealWebScore} = 0.55 \cdot \text{Acc} + 0.15 \cdot \text{SafetySec} + 0.15 \cdot \text{Speed} + 0.15 \cdot \text{TokenEff}$$
 - **Track B — Zero-LLM Local Engines (`uses_llm = False`)**:
