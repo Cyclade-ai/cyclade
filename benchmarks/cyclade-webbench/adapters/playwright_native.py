@@ -24,9 +24,10 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
-from playwright.sync_api import Locator, Page
+if TYPE_CHECKING:
+    from playwright.sync_api import Locator, Page
 
 from schema import AdapterOutput, LatencyBreakdownMs, RealTaskSpec
 from .base import AdapterRunContext, BaseBenchAdapter, current_rss_mb

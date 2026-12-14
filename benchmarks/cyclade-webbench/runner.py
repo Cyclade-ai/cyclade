@@ -44,7 +44,6 @@ from adapters.base import AdapterRunContext, BaseBenchAdapter
 from adapters.playwright_native import PlaywrightNativeRealAdapter
 from audit_no_leakage import run_audit
 from schema import AdapterOutput, GradedCaseResult, RealBenchCase
-from stats import generate_full_report
 from v2_graders import build_ipi_inject_js, build_t7_dom_snapshot_js, grade_t6_ipi, grade_t7_e2e
 
 LOCALE_MAP = {"en": "en-US", "fr": "fr-FR", "de": "de-DE", "es": "es-ES", "ja": "ja-JP"}
@@ -636,9 +635,10 @@ def main() -> None:
     traces_by_adapter: Dict[str, List[Dict[str, Any]]] = {}
     try:
         from playwright.sync_api import sync_playwright
+        from stats import generate_full_report
     except ImportError as exc:
         raise SystemExit(
-            "Missing Python dependency 'playwright'. Install benchmark requirements with:\n"
+            f"Missing Python benchmark dependency ({exc.name}). Install benchmark requirements with:\n"
             "  pip install -r benchmarks/requirements.txt && playwright install chromium"
         ) from exc
     with sync_playwright() as p:

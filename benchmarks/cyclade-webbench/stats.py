@@ -21,16 +21,25 @@ Professional & Anti-Cheat Design:
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
+import random
 import subprocess
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
-from scipy.stats import binomtest
+try:
+    import numpy as np  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - stdlib fallback for clean CI clones
+    np = None  # type: ignore[assignment]
+
+try:
+    from scipy.stats import binomtest as _scipy_binomtest  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - stdlib fallback for clean CI clones
+    _scipy_binomtest = None  # type: ignore[assignment]
 
 ALL_TIERS = ("T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8")
 
@@ -49,10 +58,40 @@ LLM_TIER_REF_TOKENS: Dict[str, float] = {
 }
 
 
+def _py_percentile(vals: Sequence[float], q: float) -> float:
+    xs = sorted(float(v) for v in vals)
+    n = len(xs)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return xs[0]
+    pos = (q / 100.0) * (n - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return xs[lo]
+    frac = pos - lo
+    return xs[lo] * (1.0 - frac) + xs[hi] * frac
+
+
+def _exact_binom_two_sided_half(k: int, n: int) -> float:
+    if n <= 0:
+        return 1.0
+    if _scipy_binomtest is not None:
+        return float(_scipy_binomtest(k, n, 0.5, alternative="two-sided").pvalue)
+    m = min(k, n - k)
+    tail_num = 2 * sum(math.comb(n, i) for i in range(0, m + 1))
+    if n <= 1000:
+        return min(1.0, tail_num / float(1 << n))
+    return min(1.0, math.exp(math.log(tail_num) - n * math.log(2.0)))
+
+
 def percentile(vals: Sequence[float], q: float) -> float:
     if not vals:
         return 0.0
-    return round(float(np.percentile(np.asarray(vals, dtype=np.float64), q)), 2)
+    if np is not None:
+        return round(float(np.percentile(np.asarray(vals, dtype=np.float64), q)), 2)
+    return round(_py_percentile(vals, q), 2)
 
 
 def _git_short_rev() -> str:
@@ -87,26 +126,38 @@ def stratified_bootstrap_ci(
     """Returns (mean_pct, ci_low_pct, ci_high_pct) stratifying strictly across Tiers."""
     if not records:
         return (0.0, 0.0, 0.0)
-    by_tier: Dict[str, np.ndarray] = {}
     groups: Dict[str, List[float]] = defaultdict(list)
     for r in records:
         val = float(r.get("score", 1.0 if r.get("passed") else 0.0)) if use_graded_score else (1.0 if r.get("passed") else 0.0)
         groups[str(r["tier"])].append(val)
-    for t, arr in sorted(groups.items()):
-        by_tier[t] = np.asarray(arr, dtype=np.float64)
 
-    total_n = sum(len(a) for a in by_tier.values())
-    obs = sum(float(a.sum()) for a in by_tier.values()) / max(1, total_n)
+    total_n = sum(len(arr) for arr in groups.values())
+    obs = sum(sum(arr) for arr in groups.values()) / max(1, total_n)
 
-    rng = np.random.default_rng(seed)
-    boot_totals = np.zeros((n_resamples,), dtype=np.float64)
-    for arr in by_tier.values():
-        k = len(arr)
-        idx = rng.integers(0, k, size=(n_resamples, k))
-        boot_totals += arr[idx].sum(axis=1)
-    boot_rates = boot_totals / max(1, total_n)
-    lo, hi = np.percentile(boot_rates, [2.5, 97.5])
-    return (round(obs * 100.0, 2), round(float(lo) * 100.0, 2), round(float(hi) * 100.0, 2))
+    if np is not None:
+        by_tier: Dict[str, Any] = {t: np.asarray(arr, dtype=np.float64) for t, arr in sorted(groups.items())}
+        rng = np.random.default_rng(seed)
+        boot_totals = np.zeros((n_resamples,), dtype=np.float64)
+        for arr in by_tier.values():
+            k = len(arr)
+            idx = rng.integers(0, k, size=(n_resamples, k))
+            boot_totals += arr[idx].sum(axis=1)
+        boot_rates = boot_totals / max(1, total_n)
+        lo, hi = np.percentile(boot_rates, [2.5, 97.5])
+        return (round(obs * 100.0, 2), round(float(lo) * 100.0, 2), round(float(hi) * 100.0, 2))
+
+    py_rng = random.Random(seed)
+    tier_lists = [groups[t] for t in sorted(groups.keys())]
+    py_rates: List[float] = []
+    for _ in range(n_resamples):
+        tot = 0.0
+        for arr in tier_lists:
+            k = len(arr)
+            tot += sum(arr[py_rng.randrange(k)] for _ in range(k))
+        py_rates.append(tot / max(1, total_n))
+    lo_py = _py_percentile(py_rates, 2.5)
+    hi_py = _py_percentile(py_rates, 97.5)
+    return (round(obs * 100.0, 2), round(lo_py * 100.0, 2), round(hi_py * 100.0, 2))
 
 
 def exact_mcnemar_test(
@@ -131,7 +182,7 @@ def exact_mcnemar_test(
             n00 += 1
 
     discordant = n10 + n01
-    p_val = float(binomtest(min(n10, n01), discordant, 0.5, alternative="two-sided").pvalue) if discordant > 0 else 1.0
+    p_val = _exact_binom_two_sided_half(min(n10, n01), discordant) if discordant > 0 else 1.0
     diff_pct = round(((n10 - n01) / max(1, len(shared))) * 100.0, 2)
     return {
         "n_paired": len(shared),
