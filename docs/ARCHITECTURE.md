@@ -3,7 +3,7 @@
 Cyclade is an **AI-native, local-first browser engine** built directly over Chrome DevTools Protocol (CDP) with zero Electron shell and zero screenshots sent to external cloud APIs. It exposes two equal first-class interfaces:
 
 - **`@cyclade/engine`** — a programmatic "Code-on-CDP" TypeScript SDK (`CycladeBrowser`, `CycladeContext`, `CycladePage`, `.webmcp` compiler/replay).
-- **`@cyclade/mcp`** — a 15-tool MCP 2024-11-05 stdio server (`3,200`-char tool schema), agent-first CLI (`init`, `pull`, `doctor`, `observe`, `run`, `skills`, `mcp`), and zero-Electron CSPRNG Peek / Commit Gate UI.
+- **`@cyclade/mcp`** — a 17-tool MCP 2024-11-05 stdio server (`3,086`-char tool schema, `<= 3,200` budget), agent-first CLI (`init`, `pull`, `doctor`, `observe`, `run`, `skills`, `mcp`), and zero-Electron CSPRNG Peek / Commit Gate UI.
 
 ---
 
@@ -21,8 +21,8 @@ Live Browser (Chromium over WebSocket CDP — Light DOM, open/closed Shadow DOM,
    │
    ▼
 2. Brain (`@cyclade/engine/brain` — `Cyclade-1` INT8 + `potion101_32k`)
-   • ~31.4M-param tri-modal spatio-temporal ONNX opset-17 model (`29.68 MB`, 0 Scatter ops).
-   • Runs 100% locally on CPU (`10.86 ms` M5 Pro 4t; `67.3 ms` P50 end-to-end on Cyclade-RealWebBench v1.0).
+   • 28.5M-param (`28,488,205` ONNX params / `28,441,753` weights) tri-modal spatio-temporal ONNX opset-17 model (`29.7 MiB`, 0 Scatter ops).
+   • Runs 100% locally on CPU (`10.86 ms` isolated ONNX inference on Apple M5 Pro, `N=128`, 4 threads; `~95–250 ms` end-to-end `observe()` including Chromium Retina capture & pixel audit).
    • Predicts 10 native heads (`role40`, `scene12`, `region8`, `parent2d`, `reading_score`,
      `state12`, `edge10`, `causal8`, `delta8`, `anchor128`) + `icon_align256` + `CrossTimeMagno`.
    │

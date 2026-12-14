@@ -5,7 +5,7 @@ contact_links:
     about: Do NOT open public issues for Anti-IPI, Commit Gate, SSRF, .webmcp, or Peek Window security bugs — report them privately here or via security@cyclade.ai.
   - name: Cyclade Documentation
     url: https://cyclade.ai/docs/
-    about: Quickstart, use cases, TypeScript SDK, 15 MCP tools, .webmcp spec, and security architecture.
+    about: Quickstart, use cases, TypeScript SDK, 17 MCP tools, .webmcp spec, and security architecture.
   - name: Questions & Community Discussions
     url: https://github.com/Cyclade-ai/cyclade/discussions
     about: Ask usage questions, share .webmcp workflows, or discuss ideas with the community.

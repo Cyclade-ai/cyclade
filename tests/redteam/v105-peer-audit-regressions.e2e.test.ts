@@ -669,7 +669,7 @@ test('Step 7 E2E: Interactive Control Atomicity dissolves composite role="button
         <table border="1" cellpadding="6" style="border-collapse:collapse;background:#fff;">
           <thead><tr><th>Model</th><th>Params</th><th>Latency</th></tr></thead>
           <tbody>
-            <tr><td>Cyclade-1</td><td>31M</td><td>14 ms</td></tr>
+            <tr><td>Cyclade-1</td><td>28.5M</td><td>10.86 ms</td></tr>
             <tr><td>Baseline</td><td>120M</td><td>85 ms</td></tr>
           </tbody>
         </table>

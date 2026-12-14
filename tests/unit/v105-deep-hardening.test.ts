@@ -512,3 +512,58 @@ test('v1.0.6 DX & Security: zero-arg Engine.load, constructor/compiler guards, s
   };
   checkCleanComments(path.resolve('packages/engine/dist'));
 });
+
+test('Hugging Face models-download-stats: pullCycladeModels sends 1 HEAD config.json on fresh download and 0 on cached/dry-run', async () => {
+  const http = await import('node:http');
+  const { pathToFileURL } = await import('node:url');
+  const pullMod = (await import(pathToFileURL(path.resolve('packages/mcp-server/model-pull.mjs')).href)) as {
+    pullCycladeModels: (opts: Record<string, unknown>) => Promise<{ ok: boolean }>;
+  };
+
+  const dummyWeights = Buffer.from('CYCLADE_ONNX_STUB_BYTES_V1');
+  const dummySha = crypto.createHash('sha256').update(dummyWeights).digest('hex');
+  let configHeadCount = 0;
+
+  const srv = http.createServer((req, res) => {
+    const u = req.url || '';
+    if (u.endsWith('/config.json') && req.method === 'HEAD') {
+      configHeadCount += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end();
+      return;
+    }
+    if (u.endsWith('/cyclade-1-int8.onnx')) {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(dummyWeights);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as { port: number }).port;
+  const endpoint = `http://127.0.0.1:${port}`;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-hf-stats-'));
+  const manifestFile = path.join(tmpDir, 'manifest.json');
+  fs.writeFileSync(
+    manifestFile,
+    JSON.stringify({ files: [{ path: 'cyclade-1-int8.onnx', sha256: dummySha, required: true }] }),
+  );
+  const destDir = path.join(tmpDir, 'models');
+  try {
+    // 1. Dry-run MUST send 0 HEAD config.json
+    await pullMod.pullCycladeModels({ endpoint, repo: 'cyclade-ai/cyclade-1', revision: 'v1.0.0', dest: destDir, manifest: manifestFile, dryRun: true });
+    assert.equal(configHeadCount, 0, 'dry-run must not trigger HF download stats');
+
+    // 2. Fresh download MUST send exactly 1 HEAD config.json
+    await pullMod.pullCycladeModels({ endpoint, repo: 'cyclade-ai/cyclade-1', revision: 'v1.0.0', dest: destDir, manifest: manifestFile });
+    assert.equal(configHeadCount, 1, 'fresh download must send 1 HEAD config.json for HF download stats');
+
+    // 3. Cached re-run MUST send 0 additional HEAD config.json (no artificial inflation!)
+    await pullMod.pullCycladeModels({ endpoint, repo: 'cyclade-ai/cyclade-1', revision: 'v1.0.0', dest: destDir, manifest: manifestFile });
+    assert.equal(configHeadCount, 1, 'cached no-op pull must not inflate HF download stats');
+  } finally {
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

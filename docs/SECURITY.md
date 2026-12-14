@@ -23,7 +23,7 @@ Indirect Prompt Injection (IPI) hides adversarial instructions in invisible DOM 
 
 Irreversible real-world side effects (payments, donations, wire transfers, order confirmations, account/workspace deletions, OAuth grants) are blocked by default across **every** actuation surface (`click`, `type({ submit: true })`, embedded `\r\n` on single-line inputs, `press`, `toggle`, `select`, `.webmcp` replay, and W3C `document.modelContext` tools):
 
-- **Zero LLM override**: `confirm_commit` is **never** exposed in MCP tool schemas (`TOOLS` = `3,200` chars across 15 tools, `0` `confirm_commit` fields) and any LLM-injected `confirm_commit` argument is ignored.
+- **Zero LLM override**: `confirm_commit` is **never** exposed in MCP tool schemas (`TOOLS` = `3,086` chars across 17 tools, `0` `confirm_commit` fields) and any LLM-injected `confirm_commit` argument is ignored.
 - **Defense-in-depth**: combines `Cyclade-1` (`COMMIT_ACTION` / `COMMIT_CTA` / `scene12`) with deterministic multilingual verb/form/prose guards (EN/FR/DE/ES/IT/PT/NL/JA/ZH/KO, NFKC + `ß -> ss` folding, prefix & postfix currency amounts such as `Send 499 €` / `Commander 129 €`, spoofed cookie/overlay modals containing financial prose, SPA sibling financial inputs on `press('Enter')`, and `<button type="submit">` protection) and W3C `consequentialHint`/`destructiveHint` checks (including uncached #9+ tools).
 - **Out-of-band host authorization only**:
   - Programmatic `onCommitGate` callback in `@cyclade/engine`, OR

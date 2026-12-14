@@ -395,6 +395,29 @@ export async function pullCycladeModels(opts = {}) {
     results.push({ relPath: item.relPath, required: item.required, ...res });
   }
 
+  // Register 1 authentic download on Hugging Face Hub (`https://huggingface.co/docs/hub/models-download-stats`)
+  // by sending a single best-effort HEAD request to `config.json` ONLY when at least one artifact was freshly downloaded
+  // (never on cached no-op runs or --dry-run, and never failing pulls against mirrors that do not host config.json).
+  const downloadedAny = results.some((r) => r.status === 'downloaded');
+  const alreadyFetchedConfig = results.some((r) => r.relPath === 'config.json' && r.status === 'downloaded');
+  if (downloadedAny && !alreadyFetchedConfig) {
+    try {
+      const configUrl = buildArtifactUrl({ endpoint, repo, revision, relPath: 'config.json' });
+      const headHeaders = { 'user-agent': 'cyclade-cli/1.0' };
+      if (token && isTrustedHfTokenTarget(configUrl)) {
+        headHeaders.authorization = `Bearer ${token}`;
+      }
+      await fetch(configUrl, {
+        method: 'HEAD',
+        headers: headHeaders,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      /* best-effort stats ping only; never block model pull */
+    }
+  }
+
   // Persist verified manifest locally so `cyclade pull --verify` works offline without re-passing --manifest.
   // Skip rewriting when all files were already cached and manifest.json is already identical (supports read-only CYCLADE_HOME mounts).
   if (loadedManifest?.raw) {
