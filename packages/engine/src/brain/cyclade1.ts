@@ -2,7 +2,7 @@
  * CYCLADE-1 ONNX INT8 RUNTIME (`@cyclade/engine`).
  *
  * Cœur neural natif du Navigateur Cyclade — modèle de fondation web multimodal
- * 10 têtes `Cyclade-1` (~28.5M params, ~29.7 MiB ONNX INT8, 0 Scatter, ~10.9 ms CPU) :
+ * 10 têtes `Cyclade-1` (~28.4M params, ~29.7 MiB ONNX INT8, 0 Scatter, ~10.9 ms CPU) :
  *   1. Tokenisation multilingue Potion-101 (101 langues) + `url_path_tokens` sans fuite de domaine ;
  *   2. Construction sans Scatter des voisinages denses `K=12` ;
  *   3. Inférence `onnxruntime-node` unifiée `t=0` (statique) ET `t−1 → t` (`CrossTimeMagno`) ;
@@ -1021,6 +1021,8 @@ export class Cyclade1OnnxEngine {
         `Cyclade-1 ONNX model file not found${resolvedModelPath ? ` at "${resolvedModelPath}"` : ''}. Run \`npx @cyclade/mcp pull\` or pass \`{ onnxPath }\`.`,
       );
     }
+    let manifestVocabSha: string | null = null;
+    const modelDir = path.dirname(resolvedModelPath);
     if (safeOpts.verifyIntegrity !== false) {
       const baseName = path.basename(resolvedModelPath);
       const actualSha = crypto.createHash('sha256').update(fs.readFileSync(resolvedModelPath)).digest('hex').toLowerCase();
@@ -1035,7 +1037,7 @@ export class Cyclade1OnnxEngine {
           );
         }
       } else {
-        const manifestPath = path.join(path.dirname(resolvedModelPath), 'manifest.json');
+        const manifestPath = path.join(modelDir, 'manifest.json');
         let manifestSha: string | null = null;
         if (fs.existsSync(manifestPath)) {
           let manifest: { files?: Array<{ path?: string; sha256?: string }> };
@@ -1060,6 +1062,12 @@ export class Cyclade1OnnxEngine {
               `Cyclade-1 ONNX integrity mismatch for "${resolvedModelPath}" (expected sha256=${manifestSha}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
             );
           }
+          const vocabEntry = Array.isArray(manifest?.files)
+            ? manifest.files.find((f) => f?.path === 'potion101_32k/potion101_vocab.json')
+            : undefined;
+          if (vocabEntry?.sha256 && /^[a-f0-9]{64}$/i.test(vocabEntry.sha256)) {
+            manifestVocabSha = vocabEntry.sha256.toLowerCase();
+          }
         }
         if (baseName === 'cyclade-1-int8.onnx') {
           if (actualSha !== CANONICAL_CYCLADE1_ONNX_SHA256) {
@@ -1078,6 +1086,18 @@ export class Cyclade1OnnxEngine {
       throw new Error(`Configured potionPackDir="${safeOpts.potionPackDir}" does not exist.`);
     }
     const resolvedPotionDir = safeOpts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
+    if (safeOpts.verifyIntegrity !== false && manifestVocabSha && resolvedPotionDir) {
+      const siblingVocabDir = path.resolve(modelDir, 'potion101_32k');
+      const vocabFile = path.join(path.resolve(resolvedPotionDir), 'potion101_vocab.json');
+      if (path.resolve(resolvedPotionDir) === siblingVocabDir && fs.existsSync(vocabFile)) {
+        const actualVocabSha = crypto.createHash('sha256').update(fs.readFileSync(vocabFile)).digest('hex').toLowerCase();
+        if (actualVocabSha !== manifestVocabSha) {
+          throw new Error(
+            `Cyclade-1 Potion-101 vocabulary integrity mismatch for "${vocabFile}" (expected sha256=${manifestVocabSha}, actual=${actualVocabSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
+          );
+        }
+      }
+    }
     const ortMod = loadOnnxRuntime();
     const session = await ortMod.InferenceSession.create(resolvedModelPath, {
       executionProviders: ['cpu'],

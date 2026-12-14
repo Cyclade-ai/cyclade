@@ -31,7 +31,7 @@ export type CdpSend = (method: string, params?: Record<string, unknown>, timeout
 /** Sonde réseau passive du Kernel Web (Couche 3A : JSON/GraphQL/RSC sans monkey-patching). */
 export interface CdpNetworkTap {
   onNavigation: () => void;
-  onRequest: (requestId: string, url: string, method: string, postData?: string) => void;
+  onRequest: (requestId: string, url: string, method: string, postData?: string, resourceType?: string) => void;
   onResponse: (requestId: string, status: number, mimeType: string) => void;
   onFinished: (requestId: string) => void;
   onFailed: (requestId: string) => void;
@@ -551,7 +551,7 @@ export class CdpSession {
     });
   }
 
-  /** Reconciles CDP `Fetch.enable` / `Fetch.disable` across user `route()`, pre-socket `navigationGuard`, and proxy auth. */
+  /** Reconciles CDP `Fetch.enable` / `Fetch.disable` across main frame + attached OOPIFs for `route()`, pre-socket `navigationGuard`, and proxy auth. */
   private async syncFetchInterception(): Promise<void> {
     const desired: 'off' | 'auth' | 'all' =
       this.routes.length > 0 || this.navigationGuard
@@ -564,6 +564,9 @@ export class CdpSession {
         this.fetchMode = 'off';
         this.fetchEnabled = false;
         await this.send('Fetch.disable', {}).catch(() => {});
+        for (const sid of this.oopif.keys()) {
+          await this.sendTo(sid, 'Fetch.disable', {}, OOPIF_PROBE_MS).catch(() => {});
+        }
       }
       return;
     }
@@ -571,12 +574,24 @@ export class CdpSession {
       desired === 'all'
         ? [{ urlPattern: '*', requestStage: 'Request' }]
         : [];
-    await this.send('Fetch.enable', {
+    const fetchParams = {
       patterns,
       ...(this.handleProxyAuth ? { handleAuthRequests: true } : {}),
-    });
+    };
+    const prevMode = this.fetchMode;
+    const prevEnabled = this.fetchEnabled;
     this.fetchMode = desired;
     this.fetchEnabled = desired === 'all';
+    try {
+      await this.send('Fetch.enable', fetchParams);
+      for (const sid of this.oopif.keys()) {
+        void this.sendTo(sid, 'Fetch.enable', fetchParams, OOPIF_PROBE_MS).catch(() => {});
+      }
+    } catch (err) {
+      this.fetchMode = prevMode;
+      this.fetchEnabled = prevEnabled;
+      throw err;
+    }
   }
 
   /** Installs a pre-socket Document/redirect navigation guard (blocks SSRF 3xx redirects before TCP connect). */
@@ -968,6 +983,17 @@ export class CdpSession {
         // taper dans un champ D'IFRAME (login tiers, widget) resterait perdu.
         this.sendTo(sid, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
         this.sendTo(sid, 'Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
+        if (this.fetchMode !== 'off') {
+          this.sendTo(
+            sid,
+            'Fetch.enable',
+            {
+              patterns: this.fetchMode === 'all' ? [{ urlPattern: '*', requestStage: 'Request' }] : [],
+              ...(this.handleProxyAuth ? { handleAuthRequests: true } : {}),
+            },
+            OOPIF_PROBE_MS,
+          ).catch(() => {});
+        }
         this.sendTo(sid, 'Target.setAutoAttach', { autoAttach: true, flatten: true, waitForDebuggerOnStart: false }).catch(() => {});
       }
       return;
@@ -982,6 +1008,10 @@ export class CdpSession {
       if (sid) {
         this.oopif.delete(sid);
         this.oopifOwnerCache.delete(sid);
+        if (this.deadOopifSessions.size >= 500) {
+          const oldest = this.deadOopifSessions.values().next().value;
+          if (oldest !== undefined) this.deadOopifSessions.delete(oldest);
+        }
         this.deadOopifSessions.add(sid);
       }
       return;
@@ -1189,7 +1219,7 @@ export class CdpSession {
       this.network.push(entry);
       this.netById.set(entry.requestId, entry);
       this.emit('request', entry);
-      try { this.networkTap?.onRequest(entry.requestId, entry.url, entry.method, req?.postData); } catch { /* non-blocking */ }
+      try { this.networkTap?.onRequest(entry.requestId, entry.url, entry.method, req?.postData, entry.resourceType); } catch { /* non-blocking */ }
       if (this.network.length > 600) {
         const now = Date.now();
         this.network = this.network.filter((e) => {
@@ -1606,10 +1636,14 @@ export class CdpSession {
     // "Gamma" », « clique "Détails" »). On re-lie au parentElement : la
     // géométrie/le style du texte, c'est ceux de son élément porteur.
     const wrapped = `function(){ const target = (this && this.nodeType === 3 && this.parentElement) ? this.parentElement : this; return (${functionDeclaration}).call(target, this); }`;
-    const r = (await this.via(sess)('Runtime.callFunctionOn', { objectId, functionDeclaration: wrapped, returnByValue: true })) as {
-      result?: { value?: unknown };
-    };
-    return r?.result?.value ?? null;
+    try {
+      const r = (await this.via(sess)('Runtime.callFunctionOn', { objectId, functionDeclaration: wrapped, returnByValue: true })) as {
+        result?: { value?: unknown };
+      };
+      return r?.result?.value ?? null;
+    } finally {
+      void this.via(sess)('Runtime.releaseObject', { objectId }).catch(() => {});
+    }
   }
 
   /** La cible ENGLOBE-t-elle le nœud touché ? (identité, ou descendance dans
@@ -1619,10 +1653,12 @@ export class CdpSession {
    *  dedans — jamais un voisin qui passait par là. */
   private async nodeEnglobe(backend: number, autre: number, sess?: string | null): Promise<boolean> {
     if (backend === autre) return true;
+    let objectId: string | undefined;
+    let autreId: string | undefined;
     try {
-      const objectId = await this.resolveObject(backend, sess);
+      objectId = await this.resolveObject(backend, sess);
       const r = (await this.via(sess)('DOM.resolveNode', { backendNodeId: autre })) as { object?: { objectId?: string } };
-      const autreId = r?.object?.objectId;
+      autreId = r?.object?.objectId;
       if (!autreId) return false;
       const res = (await this.via(sess)('Runtime.callFunctionOn', {
         objectId,
@@ -1634,6 +1670,9 @@ export class CdpSession {
       return res?.result?.value === true;
     } catch {
       return false;
+    } finally {
+      if (objectId) void this.via(sess)('Runtime.releaseObject', { objectId }).catch(() => {});
+      if (autreId) void this.via(sess)('Runtime.releaseObject', { objectId: autreId }).catch(() => {});
     }
   }
 
@@ -2429,7 +2468,7 @@ export class CdpSession {
     // le clic tombait sous le lien, dans le texte de description.
     // Re-vérifier ici coûte un aller-retour et supprime la classe entière
     // de ces ratés.
-    const again = await this.verifiedPoint(backend, sess);
+    let again = await this.verifiedPoint(backend, sess);
     if (!again.ok) {
       const why = again.blocker
         ? `la page a bougé pendant le clic et ${again.blocker} est passé devant la cible`
@@ -2437,8 +2476,22 @@ export class CdpSession {
       throw new BlockedClickError(why, again.blocker ? (again.blockerBackends ?? []) : []);
     }
     if (pointDrifted({ x, y }, again)) {
-      // La cible a glissé : on la suit. (Un humain aussi corrige sa visée.)
+      // La cible glisse (animation d'entrée CMP/tiroir ou décalage de mise en page) :
+      // attendre jusqu'à 3 brefs battements (~135 ms max) que ses coordonnées se stabilisent avant d'appuyer.
       x = again.x; y = again.y;
+      for (let settleTry = 0; settleTry < 3; settleTry++) {
+        await sleep(45);
+        const nextPt = await this.verifiedPoint(backend, sess);
+        if (!nextPt.ok) {
+          const why = nextPt.blocker
+            ? `la page a bougé pendant le clic et ${nextPt.blocker} est passé devant la cible`
+            : "la page a bougé pendant le clic et la cible n'a plus de surface visible";
+          throw new BlockedClickError(why, nextPt.blocker ? (nextPt.blockerBackends ?? []) : []);
+        }
+        const stillMoving = pointDrifted({ x, y }, nextPt);
+        x = nextPt.x; y = nextPt.y;
+        if (!stillMoving) break;
+      }
       await this.showCursorAt(x, y, false);
       await this.dispatchMouse('mouseMoved', x, y);
     }

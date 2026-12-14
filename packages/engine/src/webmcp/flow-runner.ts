@@ -16,6 +16,7 @@ import { executeWebMcpTool, type WebMcpExecutionResult, type WebMcpReplayContext
 import {
   validateWebMcpDocument,
   type WebMcpFlowDocument,
+  type WebMcpPatchOverlay,
   type WebMcpRegistry,
   type WebMcpSiteDocument,
 } from './schema';
@@ -62,15 +63,66 @@ function resolveSiteForAlias(flow: WebMcpFlowDocument, alias: string, registry?:
   const ref = flow.uses?.[alias];
   if (!ref) throw new Error(`Site alias "${alias}" is not declared in uses / bundledSites of flow "${flow.id}"`);
   const found = registry?.getSite(ref.id);
-  if (!found) throw new Error(`Site "${ref.id}" (alias "${alias}") not found in local registry ~/.cyclade/webmcp/`);
+  const registryDir = registry?.webmcpDir || '~/.cyclade/webmcp/';
+  if (!found) throw new Error(`Site "${ref.id}" (alias "${alias}") not found in local registry ${registryDir}`);
   return found;
 }
 
-function resolveArgsObject(rawArgs: Record<string, unknown> | undefined, scope: ExprScope): Record<string, unknown> {
+const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_FLOW_ARG_DEPTH = 8;
+
+function isStrictPrefix(a: string[], b: string[]): boolean {
+  if (a.length >= b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function extractLeafPaths(paths: string[][]): string[][] {
+  return paths.filter((p) => !paths.some((q) => isStrictPrefix(p, q)));
+}
+
+function resolveArgsValue(
+  raw: unknown,
+  scope: ExprScope,
+  depth = 0,
+  onLeafPath?: (path: string[]) => void,
+): unknown {
+  if (depth > MAX_FLOW_ARG_DEPTH) {
+    throw new Error(`Flow arguments exceed maximum nesting depth (${MAX_FLOW_ARG_DEPTH})`);
+  }
+  if (typeof raw === 'string') {
+    if (!onLeafPath) return interpolateCycladeExpr(raw, scope);
+    // Compute leaf paths PER individual expression evaluation so a second arg/template
+    // can NEVER shadow or elide a forbidden access in an earlier expression!
+    const exprPaths: string[][] = [];
+    const val = interpolateCycladeExpr(raw, scope, { onAccess: (p) => exprPaths.push(p) });
+    for (const lp of extractLeafPaths(exprPaths)) onLeafPath(lp);
+    return val;
+  }
+  if (Array.isArray(raw)) return raw.map((el) => resolveArgsValue(el, scope, depth + 1, onLeafPath));
+  if (raw && typeof raw === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (FORBIDDEN_ARG_KEYS.has(k)) continue;
+      out[k] = resolveArgsValue(v, scope, depth + 1, onLeafPath);
+    }
+    return out;
+  }
+  return raw;
+}
+
+function resolveArgsObject(
+  rawArgs: Record<string, unknown> | undefined,
+  scope: ExprScope,
+  onLeafPath?: (path: string[]) => void,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (!rawArgs) return out;
   for (const [k, v] of Object.entries(rawArgs)) {
-    out[k] = interpolateCycladeExpr(v, scope);
+    if (FORBIDDEN_ARG_KEYS.has(k)) continue;
+    out[k] = resolveArgsValue(v, scope, 0, onLeafPath);
   }
   return out;
 }
@@ -202,8 +254,7 @@ function collectReferencedOriginFields(
       if (directAlias) {
         if (!f1 || dynamicBracket) addOriginField(out, directAlias, '*');
         else {
-          addOriginField(out, directAlias, f1);
-          if (f2) addOriginField(out, directAlias, `${f1}.${f2}`);
+          addOriginField(out, directAlias, f2 ? `${f1}.${f2}` : f1);
         }
         continue;
       }
@@ -255,6 +306,122 @@ function collectReferencedOriginFields(
   return out;
 }
 
+/**
+ * Maps dynamically recorded `CycladeExpr` leaf property/index accesses (computed per expression!) AND any whole
+ * step-output objects leaked into `resolvedVal` into sound `(originAlias -> fields)` taints!
+ */
+function collectDynamicOriginFields(
+  leafPaths: string[][],
+  resolvedVal: unknown,
+  stepsOut: Record<string, unknown>,
+  state: FlowTaintState,
+  varTaints: Map<string, OriginFieldTaints>,
+): OriginFieldTaints {
+  const out: OriginFieldTaints = new Map();
+
+  // Detect direct leakage of whole `stepsOut[stepId]` / fanout branch objects in `resolvedVal`
+  // AND fail closed if nesting depth exceeds `MAX_FLOW_ARG_DEPTH`!
+  const leakedWholePaths: string[][] = [];
+  const stepObjToPath = new Map<object, string[]>();
+  stepObjToPath.set(stepsOut, ['steps']);
+  for (const [sid, sval] of Object.entries(stepsOut)) {
+    if (sval && typeof sval === 'object') {
+      stepObjToPath.set(sval, ['steps', sid]);
+      if (state.branchStepOrigins.has(sid) && !Array.isArray(sval)) {
+        for (const [bName, bVal] of Object.entries(sval as Record<string, unknown>)) {
+          if (bVal && typeof bVal === 'object') {
+            stepObjToPath.set(bVal, ['steps', sid, bName]);
+          }
+        }
+      }
+    }
+  }
+  const visited = new Set<object>();
+  const scanLeakedObjects = (node: unknown, depth = 0): void => {
+    if (!node || typeof node !== 'object') return;
+    if (depth > MAX_FLOW_ARG_DEPTH) {
+      // Fail closed: cannot verify deeper subtrees are free of leaked step objects
+      leakedWholePaths.push(['steps']);
+      return;
+    }
+    if (visited.has(node)) return;
+    visited.add(node);
+    const leaked = stepObjToPath.get(node);
+    if (leaked) leakedWholePaths.push(leaked);
+    if (Array.isArray(node)) {
+      for (const el of node) scanLeakedObjects(el, depth + 1);
+    } else {
+      for (const v of Object.values(node as Record<string, unknown>)) scanLeakedObjects(v, depth + 1);
+    }
+  };
+  scanLeakedObjects(resolvedVal);
+
+  const recordPath = (p: string[]) => {
+    if (p.length === 0) return;
+    const root = p[0];
+    if (root === 'steps') {
+      if (p.length === 1) {
+        for (const alias of state.directStepOrigin.values()) addOriginField(out, alias, '*');
+        for (const bm of state.branchStepOrigins.values()) {
+          for (const alias of bm.values()) addOriginField(out, alias, '*');
+        }
+        for (const dt of state.derivedStepTaints.values()) mergeFieldTaints(out, dt);
+        return;
+      }
+      const stepId = p[1];
+      const fieldSegs = p.slice(2).filter((seg) => !/^\d+$/.test(seg));
+      const f1 = fieldSegs[0];
+      const fullPath = fieldSegs.join('.');
+
+      const directAlias = state.directStepOrigin.get(stepId);
+      if (directAlias) {
+        if (!fullPath) addOriginField(out, directAlias, '*');
+        else addOriginField(out, directAlias, fullPath);
+        return;
+      }
+
+      const branchMap = state.branchStepOrigins.get(stepId);
+      if (branchMap) {
+        if (!f1) {
+          for (const alias of branchMap.values()) addOriginField(out, alias, '*');
+        } else {
+          const bAlias = branchMap.get(f1);
+          if (bAlias) {
+            const branchFieldPath = fieldSegs.slice(1).join('.');
+            addOriginField(out, bAlias, branchFieldPath || '*');
+          } else {
+            for (const alias of branchMap.values()) addOriginField(out, alias, '*');
+          }
+        }
+        return;
+      }
+
+      const keyMap = state.derivedStepKeyTaints.get(stepId);
+      if (f1 && keyMap && keyMap.has(f1)) {
+        mergeFieldTaints(out, keyMap.get(f1));
+      } else {
+        mergeFieldTaints(out, state.derivedStepTaints.get(stepId));
+      }
+      return;
+    }
+
+    const inheritedTaints = varTaints.get(root);
+    if (inheritedTaints) {
+      const propPath = p.slice(1).filter((seg) => !/^\d+$/.test(seg)).join('.');
+      for (const [alias, srcFields] of inheritedTaints.entries()) {
+        for (const sf of srcFields) {
+          if (sf === '*' && propPath) addOriginField(out, alias, propPath);
+          else addOriginField(out, alias, sf);
+        }
+      }
+    }
+  };
+
+  for (const p of leafPaths) recordPath(p);
+  for (const p of leakedWholePaths) recordPath(p);
+  return out;
+}
+
 /** Verifies `permissions.dataFlow` (both site edges AND `fields[]` whitelists) when data originating from one site flows into another site. */
 function enforceDataFlowPermission(
   flow: WebMcpFlowDocument,
@@ -262,11 +429,13 @@ function enforceDataFlowPermission(
   rawArgs: Record<string, unknown> | undefined,
   state: FlowTaintState,
   varTaints: Map<string, OriginFieldTaints>,
+  dynamicTaints?: OriginFieldTaints,
 ): void {
   const rules = flow.permissions?.dataFlow;
   if (!rules || !rawArgs) return;
 
   const referencedMap = collectReferencedOriginFields(rawArgs, state, varTaints);
+  mergeFieldTaints(referencedMap, dynamicTaints);
   for (const [srcAlias, fields] of referencedMap.entries()) {
     if (srcAlias === targetAlias) continue;
     const matchingRules = rules.filter((r) => r.from === srcAlias && r.to === targetAlias);
@@ -286,19 +455,20 @@ function enforceDataFlowPermission(
     }
     if (!allowAll) {
       const rawRefs = [...fields];
+      const allowedList = [...allowedFields];
       for (const f of rawRefs) {
         if (f === '*') {
           throw new Error(
-            `permissions.dataFlow violation: passing whole object from "${srcAlias}" to "${targetAlias}" is forbidden (allowed fields: [${[...allowedFields].join(', ')}])`,
+            `permissions.dataFlow violation: passing whole object from "${srcAlias}" to "${targetAlias}" is forbidden (allowed fields: [${allowedList.join(', ')}])`,
           );
         }
-        if (!f.includes('.') && rawRefs.some((other) => other.startsWith(`${f}.`))) {
-          continue;
-        }
-        const leaf = f.includes('.') ? f.slice(f.lastIndexOf('.') + 1) : f;
-        if (!allowedFields.has(f) && !allowedFields.has(leaf)) {
+        // Strict exact path membership OR explicit whitelisted parent prefix (ZERO prefix-elision, ZERO bare leaf collision!)
+        const isPermitted =
+          allowedFields.has(f) ||
+          (f.includes('.') && allowedList.some((af) => f.startsWith(`${af}.`)));
+        if (!isPermitted) {
           throw new Error(
-            `permissions.dataFlow violation: field "${f}" from "${srcAlias}" to "${targetAlias}" is not allowed (permitted: [${[...allowedFields].join(', ')}])`,
+            `permissions.dataFlow violation: field "${f}" from "${srcAlias}" to "${targetAlias}" is not allowed (permitted: [${allowedList.join(', ')}])`,
           );
         }
       }
@@ -337,14 +507,22 @@ export async function executeWebMcpFlow(
     };
   }
 
-  const stepsOut: Record<string, unknown> = {};
+  const stepsOut: Record<string, unknown> = Object.create(null);
   const taintState: FlowTaintState = {
     directStepOrigin: new Map(),
     branchStepOrigins: new Map(),
     derivedStepTaints: new Map(),
     derivedStepKeyTaints: new Map(),
   };
+  const clearStepTaints = (stepId: string) => {
+    taintState.directStepOrigin.delete(stepId);
+    taintState.branchStepOrigins.delete(stepId);
+    taintState.derivedStepTaints.delete(stepId);
+    taintState.derivedStepKeyTaints.delete(stepId);
+  };
   const trace: FlowExecutionResult['trace'] = [];
+
+  const commitForbidden = flow.permissions?.allowCommit === false;
 
   const invokeCall = async (
     callSpec: string,
@@ -362,8 +540,34 @@ export async function executeWebMcpFlow(
     if (requireReadOnly && !toolDef.annotations.readOnlyHint) {
       throw new Error(`fanout forbidden on "${callSpec}": only readOnlyHint=true tools may run in fanout`);
     }
-    enforceDataFlowPermission(flow, alias, rawArgs, taintState, varTaints);
-    const args = resolveArgsObject(rawArgs, scope);
+    const accessedPaths: string[][] = [];
+    const args = resolveArgsObject(rawArgs, scope, (p) => accessedPaths.push(p));
+    const dynTaints = collectDynamicOriginFields(accessedPaths, args, stepsOut, taintState, varTaints);
+    enforceDataFlowPermission(flow, alias, rawArgs, taintState, varTaints, dynTaints);
+    if (commitForbidden && (toolDef.annotations?.destructiveHint || toolDef.annotations?.consequentialHint)) {
+      return {
+        alias,
+        res: {
+          ok: false,
+          status: 'commit_gate_blocked',
+          speed: 2,
+          siteId: siteDoc.id,
+          toolName,
+          outputs: {},
+          steps: [],
+          elapsedMs: 0,
+          llmTokens: 0,
+          url: '',
+          commitGate: {
+            stepId: callSpec,
+            label: toolName,
+            reason: 'FLOW_ALLOW_COMMIT_FALSE',
+            message: `Flow "${flow.id}" forbids commits (permissions.allowCommit=false): blocked "${callSpec}"`,
+          },
+          error: `Flow "${flow.id}" forbids commits (permissions.allowCommit=false): blocked "${callSpec}"`,
+        },
+      };
+    }
 
     if (ctx.callSiteTool) {
       const res = await ctx.callSiteTool(alias, siteDoc, toolName, args);
@@ -372,11 +576,31 @@ export async function executeWebMcpFlow(
     if (!ctx.replayCtx) {
       throw new Error('FlowExecutionContext requires replayCtx or callSiteTool');
     }
+    let sitePatch: WebMcpPatchOverlay | null = null;
+    const regPatch = ctx.registry?.getPatch(siteDoc.id) ?? null;
+    if (regPatch) {
+      if (siteDoc.integrity && regPatch.targetIntegrity && regPatch.targetIntegrity === siteDoc.integrity) {
+        sitePatch = regPatch;
+      } else {
+        trace.push({
+          stepId: `overlay:${siteDoc.id}`,
+          kind: 'warn',
+          ok: true,
+          note: `Skipped stale registry patch overlay for "${siteDoc.id}" (targetIntegrity mismatch)`,
+        });
+      }
+    }
+    if (!sitePatch && ctx.replayCtx.patchOverlay?.targetId === siteDoc.id) {
+      sitePatch = ctx.replayCtx.patchOverlay;
+    }
     const res = await executeWebMcpTool(siteDoc, toolName, args, {
       ...ctx.replayCtx,
+      patchOverlay: sitePatch,
       ...(effectiveTrustedKeys && effectiveTrustedKeys.length > 0 ? { trustedPublicKeys: effectiveTrustedKeys } : {}),
       ...(isolatedPage ? { page: isolatedPage } : {}),
-      confirmCommit: Boolean(ctx.confirmCommit && flow.permissions?.allowCommit !== false),
+      ...(commitForbidden
+        ? { allowCommit: false, confirmCommit: false, onCommitGate: undefined }
+        : { confirmCommit: Boolean(ctx.confirmCommit) }),
     });
     return { alias, res };
   };
@@ -388,6 +612,9 @@ export async function executeWebMcpFlow(
   ): Promise<FlowExecutionResult | null> => {
     for (const st of stepList) {
       const id = String(st.id || `step_${trace.length + 1}`);
+      if (FORBIDDEN_ARG_KEYS.has(id)) {
+        throw new Error(`Forbidden flow step id "${id}"`);
+      }
       const kind = String(st.kind || '');
       const scope: ExprScope = { input: inputArgs, steps: stepsOut, ...extraScope };
 
@@ -404,6 +631,7 @@ export async function executeWebMcpFlow(
           varTaints,
           false,
         );
+        clearStepTaints(id);
         taintState.directStepOrigin.set(id, alias);
         stepsOut[id] = res.outputs;
         trace.push({ stepId: id, kind, ok: res.ok, note: `${String(st.call)} -> ${res.status}` });
@@ -432,9 +660,41 @@ export async function executeWebMcpFlow(
         const branches = st.branches as Record<string, { call: string; args?: Record<string, unknown> }>;
         const entries = Object.entries(branches).slice(0, 8);
         const maxConcurrency = Math.max(1, Math.min(8, Number(st.maxConcurrency) || entries.length || 1));
-        const branchOut: Record<string, unknown> = {};
+        const branchOut: Record<string, unknown> = Object.create(null);
         const branchAliasMap = new Map<string, string>();
         let results: Array<{ bName: string; res: WebMcpExecutionResult }>;
+        const makeBranchErr = (callSpec: string, err: unknown): WebMcpExecutionResult => ({
+          ok: false,
+          status: 'error',
+          speed: 2,
+          siteId: callSpec.split('.')[0] || flow.id,
+          toolName: callSpec.split('.')[1] || 'unknown',
+          outputs: {},
+          steps: [],
+          elapsedMs: 0,
+          llmTokens: 0,
+          url: '',
+          error: err instanceof Error ? err.message : String(err),
+        });
+        const runBranch = async (bName: string, bSpec: { call: string; args?: Record<string, unknown> }, useIsolated: boolean) => {
+          let isolated: CycladePage | undefined;
+          try {
+            if (useIsolated && !ctx.callSiteTool && ctx.createPage) {
+              isolated = await ctx.createPage();
+            }
+            const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varTaints, true, isolated);
+            branchAliasMap.set(bName, alias);
+            return { bName, res };
+          } catch (err) {
+            // Preserve hard security/policy errors (permissions.dataFlow / readOnlyHint violations) even with continueOnError!
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/permissions\.dataFlow|fanout forbidden/i.test(msg)) throw err;
+            if (st.continueOnError !== true) throw err;
+            return { bName, res: makeBranchErr(bSpec.call, err) };
+          } finally {
+            if (isolated) await isolated.close().catch(() => {});
+          }
+        };
         if ((ctx.callSiteTool || ctx.createPage) && maxConcurrency > 1) {
           results = new Array(entries.length);
           let cursor = 0;
@@ -442,23 +702,14 @@ export async function executeWebMcpFlow(
             while (cursor < entries.length) {
               const idx = cursor++;
               const [bName, bSpec] = entries[idx];
-              const isolated = !ctx.callSiteTool && ctx.createPage ? await ctx.createPage() : undefined;
-              try {
-                const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varTaints, true, isolated);
-                branchAliasMap.set(bName, alias);
-                results[idx] = { bName, res };
-              } finally {
-                if (isolated) await isolated.close().catch(() => {});
-              }
+              results[idx] = await runBranch(bName, bSpec, true);
             }
           };
           await Promise.all(Array.from({ length: Math.min(maxConcurrency, entries.length) }, () => worker()));
         } else {
           results = [];
           for (const [bName, bSpec] of entries) {
-            const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varTaints, true);
-            branchAliasMap.set(bName, alias);
-            results.push({ bName, res });
+            results.push(await runBranch(bName, bSpec, false));
           }
         }
         const failedBranches: Array<{ bName: string; res: WebMcpExecutionResult }> = [];
@@ -467,6 +718,7 @@ export async function executeWebMcpFlow(
           branchOut[item.bName] = item.res.ok ? item.res.outputs : null;
           if (!item.res.ok) failedBranches.push(item);
         }
+        clearStepTaints(id);
         stepsOut[id] = branchOut;
         taintState.branchStepOrigins.set(id, branchAliasMap);
         if (failedBranches.length > 0 && st.continueOnError !== true) {
@@ -503,16 +755,23 @@ export async function executeWebMcpFlow(
 
       if (kind === 'transform') {
         const expr = String(st.expr || '');
-        const val = evaluateCycladeExpr(expr, scope);
+        const accessedPaths: string[][] = [];
+        const val = evaluateCycladeExpr(expr, scope, { onAccess: (p) => accessedPaths.push(p) });
+        clearStepTaints(id);
         stepsOut[id] = val;
-        // Propagate true source field taints (per-key for object literals + whole-step union)
+        // Propagate true source field taints (both static & dynamic bracket/paren indexing, per-key + whole-step union)
         const inherited = collectReferencedOriginFields(expr, taintState, varTaints);
+        mergeFieldTaints(inherited, collectDynamicOriginFields(extractLeafPaths(accessedPaths), val, stepsOut, taintState, varTaints));
         taintState.derivedStepTaints.set(id, inherited);
         const objEntries = parseTopLevelObjectLiteral(expr);
         if (objEntries) {
           const keyMap = new Map<string, OriginFieldTaints>();
           for (const [k, vExpr] of objEntries.entries()) {
-            keyMap.set(k, collectReferencedOriginFields(vExpr, taintState, varTaints));
+            const kPaths: string[][] = [];
+            const kVal = evaluateCycladeExpr(vExpr, scope, { onAccess: (p) => kPaths.push(p) });
+            const kTaints = collectReferencedOriginFields(vExpr, taintState, varTaints);
+            mergeFieldTaints(kTaints, collectDynamicOriginFields(extractLeafPaths(kPaths), kVal, stepsOut, taintState, varTaints));
+            keyMap.set(k, kTaints);
           }
           taintState.derivedStepKeyTaints.set(id, keyMap);
         }
@@ -522,32 +781,48 @@ export async function executeWebMcpFlow(
 
       if (kind === 'gate') {
         const summary = String(interpolateCycladeExpr(String(st.summary || 'Confirmation required'), scope));
-        const preview = typeof st.previewExpr === 'string' ? evaluateCycladeExpr(st.previewExpr, scope) : undefined;
-        let gateApproved = Boolean(ctx.confirmCommit);
-        if (!gateApproved) {
-          const handler = ctx.onCommitGate;
-          if (typeof handler === 'function') {
-            try { gateApproved = Boolean(await handler({ stepId: id, summary, preview })); } catch { gateApproved = false; }
-          } else if (ctx.replayCtx?.page?.getCommitGateHandler?.()) {
-            const pgHandler = ctx.replayCtx.page.getCommitGateHandler!();
-            if (pgHandler) {
-              try {
-                gateApproved = Boolean(
-                  await pgHandler({
-                    action: 'flow_gate',
-                    target: summary,
-                    url: ctx.replayCtx.page.world?.url || '',
-                    reason: 'FLOW_COMMIT_GATE',
-                  }),
-                );
-              } catch {
-                gateApproved = false;
+        const previewRaw =
+          typeof st.previewExpr === 'string'
+            ? st.previewExpr
+            : typeof st.preview === 'string'
+              ? st.preview
+              : undefined;
+        const preview = previewRaw ? evaluateCycladeExpr(previewRaw, scope) : undefined;
+        // Security invariant: `permissions.allowCommit === false` fails closed UNCONDITIONALLY —
+        // NEVER invoke `onCommitGate` or `page.getCommitGateHandler()` and NEVER honor `confirmCommit: true`!
+        let gateApproved = false;
+        if (!commitForbidden) {
+          gateApproved = Boolean(ctx.confirmCommit);
+          if (!gateApproved) {
+            const handler = ctx.onCommitGate;
+            if (typeof handler === 'function') {
+              try { gateApproved = Boolean(await handler({ stepId: id, summary, preview })); } catch { gateApproved = false; }
+            } else if (ctx.replayCtx?.page?.getCommitGateHandler?.()) {
+              const pgHandler = ctx.replayCtx.page.getCommitGateHandler!();
+              if (pgHandler) {
+                try {
+                  gateApproved = Boolean(
+                    await pgHandler({
+                      action: 'flow_gate',
+                      target: summary,
+                      url: ctx.replayCtx.page.world?.url || '',
+                      reason: 'FLOW_COMMIT_GATE',
+                    }),
+                  );
+                } catch {
+                  gateApproved = false;
+                }
               }
             }
           }
         }
         if (!gateApproved) {
-          trace.push({ stepId: id, kind, ok: false, note: `commit_gate: ${summary}` });
+          trace.push({
+            stepId: id,
+            kind,
+            ok: false,
+            note: `commit_gate: ${summary}${commitForbidden ? ' (permissions.allowCommit=false)' : ''}`,
+          });
           return {
             ok: false,
             status: 'commit_gate',
@@ -566,13 +841,15 @@ export async function executeWebMcpFlow(
 
       if (kind === 'forEach') {
         const overExpr = String(st.over || '');
-        const rawList = evaluateCycladeExpr(overExpr, scope);
+        const overPaths: string[][] = [];
+        const rawList = evaluateCycladeExpr(overExpr, scope, { onAccess: (p) => overPaths.push(p) });
         const list = Array.isArray(rawList) ? rawList : [];
         const maxItems = Math.min(50, Math.max(1, Number(st.maxItems) || 20));
         const asVar = String(st.as || 'item');
         // Support canonical `steps` as well as legacy `do`
         const body = (Array.isArray(st.steps) ? st.steps : Array.isArray(st.do) ? st.do : []) as Array<Record<string, unknown>>;
         const inherited = collectReferencedOriginFields(overExpr, taintState, varTaints);
+        mergeFieldTaints(inherited, collectDynamicOriginFields(extractLeafPaths(overPaths), rawList, stepsOut, taintState, varTaints));
         const innerVarTaints = new Map<string, OriginFieldTaints>(varTaints);
         if (inherited.size > 0) innerVarTaints.set(asVar, inherited);
         const bodyIds = body.map((b, idx) => String(b.id || `step_${idx + 1}`));
@@ -595,9 +872,14 @@ export async function executeWebMcpFlow(
             mergeFieldTaints(aggTaints, taintState.derivedStepTaints.get(bid));
             const directOrigin = taintState.directStepOrigin.get(bid);
             if (directOrigin) addOriginField(aggTaints, directOrigin, '*');
+            const branchMap = taintState.branchStepOrigins.get(bid);
+            if (branchMap) {
+              for (const bAlias of branchMap.values()) addOriginField(aggTaints, bAlias, '*');
+            }
           }
           ran++;
         }
+        clearStepTaints(id);
         stepsOut[id] = collected;
         if (aggTaints.size > 0) {
           taintState.derivedStepTaints.set(id, aggTaints);

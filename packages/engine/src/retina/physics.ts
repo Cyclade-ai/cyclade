@@ -1761,7 +1761,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
 
     const parentDisp = styleAt(ni, 0);
     const parentIsFlexOrGrid = parentDisp.includes('flex') || parentDisp.includes('grid');
-    type TextPiece = { raw: string; isInline: boolean; rect?: Rect };
+    type TextPiece = { raw: string; isInline: boolean; rect?: Rect; fontSize?: number };
     const pieces: TextPiece[] = [];
     const ordered = orderedChildrenByParent.get(ni);
     const elemKids = childrenByParent.get(ni);
@@ -1822,7 +1822,13 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
               if (nodeType[lastK] === 3 && /\s$/.test(strAt(nodeValue[lastK]))) trailingSp = true;
             }
             const rawChild = `${leadingSp ? ' ' : ''}${kt}${trailingSp ? ' ' : ''}`;
-            pieces.push({ raw: rawChild, isInline: childIsInline, rect: niRect.get(k) });
+            const childFs = pxNum(styleAt(k, 6));
+            pieces.push({
+              raw: rawChild,
+              isInline: childIsInline,
+              rect: niRect.get(k),
+              ...(childFs > 0 ? { fontSize: childFs } : {}),
+            });
           } else {
             const kr = niRect.get(k);
             if (kr && kr[2] >= 4 && kr[3] >= 4) pieces.push({ raw: ' ', isInline: false });
@@ -1832,9 +1838,53 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     }
     let acc = '';
     let prevPiece: TextPiece | null = null;
-    for (const p of pieces) {
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const p = pieces[pi];
       if (!acc) {
         acc = p.raw;
+        prevPiece = p;
+        continue;
+      }
+      // Universal optical superscript-price decimal separator: when an integer whole-price span (`24`, 28px)
+      // is immediately followed by a smaller raised 2-digit fractional span (`99`, 13px superscript) next to
+      // a visible currency symbol (`€`/`$`/`£`/...) and the site hid the decimal glyph visually, restore `,`/`.`
+      // purely from visible typography (zero reads of hidden DOM text, 100% Anti-IPI immune).
+      const pTrim = p.raw.trim();
+      let insertedSuperscriptSep = false;
+      if (
+        p.isInline &&
+        prevPiece?.isInline &&
+        prevPiece.rect &&
+        p.rect &&
+        prevPiece.fontSize &&
+        p.fontSize &&
+        /^\d{2}$/.test(pTrim) &&
+        /\d$/.test(acc) &&
+        !/\d[.,]\d{1,2}$/.test(acc) &&
+        p.fontSize <= prevPiece.fontSize * 0.75 &&
+        p.rect[1] + p.rect[3] <= prevPiece.rect[1] + prevPiece.rect[3] - Math.max(3, prevPiece.rect[3] * 0.18)
+      ) {
+        const dxSup = p.rect[0] - (prevPiece.rect[0] + prevPiece.rect[2]);
+        if (dxSup >= -4 && dxSup <= 14) {
+          const prefixCur = /([$€£¥₩₹])[\d\s.,]{0,24}\d$/.exec(acc.slice(-32))?.[1] ?? '';
+          let nextNonEmpty = '';
+          for (let pj = pi + 1; pj < pieces.length; pj++) {
+            const nt = pieces[pj].raw.trim();
+            if (nt) {
+              nextNonEmpty = nt;
+              break;
+            }
+          }
+          const postfixCur = /^([$€£¥₩₹])/.exec(nextNonEmpty)?.[1] ?? '';
+          const curSym = postfixCur || prefixCur;
+          if (curSym) {
+            const sep = curSym === '€' ? ',' : '.';
+            acc += sep + pTrim;
+            insertedSuperscriptSep = true;
+          }
+        }
+      }
+      if (insertedSuperscriptSep) {
         prevPiece = p;
         continue;
       }
@@ -3117,6 +3167,15 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
         const outIdx = bucket[bi];
         const prev = atomCandidates[outIdx];
         if (!prev || prev.tag === 'IMG' || prev.fixedRootId !== r.fixedRootId || prev.frameUid !== r.frameUid) continue;
+        // Never dedupe away a visible `<label>` / `aria-labelledby` source into the very control that
+        // references it via `externalLabelBids` (e.g. Material-UI floating labels overlapping `<input>`),
+        // so the label undergoes full zPlane/Layer 1B optical auditing and `world.labelOf()` surfaces it cleanly.
+        if (
+          (prev.externalLabelBids && prev.externalLabelBids.includes(r.bid)) ||
+          (r.externalLabelBids && r.externalLabelBids.includes(prev.bid))
+        ) {
+          continue;
+        }
         const nearXY = Math.abs(prev.docRect[0] - r.docRect[0]) <= 18 && Math.abs(prev.docRect[1] - r.docRect[1]) <= 18;
         const nested = rectContains(prev.docRect, r.docRect, 6) || rectContains(r.docRect, prev.docRect, 6);
         if (!nearXY && !nested) continue;

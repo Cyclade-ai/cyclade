@@ -303,8 +303,8 @@ describe('Red-Team v1.0.4 Hardening E2E (Live Chromium)', () => {
       await rpc('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'rt', version: '1.0' } });
       const list = await rpc('tools/list');
       const names = (list.result?.tools ?? []).map((t: any) => t.name);
-      assert.equal(names.length, 17, `Expected 17 MCP tools, got ${names.length}: ${names.join(', ')}`);
-      assert.ok(names.includes('console') && names.includes('network'));
+      assert.equal(names.length, 19, `Expected 19 MCP tools, got ${names.length}: ${names.join(', ')}`);
+      assert.ok(names.includes('console') && names.includes('network') && names.includes('webmcp_inspect') && names.includes('webmcp_heal'));
 
       await rpc('tools/call', { name: 'goto', arguments: { url: `${originA}/errors-and-geo` } });
       await new Promise((r) => setTimeout(r, 250));

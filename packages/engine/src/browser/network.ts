@@ -6,6 +6,7 @@
  *   2. Capturer passivement les réponses JSON structurées dès la fin du corps (`onFinished`), sans race condition.
  */
 
+import { Buffer } from 'node:buffer';
 import type { CdpSession } from '@cyclade/cdp-core';
 
 export interface PassiveJsonResponse {
@@ -19,9 +20,25 @@ export interface PassiveJsonResponse {
 const TELEMETRY_RE =
   /(?:google-analytics|googletagmanager|doubleclick|facebook\.com\/tr|segment\.io|mixpanel|amplitude|hotjar|datadog|sentry\.io|clarity\.ms|newrelic|optimizely|adservice|googlesyndication)/i;
 
+const STATIC_NON_APP_TYPES = new Set([
+  'image',
+  'font',
+  'stylesheet',
+  'media',
+  'manifest',
+  'ping',
+  'texttrack',
+  'cspviolationreport',
+  'preflight',
+  'websocket',
+  'eventsource',
+]);
+
 interface TrackedReq {
   url: string;
   method: string;
+  resourceType: string;
+  isApp: boolean;
   ts: number;
   status?: number;
   mime?: string;
@@ -34,12 +51,13 @@ export class PassiveNetworkObserver {
   private readonly maxInflight = 200;
   private readonly maxConcurrentBodyFetches = 4;
   private activeBodyFetches = 0;
+  private _appRequestSeq = 0;
   private detached = false;
 
   constructor(private readonly cdp: CdpSession) {
     if (typeof this.cdp.setNetworkTap === 'function') {
       this.cdp.setNetworkTap({
-        onRequest: (requestId, url, method) => {
+        onRequest: (requestId, url, method, _postData, resourceType) => {
           if (this.detached || !url || TELEMETRY_RE.test(url)) return;
           if (this.inflight.size >= this.maxInflight) {
             const now = Date.now();
@@ -50,7 +68,10 @@ export class PassiveNetworkObserver {
               }
             }
           }
-          this.inflight.set(requestId, { url, method, ts: Date.now() });
+          const rType = String(resourceType || '').toLowerCase();
+          const isApp = !STATIC_NON_APP_TYPES.has(rType);
+          if (isApp) this._appRequestSeq += 1;
+          this.inflight.set(requestId, { url, method, resourceType: rType, isApp, ts: Date.now() });
         },
         onResponse: (requestId, status, mime) => {
           if (this.detached) return;
@@ -96,6 +117,12 @@ export class PassiveNetworkObserver {
     }
   }
 
+  /** Monotonic sequence counter of non-telemetry XHR/Fetch/Document app requests observed on this page. */
+  get appRequestSeq(): number {
+    return this._appRequestSeq;
+  }
+
+  /** Count of all non-telemetry requests currently in flight. */
   get inflightCount(): number {
     const now = Date.now();
     for (const [id, r] of this.inflight.entries()) {
@@ -104,17 +131,58 @@ export class PassiveNetworkObserver {
     return this.inflight.size;
   }
 
+  /** Count of in-flight application requests (XHR/Fetch/Document/Other — excludes static tiles/images/fonts/CSS/SSE). */
+  get inflightAppCount(): number {
+    const now = Date.now();
+    let count = 0;
+    for (const [id, r] of this.inflight.entries()) {
+      if (now - r.ts > 15_000) {
+        this.inflight.delete(id);
+        continue;
+      }
+      if (r.isApp) count += 1;
+    }
+    return count;
+  }
+
+  /** Returns all captured JSON responses matching error filters without URL filtering or body truncation (used for redact-before-filter/truncate). */
+  allResponses(opts?: { includeErrors?: boolean; onlyErrors?: boolean }): PassiveJsonResponse[] {
+    if (opts?.onlyErrors) {
+      return this.responses.filter((r) => r.status >= 400);
+    }
+    if (opts?.includeErrors === false) {
+      return this.responses.filter((r) => r.status >= 200 && r.status < 300);
+    }
+    return [...this.responses];
+  }
+
   recentJson(
     limit = 12,
-    opts?: { includeErrors?: boolean; onlyErrors?: boolean },
+    opts?: { includeErrors?: boolean; onlyErrors?: boolean; urlContains?: string; maxBodyChars?: number },
   ): PassiveJsonResponse[] {
-    let list = this.responses;
-    if (opts?.onlyErrors) {
-      list = list.filter((r) => r.status >= 400);
-    } else if (opts?.includeErrors === false) {
-      list = list.filter((r) => r.status >= 200 && r.status < 300);
+    let list = this.allResponses(opts);
+    const urlFilter = typeof opts?.urlContains === 'string' ? opts.urlContains.trim().toLowerCase() : '';
+    if (urlFilter) {
+      list = list.filter((r) => r.url.toLowerCase().includes(urlFilter));
     }
-    return list.slice(-limit);
+    const sliced = list.slice(-Math.max(1, limit));
+    const maxBody = typeof opts?.maxBodyChars === 'number' && Number.isFinite(opts.maxBodyChars) && opts.maxBodyChars > 0
+      ? Math.round(opts.maxBodyChars)
+      : 0;
+    if (!maxBody) return sliced;
+    return sliced.map((entry) => {
+      let raw = '';
+      try { raw = JSON.stringify(entry.data); } catch { raw = String(entry.data ?? ''); }
+      if (raw.length <= maxBody) return entry;
+      return {
+        ...entry,
+        data: {
+          _truncated: true,
+          originalBytes: Buffer.byteLength(raw, 'utf8'),
+          preview: raw.slice(0, maxBody),
+        },
+      };
+    });
   }
 
   clear(): void {

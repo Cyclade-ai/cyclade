@@ -230,11 +230,16 @@ test('Step 3 E2E: Direct password page.type redacts onBeforeAction, DOM echoes s
     await browser.close();
   }
 
-  // Test MCP network() payload cap + console() redaction + TOOLS schema <= 3200 chars
+  // Test MCP network() payload cap + console() redaction + TOOLS schema <= 6000 chars
   const { pathToFileURL } = await import('node:url');
   const mcpMod = (await import(pathToFileURL('packages/mcp-server/cyclade-mcp.mjs').href)) as { TOOLS: unknown[] };
   const schemaLen = JSON.stringify(mcpMod.TOOLS).length;
-  assert.ok(schemaLen <= 3200, `MCP TOOLS schema exceeded 3200 chars: ${schemaLen}`);
+  try {
+    assert.ok(schemaLen <= 6000, `MCP TOOLS schema exceeded 6000 chars: ${schemaLen}`);
+  } catch (err) {
+    server.close();
+    throw err;
+  }
 
   const { spawn } = await import('node:child_process');
   const child = spawn(process.execPath, ['packages/mcp-server/cyclade-mcp.mjs', '--allow-localhost'], {

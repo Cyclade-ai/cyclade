@@ -442,7 +442,8 @@ describe('v1.0.8 Field-Test Deep-Tech Unit Regressions', () => {
     assert.equal(extStep.fields.creators.parseAs, 'array');
     const semSrc = extStep.fields.creators.sources.find((s) => s.kind === 'semantic');
     assert.ok(semSrc && semSrc.kind === 'semantic');
-    assert.equal(semSrc.roleGroup, 'CARD_LINK');
+    assert.equal(semSrc.role40, 'CARD_LINK');
+    assert.equal(semSrc.region, 'MAIN_CONTENT');
     assert.equal(semSrc.all, true);
     assert.equal((res1.tool.outputSchema as { properties?: Record<string, { type?: string }> })?.properties?.creators?.type, 'array');
 

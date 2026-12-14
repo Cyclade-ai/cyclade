@@ -8,7 +8,7 @@
  *   - aux vues `PoolShadow` en mode headless sans Electron.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -22,7 +22,7 @@ export interface HeadlessLaunchOptions {
   userDataDir?: string;
   /** Mode headless (défaut `true` → `--headless=new`). */
   headless?: boolean;
-  /** Taille de viewport initiale des pages créées (défaut `1440×900`). */
+  /** Initial viewport size of created pages (default `1280×800`). */
   viewport?: { width: number; height: number };
   /** Browser locale (e.g. `en-US`, `fr-FR`) applied via `--lang` and CDP `Emulation.setLocaleOverride`. */
   locale?: string;
@@ -155,22 +155,459 @@ export function findChromiumBinary(explicitPath?: string): string {
   );
 }
 
-/** Global zombie-process registry so SIGTERM/SIGINT/process exit never orphan Chromium or `/tmp/cyclade-*`. */
+/** Global zombie-process registry so SIGTERM/SIGINT/SIGHUP/process exit never orphan Chromium or `/tmp/cyclade-*`. */
 const ACTIVE_HEADLESS_BROWSERS = new Set<{ cleanupSync: () => void }>();
+const ACTIVE_CHROME_PIDS = new Set<number>();
+const ACTIVE_TEMP_DIRS = new Set<string>();
 let processCleanupHooksRegistered = false;
 
-function cleanupAllHeadlessSync(): void {
+const OWNER_META_FILE = '.cyclade-owner.json';
+const EXTRA_DIRS_FILE = '.cyclade-extra-dirs';
+const TEMP_DIR_PREFIXES = [
+  { prefix: 'cyclade-chrome-', kind: 'profile' as const },
+  { prefix: 'cyclade-dl-', kind: 'download' as const },
+  { prefix: 'cyclade-ctx-dl-', kind: 'download' as const },
+  { prefix: 'cyclade-peek-', kind: 'peek' as const },
+  { prefix: 'prof_cyc_', kind: 'legacy_profile' as const },
+] as const;
+
+/**
+ * POSIX kernel-pipe-EOF reaper: sleeps in `read(0)` (0% CPU, ~1 MB RSS, 0 polling).
+ * On graceful close, Node writes `DISARM\n` to stdin so the reaper exits cleanly with 0 side effects.
+ * If the parent Node process dies abruptly via uncatchable `SIGKILL` / OOM, the OS kernel closes
+ * stdin with EOF (without `DISARM`), triggering immediate termination of Chrome's entire process
+ * group and recursive removal of Cyclade-owned temp profile/download dirs (avoiding `kill -0 $PPID`,
+ * which falsely reports alive while a `SIGKILL`'d parent briefly sits in POSIX zombie state).
+ */
+const POSIX_REAPER_SCRIPT =
+  'IFS= read -r line; ' +
+  '[ "$line" = "DISARM" ] && exit 0; ' +
+  'kill -TERM -- "-$2" 2>/dev/null || kill -TERM "$2" 2>/dev/null || true; ' +
+  'sleep 0.2; ' +
+  'kill -KILL -- "-$2" 2>/dev/null || kill -KILL "$2" 2>/dev/null || true; ' +
+  'sleep 0.15; ' +
+  'if [ -n "$5" ] && [ -f "$5" ]; then ' +
+  '  while IFS= read -r d; do [ -n "$d" ] && [ -d "$d" ] && rm -rf -- "$d" 2>/dev/null || true; done < "$5"; ' +
+  'fi; ' +
+  '[ -n "$3" ] && [ -d "$3" ] && rm -rf -- "$3" 2>/dev/null || true; ' +
+  '[ -n "$4" ] && [ -d "$4" ] && rm -rf -- "$4" 2>/dev/null || true; ' +
+  'if [ -n "$3" ] && [ -d "$3" ]; then sleep 0.15; rm -rf -- "$3" 2>/dev/null || true; fi';
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 1) return;
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 2_000 });
+      return;
+    } catch { /* fallback below */ }
+    try { process.kill(pid, signal); } catch { /* ignore */ }
+    return;
+  }
+  try { process.kill(-pid, signal); } catch { /* ignore ESRCH/EPERM */ }
+  try { process.kill(pid, signal); } catch { /* ignore ESRCH/EPERM */ }
+}
+
+function rmDirSyncRobust(dir: string | null | undefined, maxRetries = 4, retryDelay = 25): boolean {
+  if (!dir) return true;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries, retryDelay });
+  } catch { /* ignore */ }
+  try {
+    return !fs.existsSync(dir);
+  } catch {
+    return true;
+  }
+}
+
+function writeOwnerMeta(dir: string | null, kind: string, chromePid = 0): void {
+  if (!dir) return;
+  try {
+    fs.writeFileSync(
+      path.join(dir, OWNER_META_FILE),
+      JSON.stringify({ ownerPid: process.pid, chromePid, startedAt: Date.now(), kind }),
+      'utf8',
+    );
+  } catch { /* ignore */ }
+}
+
+function spawnPosixReaper(
+  chromePid: number | undefined,
+  tempDir: string | null,
+  tempDlDir: string | null,
+  extraDirsFile: string | null,
+): ChildProcess | null {
+  if (process.platform === 'win32' || !chromePid || chromePid <= 1) return null;
+  try {
+    const reaper = spawn(
+      '/bin/sh',
+      ['-c', POSIX_REAPER_SCRIPT, '_', String(process.pid), String(chromePid), tempDir ?? '', tempDlDir ?? '', extraDirsFile ?? ''],
+      { stdio: ['pipe', 'ignore', 'ignore'], detached: true },
+    );
+    reaper.on('error', () => {});
+    reaper.stdin?.on('error', () => {});
+    reaper.unref();
+    return reaper;
+  } catch {
+    return null;
+  }
+}
+
+function disarmReaper(reaper: ChildProcess | null): void {
+  if (!reaper) return;
+  try { reaper.stdin?.end('DISARM\n'); } catch { /* ignore */ }
+  killProcessTree(reaper.pid, 'SIGKILL');
+  try { reaper.stdin?.destroy(); } catch { /* ignore */ }
+}
+
+/** Synchronously kills all active Cyclade headless Chromium process trees and removes their temp directories. */
+export function cleanupAllHeadlessSync(): void {
   for (const entry of [...ACTIVE_HEADLESS_BROWSERS]) {
     try { entry.cleanupSync(); } catch { /* ignore */ }
   }
   ACTIVE_HEADLESS_BROWSERS.clear();
 }
 
+export interface StaleChromeDirInfo {
+  path: string;
+  kind: 'profile' | 'download' | 'peek' | 'legacy_profile';
+  bytes: number;
+  ageMs: number;
+  ownerPid?: number;
+  chromePid?: number;
+  active: boolean;
+}
+
+export interface OrphanChromeProcessInfo {
+  pid: number;
+  ppid: number;
+  profileDir: string;
+  command: string;
+}
+
+export interface StaleChromeInspection {
+  tmpDir: string;
+  orphanProcesses: OrphanChromeProcessInfo[];
+  staleDirs: StaleChromeDirInfo[];
+  activeDirs: StaleChromeDirInfo[];
+  totalStaleBytes: number;
+}
+
+export interface StaleChromeCleanupOptions {
+  tmpDir?: string;
+  dryRun?: boolean;
+  killOrphanProcesses?: boolean;
+  minAgeMs?: number;
+}
+
+export interface StaleChromeCleanupResult {
+  dryRun: boolean;
+  killedPids: number[];
+  removedDirs: string[];
+  freedBytes: number;
+  skippedActiveDirs: string[];
+  errors: string[];
+}
+
+function dirSizeBytesSafe(rootDir: string, maxEntries = 20_000): number {
+  let total = 0;
+  let seen = 0;
+  const stack = [rootDir];
+  while (stack.length > 0 && seen < maxEntries) {
+    const cur = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (++seen > maxEntries) break;
+      const full = path.join(cur, ent.name);
+      try {
+        if (ent.isSymbolicLink()) continue;
+        if (ent.isDirectory()) {
+          stack.push(full);
+        } else if (ent.isFile()) {
+          total += fs.statSync(full).size;
+        }
+      } catch { /* ignore vanished files */ }
+    }
+  }
+  return total;
+}
+
+function readOwnerMeta(dirPath: string): { ownerPid?: number; chromePid?: number; startedAt?: number } | null {
+  try {
+    const raw = fs.readFileSync(path.join(dirPath, OWNER_META_FILE), 'utf8');
+    const parsed = JSON.parse(raw) as { ownerPid?: unknown; chromePid?: unknown; startedAt?: unknown };
+    return {
+      ...(typeof parsed.ownerPid === 'number' ? { ownerPid: parsed.ownerPid } : {}),
+      ...(typeof parsed.chromePid === 'number' ? { chromePid: parsed.chromePid } : {}),
+      ...(typeof parsed.startedAt === 'number' ? { startedAt: parsed.startedAt } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface LiveChromeEntry {
+  pid: number;
+  ppid: number;
+  profileDir: string;
+  isHelper: boolean;
+  command: string;
+}
+
+const CHROME_EXEC_BASE_RE =
+  /^(?:google[\s_-]*chrome(?:\s+(?:canary|beta|dev|for\s+testing))?(?:\s+helper(?:\s*\([^)]*\))?)?|chromium(?:-browser)?(?:\s+helper(?:\s*\([^)]*\))?)?|chrome(?:-(?:headless-shell|stable|beta|canary|for-testing))?|headless[_-]shell|msedge|microsoft\s+edge(?:\s+(?:canary|beta|dev))?(?:\s+helper(?:\s*\([^)]*\))?)?|brave(?:\s+browser)?(?:\s+helper(?:\s*\([^)]*\))?)?)(?:\.exe)?$/i;
+
+function isChromeExecutableCommand(command: string): boolean {
+  const execSegment = command.split(/\s--/, 1)[0].trim();
+  if (!execSegment) return false;
+  if (!execSegment.startsWith('/') && /\s/.test(execSegment)) {
+    return CHROME_EXEC_BASE_RE.test(execSegment);
+  }
+  if (/\s+(?:\/|-)/.test(execSegment)) return false;
+  const lastSlash = execSegment.lastIndexOf('/');
+  const base = (lastSlash >= 0 ? execSegment.slice(lastSlash + 1) : execSegment).trim();
+  if (base.length > 160) return false;
+  return CHROME_EXEC_BASE_RE.test(base);
+}
+
+function scanLiveCycladeChromeProcesses(): LiveChromeEntry[] {
+  if (process.platform === 'win32') return [];
+  let raw = '';
+  try {
+    raw = execFileSync('ps', ['-eo', 'pid=,ppid=,command='], {
+      encoding: 'utf8',
+      timeout: 3_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch {
+    return [];
+  }
+  const out: LiveChromeEntry[] = [];
+  const userDataDirRe = /(?:^|\s)--user-data-dir=([^\s"']+)/g;
+  const cycladeProfileRe = /(?:cyclade-chrome-|cyclade-peek-|prof_cyc_)/;
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const m = /^(\d+)\s+(\d+)\s+(\S.*)$/.exec(trimmed);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const ppid = Number(m[2]);
+    const command = m[3];
+    if (!isChromeExecutableCommand(command)) continue;
+    userDataDirRe.lastIndex = 0;
+    let profileDir = '';
+    let pm: RegExpExecArray | null;
+    while ((pm = userDataDirRe.exec(command)) !== null) {
+      if (cycladeProfileRe.test(pm[1])) {
+        profileDir = pm[1];
+        break;
+      }
+    }
+    if (!profileDir) continue;
+    const isHelper = /--type=/.test(command);
+    out.push({ pid, ppid, profileDir, isHelper, command });
+  }
+  return out;
+}
+
+/**
+ * Inspects Cyclade-owned temporary Chrome profiles, download dirs, and orphaned headless Chrome
+ * processes (both `cyclade-*` and legacy `prof_cyc_*`) without modifying anything.
+ */
+export function inspectStaleChromeResources(
+  opts: { tmpDir?: string; minAgeMs?: number } = {},
+): StaleChromeInspection {
+  const tmpDir = path.resolve(opts.tmpDir || os.tmpdir());
+  const minAgeMs = Math.max(0, opts.minAgeMs ?? 120_000);
+  const now = Date.now();
+  const liveProcs = scanLiveCycladeChromeProcesses();
+
+  // Map normalized profileDir -> live root & helper processes
+  const liveByDir = new Map<string, LiveChromeEntry[]>();
+  for (const p of liveProcs) {
+    const norm = path.resolve(p.profileDir);
+    const list = liveByDir.get(norm) ?? [];
+    list.push(p);
+    liveByDir.set(norm, list);
+  }
+
+  const orphanProcesses: OrphanChromeProcessInfo[] = [];
+  const orphanProfileDirs = new Set<string>();
+  const activeProfileDirs = new Set<string>();
+
+  for (const p of liveProcs) {
+    if (p.isHelper) continue;
+    const normDir = path.resolve(p.profileDir);
+    if (ACTIVE_CHROME_PIDS.has(p.pid) || ACTIVE_TEMP_DIRS.has(normDir)) {
+      activeProfileDirs.add(normDir);
+      continue;
+    }
+    const meta = readOwnerMeta(normDir);
+    const ownerKnownDead = meta?.ownerPid ? !isPidAlive(meta.ownerPid) : false;
+    const isOrphan = p.ppid === 1 || ownerKnownDead;
+    if (isOrphan) {
+      orphanProcesses.push({
+        pid: p.pid,
+        ppid: p.ppid,
+        profileDir: normDir,
+        command: p.command.slice(0, 240),
+      });
+      orphanProfileDirs.add(normDir);
+    } else {
+      activeProfileDirs.add(normDir);
+    }
+  }
+
+  const staleDirs: StaleChromeDirInfo[] = [];
+  const activeDirs: StaleChromeDirInfo[] = [];
+  let totalStaleBytes = 0;
+
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(tmpDir, { withFileTypes: true });
+  } catch {
+    entries = [];
+  }
+
+  for (const ent of entries) {
+    if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
+    const matched = TEMP_DIR_PREFIXES.find((p) => ent.name.startsWith(p.prefix));
+    if (!matched) continue;
+    const fullPath = path.resolve(tmpDir, ent.name);
+    let mtimeMs = now;
+    try {
+      mtimeMs = fs.statSync(fullPath).mtimeMs;
+    } catch {
+      continue;
+    }
+    const ageMs = Math.max(0, now - mtimeMs);
+    const meta = readOwnerMeta(fullPath);
+    const bytes = dirSizeBytesSafe(fullPath);
+
+    const isSelfActive = ACTIVE_TEMP_DIRS.has(fullPath);
+    const hasActiveChrome =
+      activeProfileDirs.has(fullPath) ||
+      (!orphanProfileDirs.has(fullPath) && (liveByDir.get(fullPath)?.length ?? 0) > 0);
+    const hasOnlyOrphanChrome = orphanProfileDirs.has(fullPath) && !hasActiveChrome;
+    const ownerAlive = meta?.ownerPid ? isPidAlive(meta.ownerPid) : false;
+    const chromeAlive = meta?.chromePid ? isPidAlive(meta.chromePid) : false;
+
+    const active =
+      isSelfActive ||
+      hasActiveChrome ||
+      (!hasOnlyOrphanChrome && (ownerAlive || chromeAlive || (!meta && ageMs < minAgeMs)));
+
+    const info: StaleChromeDirInfo = {
+      path: fullPath,
+      kind: matched.kind,
+      bytes,
+      ageMs,
+      ...(meta?.ownerPid ? { ownerPid: meta.ownerPid } : {}),
+      ...(meta?.chromePid ? { chromePid: meta.chromePid } : {}),
+      active,
+    };
+    if (active) {
+      activeDirs.push(info);
+    } else {
+      staleDirs.push(info);
+      totalStaleBytes += bytes;
+    }
+  }
+
+  return {
+    tmpDir,
+    orphanProcesses,
+    staleDirs,
+    activeDirs,
+    totalStaleBytes,
+  };
+}
+
+/**
+ * Safely reaps confirmed orphan Cyclade headless Chrome processes and deletes stale
+ * `cyclade-*` / legacy `prof_cyc_*` temporary directories without touching active sessions.
+ */
+export function cleanupStaleChromeResources(
+  opts: StaleChromeCleanupOptions = {},
+): StaleChromeCleanupResult {
+  const dryRun = Boolean(opts.dryRun);
+  const killOrphans = opts.killOrphanProcesses !== false;
+  const inspection = inspectStaleChromeResources({
+    tmpDir: opts.tmpDir,
+    minAgeMs: opts.minAgeMs,
+  });
+
+  const killedPids: number[] = [];
+  const removedDirs: string[] = [];
+  const errors: string[] = [];
+  let freedBytes = 0;
+
+  if (killOrphans) {
+    for (const proc of inspection.orphanProcesses) {
+      if (!dryRun) {
+        try {
+          killProcessTree(proc.pid, 'SIGTERM');
+          killProcessTree(proc.pid, 'SIGKILL');
+          killedPids.push(proc.pid);
+        } catch (err) {
+          errors.push(`pid ${proc.pid}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      } else {
+        killedPids.push(proc.pid);
+      }
+    }
+  }
+
+  for (const dir of inspection.staleDirs) {
+    if (!dryRun) {
+      const ok = rmDirSyncRobust(dir.path, 5, 35);
+      if (ok) {
+        removedDirs.push(dir.path);
+        freedBytes += dir.bytes;
+      } else {
+        errors.push(`failed to remove ${dir.path}`);
+      }
+    } else {
+      removedDirs.push(dir.path);
+      freedBytes += dir.bytes;
+    }
+  }
+
+  return {
+    dryRun,
+    killedPids,
+    removedDirs,
+    freedBytes,
+    skippedActiveDirs: inspection.activeDirs.map((d) => d.path),
+    errors,
+  };
+}
+
 function ensureProcessCleanupHooks(): void {
   if (processCleanupHooksRegistered) return;
   processCleanupHooksRegistered = true;
   process.on('exit', cleanupAllHeadlessSync);
-  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+  for (const [sig, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+    ['SIGQUIT', 131],
+  ] as const) {
     process.on(sig, () => {
       cleanupAllHeadlessSync();
       // Only exit if no host signal handler is registered beyond ours
@@ -217,7 +654,10 @@ export class HeadlessBrowser {
   private readonly popupListeners = new Set<(info: PopupTargetInfo) => void>();
   private readonly disconnectListeners = new Set<() => void>();
   private readonly cleanupHandle: { cleanupSync: () => void };
+  private readonly reaper: ChildProcess | null;
+  private readonly extraDirsFile: string | null;
   private closed = false;
+  private cleanedUp = false;
 
   private constructor(
     proc: ChildProcess,
@@ -233,6 +673,8 @@ export class HeadlessBrowser {
     defaultGeolocation?: { latitude: number; longitude: number; accuracy?: number },
     proxyAuth?: { username: string; password: string },
     defaultUserAgent?: string,
+    reaper: ChildProcess | null = null,
+    extraDirsFile: string | null = null,
   ) {
     this.proc = proc;
     this.browserTransport = browserTransport;
@@ -247,18 +689,32 @@ export class HeadlessBrowser {
     this.defaultGeolocation = defaultGeolocation;
     this.proxyAuth = proxyAuth;
     this.defaultUserAgent = defaultUserAgent;
+    this.reaper = reaper;
+    this.extraDirsFile = extraDirsFile;
 
     ensureProcessCleanupHooks();
+    if (typeof this.proc.pid === 'number' && this.proc.pid > 1) ACTIVE_CHROME_PIDS.add(this.proc.pid);
+    if (this.tempProfileDir) ACTIVE_TEMP_DIRS.add(path.resolve(this.tempProfileDir));
+    if (this.tempDownloadDir) ACTIVE_TEMP_DIRS.add(path.resolve(this.tempDownloadDir));
+
     this.cleanupHandle = {
       cleanupSync: () => {
+        if (this.cleanedUp) return;
+        this.cleanedUp = true;
+        disarmReaper(this.reaper);
+        if (typeof this.proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(this.proc.pid);
         try {
-          if (this.proc.exitCode === null && !this.proc.killed) this.proc.kill('SIGKILL');
+          if (this.proc.exitCode === null && !this.proc.killed) {
+            killProcessTree(this.proc.pid, 'SIGKILL');
+          }
         } catch { /* ignore */ }
         for (const d of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
           if (!d) continue;
-          try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+          ACTIVE_TEMP_DIRS.delete(path.resolve(d));
+          rmDirSyncRobust(d, 4, 25);
         }
         this.tempContextDownloadDirs.clear();
+        ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
       },
     };
     ACTIVE_HEADLESS_BROWSERS.add(this.cleanupHandle);
@@ -266,13 +722,17 @@ export class HeadlessBrowser {
     this.proc.once('exit', () => {
       const wasOpen = !this.closed;
       this.closed = true;
-      ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
+      disarmReaper(this.reaper);
+      if (typeof this.proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(this.proc.pid);
       // Always clean up temporary profile/download directories even on unexpected SIGKILL/OOM exit
       for (const d of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
         if (!d) continue;
-        try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+        ACTIVE_TEMP_DIRS.delete(path.resolve(d));
+        rmDirSyncRobust(d, 5, 35);
       }
       this.tempContextDownloadDirs.clear();
+      this.cleanedUp = true;
+      ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
       if (wasOpen) {
         for (const fn of [...this.disconnectListeners]) {
           try { fn(); } catch { /* ignore */ }
@@ -367,8 +827,13 @@ export class HeadlessBrowser {
 
   static async launch(opts: HeadlessLaunchOptions = {}): Promise<HeadlessBrowser> {
     const bin = findChromiumBinary(opts.executablePath);
+    ensureProcessCleanupHooks();
     const tempDir = opts.userDataDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-chrome-'));
     const profileDir = opts.userDataDir ?? tempDir!;
+    if (tempDir) {
+      ACTIVE_TEMP_DIRS.add(path.resolve(tempDir));
+      writeOwnerMeta(tempDir, 'profile', 0);
+    }
     // Disable Chromium's speculative TCP preconnect (`NETWORK_PREDICTION_NEVER = 2`) on fresh profiles so
     // blocked cross-port/private iframes & subresources NEVER emit speculative TCP SYNs (zero port-scan oracle!).
     try {
@@ -380,8 +845,12 @@ export class HeadlessBrowser {
     } catch { /* non-fatal on read-only custom userDataDir */ }
     const tempDlDir = opts.downloadDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-dl-'));
     const downloadDir = opts.downloadDir ?? tempDlDir!;
+    if (tempDlDir) {
+      ACTIVE_TEMP_DIRS.add(path.resolve(tempDlDir));
+      writeOwnerMeta(tempDlDir, 'download', 0);
+    }
     fs.mkdirSync(downloadDir, { recursive: true });
-    const vp = opts.viewport ?? { width: 1440, height: 900 };
+    const vp = opts.viewport ?? { width: 1280, height: 800 };
     const headless = opts.headless ?? true;
     const timeoutMs = opts.launchTimeoutMs ?? 15_000;
 
@@ -418,7 +887,17 @@ export class HeadlessBrowser {
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
       '--disable-blink-features=AutomationControlled',
-      '--disable-features=Translate,BackForwardCache,AcceptCHFrame',
+      '--disable-features=Translate,BackForwardCache,AcceptCHFrame,OptimizationHints,OptimizationGuideModelDownloading,OptimizationHintsFetching,OptimizationTargetPrediction,MediaRouter,AutofillServerCommunication,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater',
+      '--disable-component-update',
+      '--disable-extensions',
+      '--disable-sync',
+      '--disable-default-apps',
+      '--disable-domain-reliability',
+      '--disable-client-side-phishing-detection',
+      '--no-pings',
+      '--metrics-recording-only',
+      '--disk-cache-size=16777216',
+      '--media-cache-size=8388608',
       '--disable-popup-blocking',
       ...gpuArgs,
       '--disable-dev-shm-usage',
@@ -431,13 +910,39 @@ export class HeadlessBrowser {
       'about:blank',
     ];
 
-    const proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const proc = spawn(bin, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+    if (typeof proc.pid === 'number' && proc.pid > 1) {
+      ACTIVE_CHROME_PIDS.add(proc.pid);
+      writeOwnerMeta(tempDir, 'profile', proc.pid);
+      writeOwnerMeta(tempDlDir, 'download', proc.pid);
+    }
+    const extraDirsBase = tempDir ?? tempDlDir;
+    const extraDirsFile = extraDirsBase ? path.join(extraDirsBase, EXTRA_DIRS_FILE) : null;
+    const reaper = spawnPosixReaper(proc.pid, tempDir, tempDlDir, extraDirsFile);
+
+    let launchCleaned = false;
     const cleanupOnLaunchError = (): void => {
-      try { if (proc.exitCode === null && !proc.killed) proc.kill('SIGKILL'); } catch { /* ignore */ }
+      if (launchCleaned) return;
+      launchCleaned = true;
+      ACTIVE_HEADLESS_BROWSERS.delete(provisionalHandle);
+      disarmReaper(reaper);
+      if (typeof proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(proc.pid);
+      try { if (proc.exitCode === null && !proc.killed) killProcessTree(proc.pid, 'SIGKILL'); } catch { /* ignore */ }
       try { proc.stderr?.destroy(); } catch { /* ignore */ }
-      if (tempDir) { try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ } }
-      if (tempDlDir) { try { fs.rmSync(tempDlDir, { recursive: true, force: true }); } catch { /* ignore */ } }
+      if (tempDir) {
+        ACTIVE_TEMP_DIRS.delete(path.resolve(tempDir));
+        rmDirSyncRobust(tempDir, 4, 25);
+      }
+      if (tempDlDir) {
+        ACTIVE_TEMP_DIRS.delete(path.resolve(tempDlDir));
+        rmDirSyncRobust(tempDlDir, 4, 25);
+      }
     };
+    const provisionalHandle = { cleanupSync: cleanupOnLaunchError };
+    ACTIVE_HEADLESS_BROWSERS.add(provisionalHandle);
 
     let wsBrowserUrl: string;
     try {
@@ -447,7 +952,7 @@ export class HeadlessBrowser {
         const timer = setTimeout(() => {
           if (done) return;
           done = true;
-          try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+          killProcessTree(proc.pid, 'SIGKILL');
           reject(new Error(`Headless Chromium launch timed out (${timeoutMs} ms). stderr:\n${buf.slice(-800)}`));
         }, timeoutMs);
         timer.unref?.();
@@ -490,7 +995,7 @@ export class HeadlessBrowser {
       await browserTransport.sendCommand('Target.setDiscoverTargets', { discover: true }).catch(() => {});
       const ver = (await browserTransport.sendCommand('Browser.getVersion').catch(() => null)) as { userAgent?: string } | null;
       const defaultUa = ver?.userAgent ? ver.userAgent.replace(/HeadlessChrome\//g, 'Chrome/') : undefined;
-      return new HeadlessBrowser(
+      const inst = new HeadlessBrowser(
         proc,
         browserTransport,
         port,
@@ -504,7 +1009,11 @@ export class HeadlessBrowser {
         opts.geolocation,
         proxyAuth,
         defaultUa,
+        reaper,
+        extraDirsFile,
       );
+      ACTIVE_HEADLESS_BROWSERS.delete(provisionalHandle);
+      return inst;
     } catch (err) {
       cleanupOnLaunchError();
       throw err;
@@ -591,6 +1100,13 @@ export class HeadlessBrowser {
     return () => { this.disconnectListeners.delete(listener); };
   }
 
+  /** Closes a Chromium target by ID (e.g. an unsafe popup target rejected prior to attachment). */
+  async closeTarget(targetId: string): Promise<void> {
+    if (this.closed || !targetId) return;
+    this.pagesByTarget.delete(targetId);
+    await this.browserTransport.sendCommand('Target.closeTarget', { targetId }, undefined, 2_000).catch(() => {});
+  }
+
   /** Attaches a `HeadlessPageHandle` to an existing popup/target (`targetId`). */
   async attachPage(targetId: string, browserContextId?: string): Promise<HeadlessPageHandle> {
     if (this.closed) throw new Error('HeadlessBrowser is already closed');
@@ -637,7 +1153,14 @@ export class HeadlessBrowser {
     const browserContextId = created.browserContextId;
     const tempCtxDl = ctxOpts.downloadDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-ctx-dl-'));
     const dlDir = ctxOpts.downloadDir ?? tempCtxDl!;
-    if (tempCtxDl) this.tempContextDownloadDirs.add(tempCtxDl);
+    if (tempCtxDl) {
+      this.tempContextDownloadDirs.add(tempCtxDl);
+      ACTIVE_TEMP_DIRS.add(path.resolve(tempCtxDl));
+      writeOwnerMeta(tempCtxDl, 'context-download-dir', this.proc.pid ?? 0);
+      if (this.extraDirsFile) {
+        try { fs.appendFileSync(this.extraDirsFile, `${tempCtxDl}\n`, 'utf8'); } catch { /* ignore */ }
+      }
+    }
     fs.mkdirSync(dlDir, { recursive: true });
     this.contextDownloadDirs.set(browserContextId, dlDir);
     await this.browserTransport
@@ -681,7 +1204,8 @@ export class HeadlessBrowser {
           .catch(() => {});
         if (tempCtxDl) {
           this.tempContextDownloadDirs.delete(tempCtxDl);
-          try { fs.rmSync(tempCtxDl, { recursive: true, force: true }); } catch { /* ignore */ }
+          ACTIVE_TEMP_DIRS.delete(path.resolve(tempCtxDl));
+          rmDirSyncRobust(tempCtxDl, 4, 25);
         }
       },
     };
@@ -835,52 +1359,60 @@ export class HeadlessBrowser {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
-    for (const t of this.openTransports) {
-      try { t.detach(); } catch { /* ignore */ }
-    }
-    this.openTransports.clear();
+    // Keep `this.cleanupHandle` registered until Chrome process tree is dead AND temp dirs are removed,
+    // so an outer `process.exit()` timeout never bypasses `cleanupAllHeadlessSync()`!
     try {
-      await this.browserTransport.sendCommand('Browser.close', {}, undefined, 2_500).catch(() => {});
-    } catch {
-      /* ignore */
-    }
-    this.browserTransport.detach();
-    try { this.proc.stderr?.destroy(); } catch { /* ignore */ }
-    await new Promise<void>((resolve) => {
-      if (this.proc.exitCode !== null || this.proc.killed) {
-        resolve();
-        return;
+      for (const t of this.openTransports) {
+        try { t.detach(); } catch { /* ignore */ }
       }
-      let settled = false;
-      const finish = (): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(killTimer);
-        clearTimeout(hardTimer);
-        resolve();
-      };
-      let hardTimer: ReturnType<typeof setTimeout> | undefined;
-      const killTimer = setTimeout(() => {
-        try { this.proc.kill('SIGKILL'); } catch { /* ignore */ }
-        // Wait briefly for OS exit after SIGKILL before deleting tempProfileDir
-        hardTimer = setTimeout(finish, 600);
-        hardTimer.unref?.();
-      }, 2_000);
-      killTimer.unref?.();
-      this.proc.once('exit', finish);
-      try { this.proc.kill('SIGTERM'); } catch { /* ignore */ }
-    });
-    this.proc.unref?.();
-    for (const dir of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
-      if (!dir) continue;
-      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+      this.openTransports.clear();
+      try {
+        await this.browserTransport.sendCommand('Browser.close', {}, undefined, 800).catch(() => {});
+      } catch {
+        /* ignore */
+      }
+      this.browserTransport.detach();
+      try { this.proc.stderr?.destroy(); } catch { /* ignore */ }
+      await new Promise<void>((resolve) => {
+        if (this.proc.exitCode !== null || this.proc.killed) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const finish = (): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(killTimer);
+          clearTimeout(hardTimer);
+          resolve();
+        };
+        let hardTimer: ReturnType<typeof setTimeout> | undefined;
+        const killTimer = setTimeout(() => {
+          killProcessTree(this.proc.pid, 'SIGKILL');
+          hardTimer = setTimeout(finish, 400);
+          hardTimer.unref?.();
+        }, 700);
+        killTimer.unref?.();
+        this.proc.once('exit', finish);
+        killProcessTree(this.proc.pid, 'SIGTERM');
+      });
+      this.proc.unref?.();
+    } finally {
+      disarmReaper(this.reaper);
+      if (typeof this.proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(this.proc.pid);
+      for (const dir of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
+        if (!dir) continue;
+        ACTIVE_TEMP_DIRS.delete(path.resolve(dir));
+        rmDirSyncRobust(dir, 5, 40);
+      }
+      this.tempContextDownloadDirs.clear();
+      this.contextDownloadDirs.clear();
+      this.cleanedUp = true;
+      ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
+      for (const fn of [...this.disconnectListeners]) {
+        try { fn(); } catch { /* ignore */ }
+      }
+      this.disconnectListeners.clear();
     }
-    this.tempContextDownloadDirs.clear();
-    this.contextDownloadDirs.clear();
-    for (const fn of [...this.disconnectListeners]) {
-      try { fn(); } catch { /* ignore */ }
-    }
-    this.disconnectListeners.clear();
   }
 }

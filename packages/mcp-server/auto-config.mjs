@@ -120,16 +120,17 @@ export function detectInstalledAiClients(opts = {}) {
   });
 }
 
-function buildCommandEntry(client, { nodePath, cliPath, cycladeHome }) {
+function buildCommandEntry(client, { nodePath, cliPath, cycladeHome, mcpArgs = [] }) {
   const isEphemeralNpx = /[\\/]_npx[\\/]/.test(String(cliPath || ''));
+  const extra = Array.isArray(mcpArgs) ? mcpArgs.filter((a) => typeof a === 'string' && a.length > 0) : [];
   const command = isEphemeralNpx ? 'npx' : nodePath;
-  const args = isEphemeralNpx ? ['-y', '@cyclade/mcp', 'mcp'] : [cliPath, 'mcp'];
+  const args = isEphemeralNpx ? ['-y', '@cyclade/mcp', 'mcp', ...extra] : [cliPath, 'mcp', ...extra];
   const envBlock = cycladeHome ? { env: { CYCLADE_HOME: cycladeHome } } : {};
   return client.entryType ? { type: client.entryType, command, args, ...envBlock } : { command, args, ...envBlock };
 }
 
-export function configureAiClient(client, { nodePath, cliPath, apply = false, cycladeHome }) {
-  const entry = buildCommandEntry(client, { nodePath, cliPath, cycladeHome });
+export function configureAiClient(client, { nodePath, cliPath, apply = false, cycladeHome, mcpArgs = [] }) {
+  const entry = buildCommandEntry(client, { nodePath, cliPath, cycladeHome, mcpArgs });
   const existed = fs.existsSync(client.configPath);
   const existing = existed ? fs.readFileSync(client.configPath, 'utf8') : '';
 

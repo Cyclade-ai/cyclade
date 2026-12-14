@@ -1,8 +1,8 @@
 {
   "name": "@cyclade/mcp",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "license": "Apache-2.0",
-  "description": "Local AI browser MCP server & CLI — 28.5M CPU ONNX model (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & 0-token .webmcp replay",
+  "description": "Local AI browser MCP server & CLI — 28.4M CPU ONNX model (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & 0-token .webmcp replay",
   "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",
   "homepage": "https://cyclade.ai",
   "bugs": {
@@ -49,9 +49,18 @@
       "import": "./cyclade-mcp.mjs"
     },
     "./cli": "./cyclade-cli.mjs",
-    "./auto-config": "./auto-config.mjs",
-    "./model-pull": "./model-pull.mjs",
-    "./peek-window": "./peek-window.mjs",
+    "./auto-config": {
+      "types": "./auto-config.d.ts",
+      "import": "./auto-config.mjs"
+    },
+    "./model-pull": {
+      "types": "./model-pull.d.ts",
+      "import": "./model-pull.mjs"
+    },
+    "./peek-window": {
+      "types": "./peek-window.d.ts",
+      "import": "./peek-window.mjs"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -64,8 +73,11 @@
     "cyclade-mcp.mjs",
     "cyclade-mcp.d.ts",
     "peek-window.mjs",
+    "peek-window.d.ts",
     "auto-config.mjs",
+    "auto-config.d.ts",
     "model-pull.mjs",
+    "model-pull.d.ts",
     "MODEL_MANIFEST.json",
     "LICENSE",
     "NOTICE",

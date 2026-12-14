@@ -16,6 +16,10 @@ export interface McpToolCallResult {
       scene12: string;
       potion_loaded: boolean;
       commit_gate_blocked?: boolean;
+      http_status?: number;
+      anti_bot?: boolean;
+      anti_bot_kind?: string;
+      anti_bot_reason?: string;
     };
   };
 }

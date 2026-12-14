@@ -78,14 +78,14 @@ describe('Red-Team RT-01/RT-03: DX, Packaging, CLI & Repo Hygiene', () => {
     assert.equal(/Unknown command: init/i.test(combined), false, `cyclade init is not wired in cyclade-cli.mjs:\n${combined}`);
   });
 
-  it('MCP TOOLS schema stays compact (<= 3200 chars JSON) and exposes zero confirm_commit fields', async () => {
+  it('MCP TOOLS schema stays compact (<= 6000 chars JSON) and exposes zero confirm_commit fields', async () => {
     const mcpUrl = new URL(`file://${path.join(ROOT, 'packages/mcp-server/cyclade-mcp.mjs')}`).href;
     const mod = (await import(mcpUrl)) as { TOOLS: Array<{ name: string; inputSchema?: unknown }> };
     const serialized = JSON.stringify(mod.TOOLS);
     assert.equal(serialized.includes('confirm_commit'), false, 'MCP TOOLS schema must NEVER expose confirm_commit');
     assert.ok(
-      serialized.length <= 3200,
-      `MCP TOOLS schema bloated to ${serialized.length} chars (target <= 3200 chars to avoid +1k tok/turn tax)!`,
+      serialized.length <= 6000,
+      `MCP TOOLS schema bloated to ${serialized.length} chars (target <= 6000 chars for 19 typed tools)!`,
     );
   });
 

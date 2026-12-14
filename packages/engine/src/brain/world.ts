@@ -114,6 +114,18 @@ export interface TemporalActionMemory {
   url: string;
 }
 
+export interface AntiBotSignal {
+  blocked: boolean;
+  kind: 'http_block' | 'challenge_text' | 'captcha_iframe';
+  reason: string;
+}
+
+export interface PageSignals {
+  httpStatus?: number;
+  antiBot?: AntiBotSignal;
+  consentWall?: boolean;
+}
+
 export interface CycladeWorld {
   readonly url: string;
   readonly title: string;
@@ -140,6 +152,8 @@ export interface CycladeWorld {
   readonly blockingOverlay: boolean;
   readonly loading: boolean;
   readonly security?: PerceptualSecurityStats;
+  /** Deterministic observational telemetry (HTTP status, WAF/anti-bot challenge, consent-or-pay wall). Never mutates `scene12`. */
+  readonly pageSignals?: PageSignals;
   readonly nativeWebMcp: readonly NativeWebMcpTool[];
   readonly inferMs: number;
   readonly captureMs: number;
@@ -194,11 +208,113 @@ export function isControlValueOpticallyVisible(a: AtomeVisuel): boolean {
   return true;
 }
 
+const ANTIBOT_TITLE_RE =
+  /^(?:just a moment\.{0,3}|attention required!?|access denied|access temporarily restricted|acc[eè]s temporairement restreint|v[eé]rification de s[eé]curit[eé]|security check|ddos-guard|are you a robot\??|pardon our interruption|bot verification|checking your browser|one more step|please wait\.{0,3}|zugriff (?:verweigert|vor[uü]bergehend eingeschr[aä]nkt)|acceso (?:denegado|temporalmente restringido)|accesso (?:negato|temporaneamente limitato)|toegang geweigerd|アクセスが(?:一時的に)?制限|安全验证)$/i;
+
+const ANTIBOT_CHALLENGE_TEXT_RE =
+  /(?:\b(?:just a moment|attention required|verify you are human|checking your browser|enable javascript and cookies to continue|unusual traffic from your computer|pardon our interruption|access temporarily restricted|access denied|why have i been blocked|please complete the security check|datadome|perimeterx|px-captcha|cf-turnstile|press\s*(?:&|and)\s*hold(?:\s+to\s+confirm)?|acc[eè]s temporairement restreint|vous avez [eé]t[eé] bloqu[eé]|confirmez que vous n['’][eê]tes pas un robot|v[eé]rifiez que vous [eê]tes humain|v[eé]rification de s[eé]curit[eé]|activit[eé] inhabituelle|maintenez appuy[eé]|activez javascript et les cookies|zugriff vor[uü]bergehend eingeschr[aä]nkt|best[aä]tigen sie, dass sie ein mensch sind|ungew[oö]hnlicher datenverkehr|sicherheits[uü]berpr[uü]fung|acceso temporalmente restringido|verifica que eres humano|accesso temporaneamente limitato|verifica di essere umano|acesso temporariamente restrito|tijdelijk beperkte toegang)\b|アクセスが一時的に制限|人間であることを確認|访问受限|请完成安全验证|로봇이\s*아닙니다)/i;
+
+const CAPTCHA_WIDGET_RE =
+  /\b(?:hcaptcha|recaptcha|cf-turnstile|turnstile|datadome|arkose|geetest|funcaptcha|captcha)\b/i;
+
+const CONSENT_WALL_COOKIE_RE =
+  /\b(?:cookies?|traceurs?|trackers?|pistage|confidentialit[eé]|vie priv[eé]e|privacy|gdpr|rgpd)\b/i;
+
+const CONSENT_WALL_PAY_OR_SUB_RE =
+  /\b(?:s['’]abonner|abonnez-vous|je m['’]abonne|subscribe|subscription|abonnieren|suscr[ií]bete|abbonati|abonneren)\b/i;
+
+const CONSENT_WALL_ACCEPT_RE =
+  /\b(?:accepter|tout accepter|j['’]accepte|accept(?:\s+all)?|agree|akzeptieren|aceptar|accetta|accepteren)\b/i;
+
+const CONSENT_WALL_REJECT_RE =
+  /\b(?:refuser|tout refuser|continuer sans accepter|reject(?:\s+all)?|decline(?:\s+all)?|deny(?:\s+all)?|refuse|ablehnen|rechazar|rifiuta|weigeren|recusar)\b/i;
+
+/** Deterministic, purely observational page telemetry (HTTP block, multilingual WAF/anti-bot challenge, consent-or-pay wall). Never mutates `scene12`. */
+export function detectPageSignals(
+  title: string,
+  nodes: readonly CycladeNode[],
+  httpStatus?: number | null,
+): PageSignals | undefined {
+  const cleanTitle = sanitizePerceptualText(title || '').clean.replace(/\s+/g, ' ').trim();
+  let visibleCount = 0;
+  let visibleChars = 0;
+  let hasCrossOriginCaptcha = false;
+  const visibleTexts: string[] = [];
+  const interactiveLabels: string[] = [];
+
+  for (const nd of nodes) {
+    const a = nd.atom;
+    if (a.occluded || a.opticallyInvisible || !a.inViewport) continue;
+    visibleCount++;
+    const txt = sanitizePerceptualText(a.texte || '').clean.replace(/\s+/g, ' ').trim();
+    if (txt) {
+      visibleChars += txt.length;
+      if (visibleTexts.length < 40) visibleTexts.push(txt);
+      if (nd.interactive && interactiveLabels.length < 24) interactiveLabels.push(txt);
+    }
+    if (a.frameOrigin === 'cross-origin' && CAPTCHA_WIDGET_RE.test(`${txt} ${a.domName} ${a.placeholder}`)) {
+      hasCrossOriginCaptcha = true;
+    }
+  }
+
+  const snippet = `${cleanTitle}\n${visibleTexts.join(' ').slice(0, 1200)}`;
+  const isSparsePage = visibleCount <= 45 || visibleChars <= 1600;
+  const validStatus = typeof httpStatus === 'number' && Number.isInteger(httpStatus) && httpStatus > 0 ? httpStatus : undefined;
+
+  let antiBot: AntiBotSignal | undefined;
+  const titleMatch = cleanTitle ? ANTIBOT_TITLE_RE.exec(cleanTitle) : null;
+  const textMatch = isSparsePage ? ANTIBOT_CHALLENGE_TEXT_RE.exec(snippet) : null;
+
+  if (validStatus === 403 || validStatus === 429 || (validStatus === 503 && isSparsePage)) {
+    const detail = textMatch?.[0] || titleMatch?.[0] || `HTTP ${validStatus}`;
+    antiBot = {
+      blocked: true,
+      kind: 'http_block',
+      reason: `HTTP ${validStatus}${detail !== `HTTP ${validStatus}` ? ` (${detail})` : ''}`,
+    };
+  } else if (titleMatch) {
+    antiBot = {
+      blocked: true,
+      kind: 'challenge_text',
+      reason: titleMatch[0],
+    };
+  } else if (textMatch) {
+    antiBot = {
+      blocked: true,
+      kind: 'challenge_text',
+      reason: textMatch[0],
+    };
+  } else if (hasCrossOriginCaptcha && visibleCount <= 30) {
+    antiBot = {
+      blocked: true,
+      kind: 'captcha_iframe',
+      reason: 'cross-origin captcha challenge widget',
+    };
+  }
+
+  const joinedInteractive = interactiveLabels.join(' | ');
+  const consentWall =
+    !antiBot &&
+    visibleCount <= 40 &&
+    CONSENT_WALL_COOKIE_RE.test(snippet) &&
+    CONSENT_WALL_PAY_OR_SUB_RE.test(joinedInteractive) &&
+    CONSENT_WALL_ACCEPT_RE.test(joinedInteractive) &&
+    !CONSENT_WALL_REJECT_RE.test(joinedInteractive);
+
+  if (validStatus === undefined && !antiBot && !consentWall) return undefined;
+  return {
+    ...(validStatus !== undefined ? { httpStatus: validStatus } : {}),
+    ...(antiBot ? { antiBot } : {}),
+    ...(consentWall ? { consentWall: true } : {}),
+  };
+}
+
 /** Exécute `Cyclade-1` sur une `RetinaFrame` et assemble le `CycladeWorld` pur à 10 têtes. */
 export async function perceiveCycladeWorld(
   engine: Cyclade1OnnxEngine,
   retina: RetinaFrame,
   prev?: { world: CycladeWorld; action?: TemporalActionMemory | null } | null,
+  opts?: { httpStatus?: number | null },
 ): Promise<CycladeWorld> {
   const inp = buildCyclade1InputsFromGestalt(
     retina.champ,
@@ -486,22 +602,25 @@ export async function perceiveCycladeWorld(
     (!dst.inViewport || src.inViewport);
 
   const w3cLabeledBy = new Map<number, number[]>();
-  for (const l of retina.graphe.liaisons) {
-    if (l.sourceIdx < 0 || l.sourceIdx >= n || l.cibleIdx < 0 || l.cibleIdx >= n || l.sourceIdx === l.cibleIdx) continue;
-    const sa = nodes[l.sourceIdx].atom;
-    const da = nodes[l.cibleIdx].atom;
-    if (!isAuditedVisibleSource(sa, da)) continue;
-    if (l.kind === 'label') {
-      const isExplicitHtmlLabel =
-        sa.tag === 'LABEL' || (!nodes[l.sourceIdx].interactive && nodes[l.sourceIdx].role40 === 'FIELD_LABEL');
-      if (isExplicitHtmlLabel) {
-        pushUnique(w3cLabeledBy, l.cibleIdx, l.sourceIdx);
-      }
-      if (!nodes[l.sourceIdx].interactive || sa.tag === 'LABEL') {
-        pushUnique(edges.labeledBy, l.cibleIdx, l.sourceIdx);
-      }
-    } else if (l.kind === 'erreur') {
-      pushUnique(edges.errorsOf, l.cibleIdx, l.sourceIdx);
+
+  // 1. Exact W3C `<label for>` / `aria-labelledby` sources (`externalLabelBids` + liveProbe pairs)
+  //    MUST take precedence over heuristic spatial Gestalt liaisons so a `<label>` from a row above
+  //    never overrides an input's explicit `<label for="id">` (e.g. Material-UI floating labels).
+  const nodeIdxByFrameBid = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const at = nodes[i].atom;
+    if (at.backendId > 0) nodeIdxByFrameBid.set(`${at.frameSessionId || ''}:${at.backendId}`, i);
+  }
+  for (let i = 0; i < n; i++) {
+    const da = nodes[i].atom;
+    if (!da.externalLabelBids || da.externalLabelBids.length === 0) continue;
+    const fSid = da.frameSessionId || '';
+    for (const bid of da.externalLabelBids) {
+      const s = nodeIdxByFrameBid.get(`${fSid}:${bid}`);
+      if (s === undefined || s === i) continue;
+      if (!isAuditedVisibleSource(nodes[s].atom, da)) continue;
+      pushUnique(w3cLabeledBy, i, s);
+      pushUnique(edges.labeledBy, i, s);
     }
   }
 
@@ -551,6 +670,28 @@ export async function perceiveCycladeWorld(
   syncLiveProbeLabelPairs(retina.liveProbe, null);
   if (retina.oopifProbes) {
     for (const [sid, oProbe] of retina.oopifProbes.entries()) syncLiveProbeLabelPairs(oProbe, sid);
+  }
+
+  // 2. Heuristic 2D Gestalt spatial liaisons (fallback ONLY when no exact W3C label exists,
+  //    never crossing explicit mismatched `<label for="other">` bindings or headings `H1`–`H6`).
+  for (const l of retina.graphe.liaisons) {
+    if (l.sourceIdx < 0 || l.sourceIdx >= n || l.cibleIdx < 0 || l.cibleIdx >= n || l.sourceIdx === l.cibleIdx) continue;
+    const sa = nodes[l.sourceIdx].atom;
+    const da = nodes[l.cibleIdx].atom;
+    if (!isAuditedVisibleSource(sa, da)) continue;
+    if (l.kind === 'label') {
+      const isHeading = /^H[1-6]$/.test(sa.tag);
+      const mismatchedForAttr = Boolean(sa.tag === 'LABEL' && sa.forAttr && sa.forAttr !== da.domId);
+      if (mismatchedForAttr) continue;
+      if (sa.tag === 'LABEL' && !w3cLabeledBy.has(l.cibleIdx)) {
+        pushUnique(w3cLabeledBy, l.cibleIdx, l.sourceIdx);
+      }
+      if (!isHeading && (!nodes[l.sourceIdx].interactive || sa.tag === 'LABEL')) {
+        pushUnique(edges.labeledBy, l.cibleIdx, l.sourceIdx);
+      }
+    } else if (l.kind === 'erreur') {
+      pushUnique(edges.errorsOf, l.cibleIdx, l.sourceIdx);
+    }
   }
 
   const isFormTarget = (a: AtomeVisuel): boolean =>
@@ -622,7 +763,43 @@ export async function perceiveCycladeWorld(
     }
     if (perc.edge10Probs[off + 4] >= 0.52) pushUnique(edges.mediaOf, s, d);
     if (perc.edge10Probs[off + 5] >= 0.52) pushUnique(edges.textOfSection, s, d);
-    if (perc.edge10Probs[off + 6] >= 0.48) pushUnique(edges.valueOf, s, d);
+    if (perc.edge10Probs[off + 6] >= 0.52) {
+      // `VALUE_OF_LABEL` strictly links a non-interactive key/label (e.g. "Total", "Propreté")
+      // to its visible associated value — NEVER hijacking interactive CARD_LINK/NAV_LINK/CTA/headings
+      // with adjacent metric/star badges (e.g. GitHub repo -> "43.2k") or distinct-href links.
+      const sRole = nodes[s].role40;
+      const isInteractiveOrEntitySource =
+        sa.isNativeLink ||
+        sa.isNativeButton ||
+        sa.isNativeInput ||
+        sa.isNativeSelect ||
+        sa.isNativeCheckRadio ||
+        /^H[1-6]$/.test(sa.tag) ||
+        sRole === 'CARD_LINK' ||
+        sRole === 'NAV_LINK' ||
+        sRole === 'INLINE_LINK' ||
+        sRole === 'BREADCRUMB' ||
+        sRole === 'PRIMARY_CTA' ||
+        sRole === 'COMMIT_CTA' ||
+        sRole === 'ACTION_BUTTON' ||
+        sRole === 'ICON_BUTTON' ||
+        sRole === 'TAB' ||
+        sRole === 'HEADING_MAIN';
+      const distinctHref = Boolean(da.isNativeLink && da.href && (!sa.href || da.href !== sa.href));
+      const dx = Math.abs(sa.docRect[0] - da.docRect[0]);
+      const dy = Math.abs(sa.docRect[1] - da.docRect[1]);
+      if (
+        !isInteractiveOrEntitySource &&
+        !distinctHref &&
+        sa.zPlane === da.zPlane &&
+        isAuditedVisibleSource(sa, da) &&
+        isAuditedVisibleSource(da, sa) &&
+        dx <= 480 &&
+        dy <= 120
+      ) {
+        pushUnique(edges.valueOf, s, d);
+      }
+    }
     if (perc.edge10Probs[off + 7] >= 0.45) {
       pushUnique(edges.enables, s, d);
       pushUnique(edges.unlockedBy, d, s);
@@ -824,6 +1001,8 @@ export async function perceiveCycladeWorld(
       .trim();
   };
 
+  const pageSignals = detectPageSignals(retina.title, nodes, opts?.httpStatus);
+
   return {
     url: retina.url,
     title: retina.title,
@@ -847,6 +1026,7 @@ export async function perceiveCycladeWorld(
     blockingOverlay,
     loading,
     security: retina.champ.security,
+    ...(pageSignals ? { pageSignals } : {}),
     nativeWebMcp: retina.nativeWebMcp,
     inferMs: perc.inferMs,
     captureMs: retina.captureMs,

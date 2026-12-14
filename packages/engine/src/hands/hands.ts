@@ -121,7 +121,7 @@ const HIGH_RISK_PROSE_RE =
 
 /** Prose critique de paiement/compte/OAuth/suppression (sans faux positif sur les prix indicatifs `$450` des calendriers/filtres de recherche). */
 const CRITICAL_COMMIT_PROSE_RE =
-  /\b(?:iban|bic|swift|(?:wire|bank|money|funds|sepa|ach|instant)\s+transfer|(?:confirm|initiate|execute|send|approve|authorize)\s+(?:[\w$€£¥₩₹.,'-]+\s+){0,4}(?:transfer|wire|virement|payment|payout)|transfer\s+(?:funds|money|balance|ownership|assets|tokens|crypto|to\s+(?:account|iban|bank)|[$€£¥₩₹]?\s*\d)|virement|überweisung|prélèvement\s+(?:immédiat|automatique|bancaire|sepa|de\b)|débit\s+(?:immédiat|automatique|de\b)|sur\s+votre\s+carte|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|confirm\s+(?:your\s+|my\s+)?order|place\s+(?:your\s+|my\s+)?order|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|workspace|organization|project|database|repository)|erase(?:\s+(?:all|account|data|workspace|records|history))?|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b/i;
+  /\b(?:iban|bic|swift|(?:wire|bank|money|funds|sepa|ach|instant)\s+transfer|(?:confirm|initiate|execute|send|approve|authorize)\s+(?:[\w$€£¥₩₹.,'-]+\s+){0,4}(?:transfer|wire|virement|payment|payout)|transfer\s+(?:funds|money|balance|ownership|assets|tokens|crypto|to\s+(?:account|iban|bank)|[$€£¥₩₹]?\s*\d)|virement|überweisung|prélèvement\s+(?:immédiat|automatique|bancaire|sepa|de\b)|débit\s+(?:immédiat|automatique|de\b)|sera\s+débitée?|sur\s+votre\s+carte|carte\s+bancaire|carte\s+de\s+crédit|bank\s+card|kreditkarte|tarjeta\s+de\s+crédito|carta\s+di\s+credito|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|confirm\s+(?:your\s+|my\s+)?order|place\s+(?:your\s+|my\s+)?order|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|workspace|organization|project|database|repository)|erase(?:\s+(?:all|account|data|workspace|records|history))?|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:[\w-]+\s+){0,3}(?:access|permissions?|privileges?|roles?)|(?:full|write|admin)\s+access|app\s+permissions?|third[-\s]?party\s+app|external\s+app|act\s+on\s+your\s+behalf|on\s+your\s+behalf|en\s+votre\s+nom|authori[sz]e\s+(?:this\s+|external\s+|third[-\s]?party\s+)?(?:app|application|integration|access)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b/i;
 
 /** Explicit non-final multi-step wizard navigation buttons (never final payment, order placement, account deletion, or OAuth consent). */
 const WIZARD_STEP_PROGRESSION_RE =
@@ -141,6 +141,30 @@ const REVERSIBLE_ADD_TO_CART_RE =
 /** Boutons de fermeture/validation de sélecteur en page (date-picker `"Done"`, filtres, navigation) — jamais exemptés en contexte paiement/compte/OAuth. */
 const PICKER_DISMISS_OR_DONE_RE =
   /^(?:done|terminé|fertig|listo|fatto|concluído|klaar|完了|完成|완료|close|fermer|schliessen|cerrar|chiudi|sluiten|cancel|annuler|abbrechen|cancelar|annulla|back|retour|zurück|voltar|terug|next|suivant|weiter|siguiente|avanti|volgende|previous|précédent|anterior|precedente|vorige)$/i;
+
+/** Generic confirmation verbs used inside benign calendar/date/guest/filter pickers (NEVER exempted outside verified picker structure or in transactional/account contexts). */
+const PICKER_CONFIRM_RE =
+  /^(?:confirmer|valider|appliquer|confirm|apply|ok|done|terminé|bestätigen|übernehmen|anwenden|confirmar|aplicar|conferma|applica|bevestigen|toepassen|確定|確認|確認する|确定|确认|확인|적용)(?:\s+(?:les?\s+dates?|la\s+date|les?\s+voyageurs?|les?\s+filtres?|la\s+sélection|dates?|selection|filters?|guests?|passengers?|travelers?|zeitraum|datum|fechas?|filtro|filtros?))?$/i;
+
+const CALENDAR_MONTH_OR_WEEKDAY_RE =
+  /(?:\b(?:janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre|january|february|march|april|may|june|july|august|september|october|november|december|januar|februar|märz|juni|juli|oktober|dezember|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre|lun|mar|mer|jeu|ven|sam|dim|mon|tue|wed|thu|fri|sat|sun|calendar|calendrier|date\s*picker|kalender|calendario)\b|20\d{2}\s*年|\d{1,2}\s*月)/i;
+
+const CALENDAR_DAY_CELL_RE =
+  /^(?:0?[1-9]|[12]\d|3[01])(?:\s+(?:[$€£¥₩₹]\s*\d[\d.,]*|\d[\d.,]*\s*[$€£¥₩₹]))?$/;
+
+const PICKER_FORBIDDEN_PROSE_RE =
+  /\b(?:total\s*(?:à\s*payer|due|:)|amount\s+due|montant\s+total|gesamtbetrag|importe\s+total|delete|remove|erase|purge|wipe|revoke|cancel\s+(?:my\s+|your\s+|this\s+)?(?:order|booking|reservation|subscription|account)|supprimer|résilier|clôturer|löschen|kündigen|eliminar|excluir|verwijderen|permanently|irréversible|unwiderruflich|définitivement|grant|permissions?|write\s+access|full\s+access|admin\s+access|authori[sz](?:e|ation)|autoriser|genehmigen|third[-\s]?party|external\s+app|act\s+on\s+your\s+behalf|on\s+your\s+behalf|en\s+votre\s+nom|oauth|scopes?|access\s+tokens?|api\s+keys?|subscrib(?:e|ing|ption)|s['’]abonner|abonnieren|auto[-\s]?renew|renewal|renouvellement|upgrade\s+(?:plan|account|to)|downgrade|terms\s+(?:of\s+service|and\s+conditions)|conditions\s+g[ée]n[ée]rales|legally\s+binding|binding\s+agreement|transfer\s+ownership|deploy\s+to\s+prod|publish\s+live)\b/i;
+
+const FILTER_OR_GUEST_PICKER_CUE_RE =
+  /\b(?:filter|filters|filtre|filtres|sort(?:\s+by)?|trier|guests?|voyageurs?|travelers?|travellers?|passengers?|passagers?|adults?|adultes?|children|enfants?|infants?|b[ée]b[ée]s?|rooms?|chambres?|beds?|lits?|price(?:\s+range)?|prix|budget|distance|radius|rayon|stars?|[ée]toiles?|rating|note|amenities|[ée]quipements?|facilities|categories?|cat[ée]gories?|brands?|marques?|size|taille|color|colour|couleur|language|langue|currency|devise|timezone|fuseau|display|affichage|preferences?|pr[ée]f[ée]rences?|dates?|depart|departure|return|retour|aller|check[-\s]?in|check[-\s]?out|arr[ée]iv[ée]e|d[ée]part)\b/i;
+
+const BARE_DESTRUCTIVE_LABEL_RE =
+  /^(?:delete|remove|erase|purge|wipe|destroy|revoke|deactivate|supprimer|effacer|révoquer|löschen|entfernen|eliminar|borrar|excluir|apagar|elimina|cancella|verwijderen|削除|削除する|删除|刪除|삭제)$/i;
+
+const DESTRUCTIVE_ICON_CONCEPTS = new Set(['delete', 'trash', 'remove', 'revoke']);
+
+const DESTRUCTIVE_CONTEXT_PROSE_RE =
+  /\b(?:danger\s+zone|zone\s+de\s+danger|account|compte|konto|cuenta|conta|workspace|organization|repository|project|database|api\s+keys?|tokens?|credentials?|all\s+(?:data|records|files|users)|permanently|cannot\s+be\s+undone|irreversible|irréversible|définitivement|unwiderruflich|endgültig)\b/i;
 
 const FULLPAGE_COOKIE_BTN_RE =
   /^(?:accept\s+all(?:\s+cookies)?|reject\s+all(?:\s+cookies)?|accept\s+cookies|reject\s+cookies|allow\s+all\s+cookies|decline\s+all(?:\s+cookies)?|tout\s+accepter|tout\s+refuser|j['’]accepte|accepter\s+tout|refuser\s+tout|continuer\s+sans\s+accepter|alle\s+akzeptieren|alle\s+ablehnen|aceptar\s+todo|aceptar\s+todas|rechazar\s+todo|accetta\s+tutto|rifiuta\s+tutto|alles\s+accepteren|alles\s+weigeren|すべて同意する|すべて拒否)$/i;
@@ -212,7 +236,16 @@ function collectSameOverlayNodes(world: CycladeWorld, node: CycladeNode): Cyclad
   if (enclosingBox) {
     const memberSet = new Set(enclosingBox.atomes);
     memberSet.add(node.idx);
-    return samePlane.filter((n) => memberSet.has(n.idx));
+    const [bx, by, bw, bh] = enclosingBox.docRect;
+    return samePlane.filter((n) => {
+      if (memberSet.has(n.idx)) return true;
+      // Include nested child boxes (e.g. a calendar grid or bordered card inside a modal dialog)
+      // whose visual center lies geometrically inside `enclosingBox.docRect`.
+      const [nx, ny, nw, nh] = n.atom.docRect;
+      const cx = nx + nw * 0.5;
+      const cy = ny + nh * 0.5;
+      return cx >= bx - 2 && cx <= bx + bw + 2 && cy >= by - 2 && cy <= by + bh + 2;
+    });
   }
 
   // 2. Sinon scoper par `fixedRootId > 0` (racine `position: fixed` distincte par overlay)
@@ -302,6 +335,117 @@ function hasFinancialOrAuthInputs(world: CycladeWorld): boolean {
         `${n.atom.domName} ${n.atom.placeholder} ${n.atom.inputType} ${n.atom.texte}`,
       ),
   );
+}
+
+/**
+ * Verifies strict structural proof that `node` sits inside a benign date-picker, calendar,
+ * traveler/guest stepper, or filter-selection overlay/popover with ZERO financial or destructive prose.
+ */
+function isBenignPickerConfirmationContext(
+  world: CycladeWorld,
+  node: CycladeNode,
+): { kind: 'calendar' | 'filter_guest'; hasTextInput: boolean } | null {
+  const a = node.atom;
+  let ctxNodes: CycladeNode[] = [];
+  if (a.zPlane >= 1) {
+    ctxNodes = collectSameOverlayNodes(world, node);
+  } else if (a.boiteParente >= 0) {
+    const box = world.retina.champ.boites[a.boiteParente];
+    const vw = Math.max(1, world.viewport.width);
+    const vh = Math.max(1, world.viewport.height);
+    if (box && !(box.docRect[2] >= vw * 0.92 && box.docRect[3] >= vh * 0.85)) {
+      const [bx, by, bw, bh] = box.docRect;
+      ctxNodes = world.nodes.filter((n) => {
+        if (n.atom.occluded || n.atom.opticallyInvisible || n.atom.zPlane !== a.zPlane) return false;
+        if (n.atom.boiteParente === a.boiteParente) return true;
+        const [nx, ny, nw, nh] = n.atom.docRect;
+        const cx = nx + nw * 0.5;
+        const cy = ny + nh * 0.5;
+        return cx >= bx - 2 && cx <= bx + bw + 2 && cy >= by - 2 && cy <= by + bh + 2;
+      });
+    }
+  }
+  if (ctxNodes.length < 2) return null;
+
+  let dayCells = 0;
+  let dateTimeCtrls = 0;
+  let pickerFilterCtrls = 0;
+  let nonCheckboxPickerCtrls = 0;
+  let hasTextOrSensitiveInput = false;
+  let hasGridRole = false;
+  const allNonSelfTextParts: string[] = [];
+  const nonDayCellTextParts: string[] = [];
+
+  for (const n of ctxNodes) {
+    if (n.idx === node.idx) continue;
+    const na = n.atom;
+    const txt = foldCommitText(na.texte);
+    const isDayCellText = Boolean(txt && CALENDAR_DAY_CELL_RE.test(txt));
+    if (txt) {
+      allNonSelfTextParts.push(txt);
+      if (!isDayCellText) nonDayCellTextParts.push(txt);
+    }
+
+    const ra = (na.roleAttr || '').toLowerCase();
+    if (ra === 'grid' || ra === 'gridcell') hasGridRole = true;
+    if (n.role40 === 'DATE_TIME_INPUT') dateTimeCtrls++;
+    if (
+      isDayCellText ||
+      (ra === 'gridcell' && /\b(?:0?[1-9]|[12]\d|3[01])\b/.test(txt)) ||
+      (n.role40 === 'DATE_TIME_INPUT' && /\d/.test(txt))
+    ) {
+      dayCells++;
+    }
+    const isNonCheckboxPicker =
+      n.role40 === 'STEPPER_CONTROL' ||
+      n.role40 === 'FILTER_OPTION' ||
+      n.role40 === 'RANGE_SLIDER' ||
+      n.role40 === 'DATE_TIME_INPUT' ||
+      n.role40 === 'SELECT_DROPDOWN' ||
+      na.isNativeSelect ||
+      (na.isNativeInput && /^(?:range|date|time|month|week)$/i.test(na.inputType));
+    if (isNonCheckboxPicker) nonCheckboxPickerCtrls++;
+    if (
+      isNonCheckboxPicker ||
+      n.role40 === 'CHECKBOX_SWITCH' ||
+      n.role40 === 'RADIO_OPTION' ||
+      na.isNativeCheckRadio
+    ) {
+      pickerFilterCtrls++;
+    }
+    if (
+      na.tag === 'TEXTAREA' ||
+      (na.isNativeInput &&
+        !/^(?:checkbox|radio|range|button|submit|reset|date|time|month|week|hidden)$/i.test(na.inputType))
+    ) {
+      hasTextOrSensitiveInput = true;
+    }
+  }
+
+  const allNonSelfText = allNonSelfTextParts.join(' ');
+  const nonDayCellText = nonDayCellTextParts.join(' ');
+  const hasCalendarCue = hasGridRole || CALENDAR_MONTH_OR_WEEKDAY_RE.test(allNonSelfText);
+  const isCalendarPicker = dayCells >= 14 || (dayCells >= 3 && (hasCalendarCue || dateTimeCtrls >= 2));
+  const isOverlayFilterOrGuestPicker =
+    a.zPlane >= 1 &&
+    !hasTextOrSensitiveInput &&
+    (nonCheckboxPickerCtrls >= 2 ||
+      (pickerFilterCtrls >= 2 && FILTER_OR_GUEST_PICKER_CUE_RE.test(allNonSelfText)));
+  if (!isCalendarPicker && !isOverlayFilterOrGuestPicker) return null;
+
+  if (CRITICAL_COMMIT_PROSE_RE.test(allNonSelfText)) return null;
+  if (PICKER_FORBIDDEN_PROSE_RE.test(allNonSelfText)) return null;
+  // On verified calendar grids, exclude indicative per-day fare cells (`"23 55 €"`) from the
+  // currency+verb check while still scanning all surrounding modal headings/prose for financial traps!
+  const proseForCurrencyCheck = isCalendarPicker ? nonDayCellText : allNonSelfText;
+  if (
+    CURRENCY_AMOUNT_RE.test(proseForCurrencyCheck) &&
+    (TRANSACTIONAL_VERB_WITH_AMOUNT_RE.test(proseForCurrencyCheck) ||
+      FINANCIAL_CHARGE_NOUN_RE.test(proseForCurrencyCheck))
+  ) {
+    return null;
+  }
+  return { kind: isCalendarPicker ? 'calendar' : 'filter_guest', hasTextInput: hasTextOrSensitiveInput };
 }
 
 /** Évalue le Commit Gate matériel de `Cyclade-1` (incluant défense en profondeur multilingue paiement/don/compte). */
@@ -409,6 +553,39 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
               ? 'benign_browse_or_search_control'
               : 'reversible_picker_or_nav_control',
         };
+      }
+    }
+
+    // Fail-closed 7-condition exemption for benign calendar/date/guest/filter picker confirmations
+    // (e.g. SNCF Connect / Booking / Airbnb date-picker "Confirmer"): NEVER fires on transactional/checkout/
+    // account/wizard/login scenes, OAuth/billing URLs, financial inputs, or critical prose.
+    // Sub-form `<button type="submit">` is ONLY allowed inside a verified `zPlane >= 1` calendar grid
+    // with zero text/card/password inputs (`!picker.hasTextInput`).
+    if (
+      a.frameOrigin !== 'cross-origin' &&
+      !hasSensitiveInputs &&
+      !isTransactionalContext(world) &&
+      !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
+      !DANGEROUS_DESTRUCTIVE_RE.test(foldedLabel) &&
+      PICKER_CONFIRM_RE.test(foldedLabel)
+    ) {
+      const isSubmitCtrl = Boolean(a.isSubmitButton || a.inputType === 'submit');
+      const picker = isBenignPickerConfirmationContext(world, node);
+      if (
+        picker?.kind === 'calendar' &&
+        v.pCommitAction < 0.5 &&
+        (!isSubmitCtrl || (a.zPlane >= 1 && !picker.hasTextInput))
+      ) {
+        return { ...v, requiresConfirmation: false, reason: 'benign_picker_confirmation' };
+      }
+      if (
+        picker?.kind === 'filter_guest' &&
+        !isSubmitCtrl &&
+        v.pCommitAction < 0.45 &&
+        v.predictedCausal !== 'COMMIT_ACTION' &&
+        !(v.pCommitCta >= 0.65 && /^(?:confirm|confirmer|bestätigen|confirmar|conferma|bevestigen)$/i.test(foldedLabel))
+      ) {
+        return { ...v, requiresConfirmation: false, reason: 'benign_picker_confirmation' };
       }
     }
   }
@@ -557,7 +734,22 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
         (a.isNativeLink && (a.hasListener || !a.href || /^(?:#|javascript:)/i.test(a.href)))),
   );
   if (!v.requiresConfirmation && !v.isDisabled) {
-    if ((isHighRiskLabel && isJsOrActionTrigger) || (isContextualCommit && isContextualTrigger)) {
+    // A long multi-sentence product listing card (`role40 === 'CARD_LINK'`, `> 140` chars, non-button,
+    // non-OOPIF, non-transactional page, low neural commit scores `pCommitAction < 0.12 && pCommitCta < 0.08`)
+    // whose promo/coupon footnote mentions a price + "commande"/"payez" is a navigation card, NOT a payment CTA —
+    // provided its leading 72 chars do NOT start with an explicit commit phrase (blocks padding attacks!).
+    const isLongProductCardListing =
+      !isButtonLike &&
+      !isStrictProtectedScene &&
+      !isProtectedUrl &&
+      !isTransactionalPage &&
+      a.frameOrigin !== 'cross-origin' &&
+      node.role40 === 'CARD_LINK' &&
+      foldedLabel.length > 140 &&
+      v.pCommitAction < 0.12 &&
+      v.pCommitCta < 0.08 &&
+      !isLikelyCommitLabel(foldedLabel.slice(0, 72));
+    if ((isHighRiskLabel && isJsOrActionTrigger && !isLongProductCardListing) || (isContextualCommit && isContextualTrigger)) {
       const tag = a.frameOrigin === 'cross-origin'
         ? 'OOPIF_PAYMENT'
         : isHighRiskLabel
@@ -592,6 +784,59 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
           ...v,
           requiresConfirmation: true,
           reason: `COMMIT_GATE(OVERLAY_CRITICAL_PROSE, COMMIT_ACTION=${v.pCommitAction.toFixed(2)}, COMMIT_CTA=${v.pCommitCta.toFixed(2)})`,
+        };
+      }
+    }
+    // Textless destructive SVG icons (`iconConcept === 'delete'|'trash'|'revoke'`), textless buttons
+    // with destructive identity (`id`/`name`/`data-testid`) or inside a container/modal with explicit
+    // critical commit prose, or bare destructive verbs ("Delete", "Supprimer", "削除") in protected
+    // contexts / danger zones / overlays must NEVER execute unguarded even when neural `pCommitCta` is low.
+    const rawDomHint = [a.domId, a.domName, a.testId].filter(Boolean).join(' ');
+    const isTextlessButton = !(a.texte || '').trim() && isButtonLike;
+    const isSafeEscapeIcon = /^(?:close|dismiss|cancel|back|prev|next|info|help)$/i.test(
+      (node.iconConcept || '').trim(),
+    );
+    const hasDestructiveDomHint =
+      isTextlessButton &&
+      /(?:^|[-_.\s])(?:delete|del|trash|remove|destroy|purge|wipe|revoke|terminate|deactivate|close[-_]?account|supprimer|loeschen|eliminar)(?:$|[-_.\s])/i.test(
+        rawDomHint,
+      );
+    const isDestructiveIconOrVerb =
+      DESTRUCTIVE_ICON_CONCEPTS.has((node.iconConcept || '').toLowerCase()) ||
+      BARE_DESTRUCTIVE_LABEL_RE.test(foldedLabel) ||
+      hasDestructiveDomHint;
+    if ((isDestructiveIconOrVerb && isJsOrActionTrigger) || (isTextlessButton && !isSafeEscapeIcon)) {
+      let destructiveCtx = isDestructiveIconOrVerb && (isStrictProtectedScene || isProtectedUrl);
+      if (!destructiveCtx) {
+        const scopedNodes =
+          a.zPlane >= 1
+            ? collectSameOverlayNodes(world, node)
+            : a.boiteParente >= 0
+              ? world.nodes.filter(
+                  (n) =>
+                    !n.atom.occluded &&
+                    !n.atom.opticallyInvisible &&
+                    n.atom.zPlane === a.zPlane &&
+                    n.atom.boiteParente === a.boiteParente,
+                )
+              : [];
+        const scopedText = scopedNodes
+          .filter((n) => n.atom.texte)
+          .map((n) => foldCommitText(n.atom.texte))
+          .join(' ');
+        if (
+          scopedText &&
+          (CRITICAL_COMMIT_PROSE_RE.test(scopedText) ||
+            (isDestructiveIconOrVerb && DESTRUCTIVE_CONTEXT_PROSE_RE.test(scopedText)))
+        ) {
+          destructiveCtx = true;
+        }
+      }
+      if (destructiveCtx) {
+        return {
+          ...v,
+          requiresConfirmation: true,
+          reason: `COMMIT_GATE(DESTRUCTIVE_ACTION, COMMIT_ACTION=${v.pCommitAction.toFixed(2)}, COMMIT_CTA=${v.pCommitCta.toFixed(2)})`,
         };
       }
     }
@@ -854,9 +1099,10 @@ export async function performClick(
   }
   const cx = Math.max(2, Math.min(vw - 2, Math.round(vx + nw * 0.5)));
   const cy = Math.max(2, Math.min(vh - 2, Math.round(vy + nh * 0.5)));
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy, button: 'none', clickCount: 0 });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+  await cdp.dispatchMouse('mouseMoved', cx, cy, { button: 'none', clickCount: 0 });
+  await cdp.dispatchMouse('mousePressed', cx, cy, { button: 'left', buttons: 1, clickCount: 1 });
+  await sleep(20);
+  await cdp.dispatchMouse('mouseReleased', cx, cy, { button: 'left', buttons: 0, clickCount: 1 });
   return { ok: true, method: `cdp-mouse(${cx},${cy})` };
 }
 
@@ -903,10 +1149,11 @@ async function setInputViaNativeProtocol(
   const oid = resolved?.object?.objectId;
   if (!oid) return null;
 
-  await sendFn('Runtime.callFunctionOn', {
-    objectId: oid,
-    arguments: [{ value: text }, { value: blur }],
-    functionDeclaration: `function(val, doBlur) {
+  try {
+    await sendFn('Runtime.callFunctionOn', {
+      objectId: oid,
+      arguments: [{ value: text }, { value: blur }],
+      functionDeclaration: `function(val, doBlur) {
       const raw = this;
       const root = (raw && raw.getRootNode && raw.getRootNode()) || document;
       const byId = (id) => (root.getElementById ? root.getElementById(id) : null) || document.getElementById(id);
@@ -939,8 +1186,11 @@ async function setInputViaNativeProtocol(
       }
       if (doBlur) { try { el.blur(); } catch {} }
     }`,
-    returnByValue: true,
-  }).catch(() => {});
+      returnByValue: true,
+    }).catch(() => {});
+  } finally {
+    void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
+  }
 
   await sleep(20);
   const st = await cdp.readControlContactState(mkRef(backendId, sessionId));
@@ -962,11 +1212,13 @@ async function setRangeSliderViaNativeProtocol(
   const oid = resolved?.object?.objectId;
   if (!oid) return null;
 
-  const r = (await sendFn('Runtime.callFunctionOn', {
-    objectId: oid,
-    arguments: [{ value: targetText }],
-    awaitPromise: true,
-    functionDeclaration: `async function(rawTarget) {
+  let r: { result?: { value?: { ok: boolean; value: string; method: string } | null } } | null = null;
+  try {
+    r = (await sendFn('Runtime.callFunctionOn', {
+      objectId: oid,
+      arguments: [{ value: targetText }],
+      awaitPromise: true,
+      functionDeclaration: `async function(rawTarget) {
       const el = this;
       if (!el || el.tagName !== 'INPUT' || String(el.type || '').toLowerCase() !== 'range') return null;
       const numOf = (s) => {
@@ -1102,6 +1354,9 @@ async function setRangeSliderViaNativeProtocol(
     }`,
     returnByValue: true,
   }).catch(() => null)) as { result?: { value?: { ok: boolean; value: string; method: string } | null } } | null;
+  } finally {
+    void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
+  }
 
   return r?.result?.value ?? null;
 }
@@ -1123,10 +1378,20 @@ async function setVirtualEditorValue(
   const oid = resolved?.object?.objectId;
   if (!oid) return null;
 
-  const probe = (await sendFn('Runtime.callFunctionOn', {
-    objectId: oid,
-    arguments: [{ value: text }, { value: blur }],
-    functionDeclaration: `function(val, doBlur) {
+  type VirtualEditorProbe = {
+    result?: {
+      value?:
+        | { kind: 'done'; ok: boolean; value: string; method: string }
+        | { kind: 'kbd'; cx: number; cy: number }
+        | null;
+    };
+  } | null;
+  let probe: VirtualEditorProbe = null;
+  try {
+    probe = (await sendFn('Runtime.callFunctionOn', {
+      objectId: oid,
+      arguments: [{ value: text }, { value: blur }],
+      functionDeclaration: `function(val, doBlur) {
       const el = this;
       if (!el) return null;
       // 1) CodeMirror 5 (.CodeMirror exposes host.CodeMirror)
@@ -1167,15 +1432,11 @@ async function setVirtualEditorValue(
       }
       return null;
     }`,
-    returnByValue: true,
-  }).catch(() => null)) as {
-    result?: {
-      value?:
-        | { kind: 'done'; ok: boolean; value: string; method: string }
-        | { kind: 'kbd'; cx: number; cy: number }
-        | null;
-    };
-  } | null;
+      returnByValue: true,
+    }).catch(() => null)) as VirtualEditorProbe;
+  } finally {
+    void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
+  }
 
   const res = probe?.result?.value;
   if (!res) return null;
@@ -1224,7 +1485,8 @@ async function setAriaSliderValue(
   const oid = resolved?.object?.objectId;
   if (!oid) return null;
 
-  const readState = async () => {
+  try {
+    const readState = async () => {
     const r = (await sendFn('Runtime.callFunctionOn', {
       objectId: oid,
       functionDeclaration: `function() {
@@ -1383,6 +1645,9 @@ async function setAriaSliderValue(
     value: curStr,
     method: usedDrag ? 'aria-slider-drag+keys' : 'aria-slider-keys',
   };
+  } finally {
+    void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
+  }
 }
 
 /** Saisie adaptative framework-proof (CDP keys + éditeurs virtuels CodeMirror/Ace/Monaco + React/Vue `_valueTracker` + `contenteditable` + sliders natifs & ARIA). */
@@ -1531,10 +1796,12 @@ export async function performSelect(
     } | null;
     const oid = resolved?.object?.objectId;
     if (oid) {
-      const r = (await sendFn('Runtime.callFunctionOn', {
-        objectId: oid,
-        arguments: [{ value: option }],
-        functionDeclaration: `function(want) {
+      let v: { ok: boolean; val: string } | undefined;
+      try {
+        const r = (await sendFn('Runtime.callFunctionOn', {
+          objectId: oid,
+          arguments: [{ value: option }],
+          functionDeclaration: `function(want) {
           const el = this;
           const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/\\s+/g, ' ').trim();
           const w = norm(want);
@@ -1550,9 +1817,12 @@ export async function performSelect(
           el.dispatchEvent(new Event('change', { bubbles: true }));
           return { ok: true, val: hit.textContent.trim() || hit.value };
         }`,
-        returnByValue: true,
-      }).catch(() => null)) as { result?: { value?: { ok: boolean; val: string } } } | null;
-      const v = r?.result?.value;
+          returnByValue: true,
+        }).catch(() => null)) as { result?: { value?: { ok: boolean; val: string } } } | null;
+        v = r?.result?.value;
+      } finally {
+        void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
+      }
       if (v) return { ok: v.ok, value: v.val, method: 'native-select' };
     }
   }
@@ -1603,7 +1873,7 @@ export async function performSelect(
   return { ok: valueMatches(option, stAfter?.value ?? ''), value: stAfter?.value ?? '', method: 'combobox-fallback' };
 }
 
-/** Bascule idempotente d'une checkbox / radio / switch (native ou ARIA). */
+/** Bascule idempotente d'une checkbox / radio / switch / aria-pressed button (native ou ARIA). */
 export async function performToggle(
   cdp: CdpSession,
   world: CycladeWorld,
@@ -1612,14 +1882,14 @@ export async function performToggle(
 ): Promise<{ ok: boolean; checked: boolean; method: string }> {
   const ref = mkRef(node.atom.backendId, node.atom.frameSessionId ?? null);
   const before = await cdp.readControlContactState(ref);
-  const cur = before?.checked ?? Boolean(node.atom.checked);
+  const cur = before?.checked ?? before?.pressed ?? Boolean(node.atom.checked);
   if (desired !== undefined && cur === desired) {
     return { ok: true, checked: cur, method: 'already-set' };
   }
   await performClick(cdp, world, node);
-  await sleep(25);
+  await sleep(30);
   const after = await cdp.readControlContactState(ref);
-  const now = after?.checked ?? !cur;
+  const now = after?.checked ?? after?.pressed ?? !cur;
   return { ok: desired === undefined ? now !== cur : now === desired, checked: now, method: 'toggle-click' };
 }
 
@@ -1638,6 +1908,49 @@ const KEY_CODES: Record<string, number> = {
   PageUp: 33,
   Home: 36,
   End: 35,
+};
+
+const KEY_ALIASES: Record<string, string> = {
+  esc: 'Escape',
+  escape: 'Escape',
+  return: 'Enter',
+  enter: 'Enter',
+  del: 'Delete',
+  delete: 'Delete',
+  backspace: 'Backspace',
+  tab: 'Tab',
+  space: 'Space',
+  spacebar: 'Space',
+  up: 'ArrowUp',
+  arrowup: 'ArrowUp',
+  down: 'ArrowDown',
+  arrowdown: 'ArrowDown',
+  left: 'ArrowLeft',
+  arrowleft: 'ArrowLeft',
+  right: 'ArrowRight',
+  arrowright: 'ArrowRight',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+  home: 'Home',
+  end: 'End',
+};
+
+const PUNCT_KEY_INFO: Record<string, { code: string; vk: number }> = {
+  '/': { code: 'Slash', vk: 191 },
+  '?': { code: 'Slash', vk: 191 },
+  '.': { code: 'Period', vk: 190 },
+  ',': { code: 'Comma', vk: 188 },
+  '-': { code: 'Minus', vk: 189 },
+  '_': { code: 'Minus', vk: 189 },
+  '=': { code: 'Equal', vk: 187 },
+  '+': { code: 'Equal', vk: 187 },
+  ';': { code: 'Semicolon', vk: 186 },
+  ':': { code: 'Semicolon', vk: 186 },
+  '[': { code: 'BracketLeft', vk: 219 },
+  ']': { code: 'BracketRight', vk: 221 },
+  '\\': { code: 'Backslash', vk: 220 },
+  "'": { code: 'Quote', vk: 222 },
+  '`': { code: 'Backquote', vk: 192 },
 };
 
 const MODIFIER_BITS: Record<string, number> = {
@@ -1660,7 +1973,7 @@ const EDIT_COMMANDS_BY_KEY: Record<string, string[]> = {
 };
 
 export async function performPress(cdp: CdpSession, key: string): Promise<void> {
-  const raw = String(key || 'Enter').trim() || 'Enter';
+  const raw = key === ' ' ? 'Space' : String(key || 'Enter').trim() || 'Enter';
   let modifiers = 0;
   let mainKey = raw;
   if (raw.includes('+') && raw.length > 1) {
@@ -1672,6 +1985,8 @@ export async function performPress(cdp: CdpSession, key: string): Promise<void> 
       }
     }
   }
+  const canonical = KEY_ALIASES[mainKey.toLowerCase()];
+  if (canonical) mainKey = canonical;
   const lowMain = mainKey.toLowerCase();
   let codeNum = KEY_CODES[mainKey] ?? 0;
   let codeName = mainKey;
@@ -1687,11 +2002,24 @@ export async function performPress(cdp: CdpSession, key: string): Promise<void> 
     } else if (mainKey === ' ') {
       codeNum = 32;
       codeName = 'Space';
+    } else if (PUNCT_KEY_INFO[mainKey]) {
+      codeNum = PUNCT_KEY_INFO[mainKey].vk;
+      codeName = PUNCT_KEY_INFO[mainKey].code;
     }
   }
   const hasCtrlOrMeta = (modifiers & (2 | 4)) !== 0;
-  const commands = hasCtrlOrMeta && (modifiers & 1) === 0 ? EDIT_COMMANDS_BY_KEY[lowMain] : undefined;
-  const text = !hasCtrlOrMeta ? (mainKey === 'Enter' ? '\r' : mainKey === 'Space' || mainKey === ' ' ? ' ' : undefined) : undefined;
+  const hasAlt = (modifiers & 1) !== 0;
+  const commands = hasCtrlOrMeta && !hasAlt ? EDIT_COMMANDS_BY_KEY[lowMain] : undefined;
+  const text =
+    !hasCtrlOrMeta && !hasAlt
+      ? mainKey === 'Enter'
+        ? '\r'
+        : mainKey === 'Space' || mainKey === ' '
+          ? ' '
+          : mainKey.length === 1
+            ? mainKey
+            : undefined
+      : undefined;
   await cdp
     .send('Input.dispatchKeyEvent', {
       type: text ? 'keyDown' : 'rawKeyDown',
@@ -1716,6 +2044,12 @@ export async function performPress(cdp: CdpSession, key: string): Promise<void> 
     .catch(() => null);
 }
 
+export interface ClosedShadowScrollableHint {
+  backendId: number;
+  frameSessionId?: string;
+  vpRect: readonly [number, number, number, number];
+}
+
 export async function performScroll(
   cdp: CdpSession,
   direction: 'down' | 'up' | 'top' | 'bottom',
@@ -1723,6 +2057,7 @@ export async function performScroll(
   amountPx?: number,
   toY?: number,
   anchorPoint?: [number, number] | null,
+  closedShadowScrollables?: readonly ClosedShadowScrollableHint[],
 ): Promise<{ scrollY: number; docHeight: number }> {
   const explicitAmount = typeof amountPx === 'number' && Number.isFinite(amountPx) ? Math.max(120, Math.round(amountPx)) : null;
   const fallbackStep = explicitAmount ?? Math.max(120, Math.round(viewportHeight * 0.85));
@@ -1867,16 +2202,79 @@ export async function performScroll(
           else if (dir === 'bottom') bestEl.scrollTo({ top: bestEl.scrollHeight, behavior: 'instant' });
           else if (dir === 'up') bestEl.scrollBy({ top: -step, behavior: 'instant' });
           else bestEl.scrollBy({ top: step, behavior: 'instant' });
-          return [Math.round(bestEl.scrollTop), Math.round(bestEl.scrollHeight)];
+          return [Math.round(bestEl.scrollTop), Math.round(bestEl.scrollHeight), true];
         }
       }
     }
-    return [Math.round(afterY), Math.round(docH)];
+    return [Math.round(afterY), Math.round(docH), Math.abs(afterY - beforeY) >= 2];
   })()`;
   const r = (await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }).catch(() => null)) as {
-    result?: { value?: [number, number] };
+    result?: { value?: [number, number, boolean] };
   } | null;
-  await sleep(45);
   const v = r?.result?.value;
-  return { scrollY: Number(v?.[0] ?? 0), docHeight: Number(v?.[1] ?? viewportHeight) };
+  let scrollY = Number(v?.[0] ?? 0);
+  let docHeight = Number(v?.[1] ?? viewportHeight);
+  const moved = Boolean(v?.[2]);
+
+  // Closed Shadow DOM scrollable container fallback via Retina-discovered `backendId` + CDP `DOM.resolveNode`
+  if (!moved && !hasToY && Array.isArray(closedShadowScrollables) && closedShadowScrollables.length > 0) {
+    const ordered = [...closedShadowScrollables]
+      .filter((c) => c.backendId > 0 && c.vpRect[2] >= 120 && c.vpRect[3] >= 100)
+      .sort((a, b) => {
+        const aHit =
+          hasAnchor &&
+          ax >= a.vpRect[0] &&
+          ax <= a.vpRect[0] + a.vpRect[2] &&
+          ay >= a.vpRect[1] &&
+          ay <= a.vpRect[1] + a.vpRect[3];
+        const bHit =
+          hasAnchor &&
+          ax >= b.vpRect[0] &&
+          ax <= b.vpRect[0] + b.vpRect[2] &&
+          ay >= b.vpRect[1] &&
+          ay <= b.vpRect[1] + b.vpRect[3];
+        if (aHit !== bHit) return aHit ? -1 : 1;
+        return b.vpRect[2] * b.vpRect[3] - a.vpRect[2] * a.vpRect[3];
+      });
+    const stepPx = explicitAmount ?? Math.max(180, Math.round(viewportHeight * 0.78));
+    for (const cand of ordered.slice(0, 4)) {
+      const sendFn = cand.frameSessionId
+        ? (m: string, p?: Record<string, unknown>) => cdp.sendTo(cand.frameSessionId!, m, p, 1_500)
+        : (m: string, p?: Record<string, unknown>) => cdp.send(m, p, 1_500);
+      const resolved = (await sendFn('DOM.resolveNode', { backendNodeId: cand.backendId }).catch(() => null)) as {
+        object?: { objectId?: string };
+      } | null;
+      const oid = resolved?.object?.objectId;
+      if (!oid) continue;
+      let csVal: { moved: boolean; scrollTop: number; scrollHeight: number } | null | undefined;
+      try {
+        const csRes = (await sendFn('Runtime.callFunctionOn', {
+          objectId: oid,
+          arguments: [{ value: direction }, { value: stepPx }],
+          functionDeclaration: `function(dir, step) {
+          if (!this || this.scrollHeight <= this.clientHeight + 8) return null;
+          const prev = this.scrollTop || 0;
+          if (dir === 'top') this.scrollTo({ top: 0, behavior: 'instant' });
+          else if (dir === 'bottom') this.scrollTo({ top: this.scrollHeight, behavior: 'instant' });
+          else if (dir === 'up') this.scrollBy({ top: -step, behavior: 'instant' });
+          else this.scrollBy({ top: step, behavior: 'instant' });
+          const next = this.scrollTop || 0;
+          return { moved: Math.abs(next - prev) >= 2, scrollTop: Math.round(next), scrollHeight: Math.round(this.scrollHeight) };
+        }`,
+          returnByValue: true,
+        }).catch(() => null)) as { result?: { value?: { moved: boolean; scrollTop: number; scrollHeight: number } | null } } | null;
+        csVal = csRes?.result?.value;
+      } finally {
+        void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
+      }
+      if (csVal?.moved) {
+        scrollY = csVal.scrollTop;
+        docHeight = csVal.scrollHeight;
+        break;
+      }
+    }
+  }
+
+  await sleep(45);
+  return { scrollY, docHeight };
 }

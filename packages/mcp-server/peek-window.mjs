@@ -27,7 +27,34 @@ import { WebSocketServer } from 'ws';
 
 const ACTIVE_PEEK_HANDLES = new Set();
 
-/** Synchronously terminates all active Peek Chrome windows and cleans up temp directories (for SIGTERM/SIGINT). */
+function killChildTree(child, signal = 'SIGKILL') {
+  if (!child || !child.pid) return;
+  if (child.exitCode !== null) return;
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      /* fall through to direct PID kill */
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    /* ignore */
+  }
+}
+
+function rmDirRobustSync(dirPath) {
+  if (!dirPath) return;
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Synchronously terminates all active Peek Chrome windows and cleans up temp directories (for SIGTERM/SIGINT/SIGHUP). */
 export function killAllPeekSessionsSync() {
   for (const handle of [...ACTIVE_PEEK_HANDLES]) {
     try { handle.killSync(); } catch {}
@@ -185,8 +212,9 @@ function renderPeekHtml(nonce, opts) {
  * Open a native Chrome `--app=<loginUrl>` window on the persistent profile
  * (required for Passkey / Touch ID / Windows Hello / Google SSO).
  */
-export async function openNativeLoginWindow({ chromeBinary, userDataDir, url, timeoutMs = 180_000 }) {
+export async function openNativeLoginWindow({ chromeBinary, userDataDir, url, timeoutMs = 180_000, signal }) {
   if (!chromeBinary) throw new Error('No Chrome/Chromium binary available for native login mode');
+  if (signal?.aborted) return { status: 'aborted', url: url || 'about:blank' };
   const targetUrl = url || 'about:blank';
   return new Promise((resolve) => {
     const child = spawn(
@@ -198,17 +226,29 @@ export async function openNativeLoginWindow({ chromeBinary, userDataDir, url, ti
         '--no-first-run',
         '--no-default-browser-check',
       ],
-      { stdio: 'ignore' },
+      { stdio: 'ignore', detached: process.platform !== 'win32' },
     );
     let settled = false;
+    const handle = {
+      killSync: () => {
+        killChildTree(child, 'SIGKILL');
+        finish('aborted');
+      },
+    };
+    const onAbort = () => handle.killSync();
     const finish = (status) => {
       if (settled) return;
       settled = true;
+      ACTIVE_PEEK_HANDLES.delete(handle);
+      signal?.removeEventListener('abort', onAbort);
       clearTimeout(timer);
       resolve({ status, url: targetUrl });
     };
+    ACTIVE_PEEK_HANDLES.add(handle);
+    signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => {
-      try { child.kill('SIGTERM'); } catch {}
+      killChildTree(child, 'SIGTERM');
+      setTimeout(() => killChildTree(child, 'SIGKILL'), 300).unref?.();
       finish('timeout');
     }, timeoutMs);
     timer.unref?.();
@@ -419,7 +459,7 @@ export async function openPeekSession(cdp, opts = {}) {
           '--no-first-run',
           '--no-default-browser-check',
         ],
-        { stdio: 'ignore' },
+        { stdio: 'ignore', detached: process.platform !== 'win32' },
       );
       child.once('exit', () => resolveDone({ status: 'window_closed', approved: !isCommitGate }));
     } catch {
@@ -442,9 +482,9 @@ export async function openPeekSession(cdp, opts = {}) {
     try { server.closeAllConnections?.(); } catch {}
     try { server.close(); } catch {}
     if (child && child.exitCode === null && !child.killed) {
-      try { child.kill('SIGKILL'); } catch {}
+      killChildTree(child, 'SIGKILL');
     }
-    try { fs.rmSync(peekTempDir, { recursive: true, force: true }); } catch {}
+    rmDirRobustSync(peekTempDir);
   };
   const sessionHandle = { killSync };
   ACTIVE_PEEK_HANDLES.add(sessionHandle);
@@ -464,17 +504,17 @@ export async function openPeekSession(cdp, opts = {}) {
     try { server.closeAllConnections?.(); } catch {}
     await new Promise((r) => server.close(() => r()));
     if (child && child.exitCode === null && !child.killed) {
-      try { child.kill(signal?.aborted ? 'SIGKILL' : 'SIGTERM'); } catch {}
-      setTimeout(() => { try { if (child.exitCode === null) child.kill('SIGKILL'); } catch {} }, 300).unref?.();
+      killChildTree(child, signal?.aborted ? 'SIGKILL' : 'SIGTERM');
+      setTimeout(() => { if (child.exitCode === null) killChildTree(child, 'SIGKILL'); }, 300).unref?.();
     }
-    try { fs.rmSync(peekTempDir, { recursive: true, force: true }); } catch {
-      setTimeout(() => {
-        try { fs.rmSync(peekTempDir, { recursive: true, force: true }); } catch {}
-      }, 400).unref?.();
+    rmDirRobustSync(peekTempDir);
+    if (fs.existsSync(peekTempDir)) {
+      setTimeout(() => rmDirRobustSync(peekTempDir), 400).unref?.();
     }
   };
 
-  if (opts.waitForDone || isCommitGate) {
+  const shouldWaitForDone = opts.waitForDone !== undefined ? Boolean(opts.waitForDone) : isCommitGate;
+  if (shouldWaitForDone) {
     let timer;
     const decision = await Promise.race([
       donePromise,
@@ -493,5 +533,5 @@ export async function openPeekSession(cdp, opts = {}) {
   autoTimer.unref?.();
   donePromise.then(() => { clearTimeout(autoTimer); close().catch(() => {}); });
 
-  return { url: baseUrl, authUrl, oneTimeToken, status: 'open', approved: true, launchedApp: Boolean(child), close };
+  return { url: baseUrl, authUrl, oneTimeToken, status: 'open', approved: !isCommitGate, launchedApp: Boolean(child), donePromise, close };
 }

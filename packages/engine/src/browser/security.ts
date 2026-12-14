@@ -24,6 +24,30 @@ function isLoopbackHost(hostname: string): boolean {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
+/** Matches any loopback/unspecified host alias (127/8, 0.0.0.0, localhost, *.localhost, ::1, ::, ::ffff:127.*, octal/hex 127) for strict debugger port blocking. */
+function isAnyLoopbackOrUnspecifiedHost(hostname: string): boolean {
+  let h = hostname.toLowerCase().trim();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  while (h.endsWith('.')) h = h.slice(0, -1);
+  if (!h) return false;
+  if (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h === '::1' ||
+    h === '::' ||
+    h === '0:0:0:0:0:0:0:1' ||
+    h === '0:0:0:0:0:0:0:0'
+  ) {
+    return true;
+  }
+  if (/^::ffff:(?:127\.\d+\.\d+\.\d+|0\.0\.0\.0|7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)$/.test(h)) {
+    return true;
+  }
+  if (/^127(?:\.\d+){1,3}$/.test(h) || /^0(?:\.\d+){1,3}$/.test(h)) return true;
+  if (/^(?:0177|0x7f)(?:\.|$)/i.test(h)) return true;
+  return false;
+}
+
 export interface NavigationGuardOptions {
   /** Explicit loopback origins (e.g. `http://localhost:4001`) allowed for cross-port local OOPIF/subresource dev/QA. */
   allowedLoopbackOrigins?: ReadonlySet<string>;
@@ -65,7 +89,7 @@ export function assertSafeNavigationUrl(
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new SsrfBlockedError(urlStr, `forbidden protocol "${u.protocol}" (only http/https allowed)`);
   }
-  if (isLoopbackHost(u.hostname)) {
+  if (isAnyLoopbackOrUnspecifiedHost(u.hostname)) {
     const port = effectivePort(u);
     if (opts?.blockedLoopbackPorts?.has(port)) {
       throw new SsrfBlockedError(urlStr, `blocked local debugger port :${port}`);

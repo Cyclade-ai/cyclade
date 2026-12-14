@@ -46,7 +46,7 @@ tags:
 
 ![Cyclade-1 — The Web Wasn't Built for AI. Cyclade Translates It.](./docs/assets/01-hero-cyclade.png)
 
-**Cyclade-1** is a compact (`28.5M`-parameter, `29.7 MiB` INT8 ONNX · `57.3 MiB` full runtime pack with `potion101_32k`) **tri-modal, spatio-temporal, and causal web perception model** designed to run **100% locally on CPU** via `onnxruntime-node` / `onnxruntime` — with zero GPU requirement and zero screenshots sent to external cloud APIs.
+**Cyclade-1** is a compact (`28.4M` learned weights · `29.7 MiB` INT8 ONNX · `57.3 MiB` full runtime pack with `potion101_32k`) **tri-modal, spatio-temporal, and causal web perception model** designed to run **100% locally on CPU** via `onnxruntime-node` / `onnxruntime` — with zero GPU requirement and zero screenshots sent to external cloud APIs.
 
 It powers the **`@cyclade/engine`** TypeScript SDK and **`@cyclade/mcp`** server, projecting live 2D browser viewports (Light DOM, open/closed Shadow DOM, same-origin iframes, and cross-origin OOPIFs) into compact, prompt-cache-stable **`Cyclade-1D`** representations, providing pre-action risk signals for the host-enforced **Hardware Commit Gate**, and computing 128-D self-healing structural embeddings (`anchor128`) for declarative **`.webmcp`** replay at zero LLM tokens.
 
@@ -58,7 +58,7 @@ It powers the **`@cyclade/engine`** TypeScript SDK and **`@cyclade/mcp`** server
 | :--- | :--- |
 | **Model Name** | `Cyclade-1` (`cyclade-1-int8.onnx`) |
 | **Release Version** | `v1.0.0` (December 2026) |
-| **Parameters / Size** | **`28.5M`** (`28,441,753` weights) → **`29.7 MiB`** (`31,125,019` bytes) INT8 ONNX (`57.3 MiB` full pack with `potion101_32k`; opset 17, `0` Scatter ops) |
+| **Parameters / Size** | **`28.4M` learned weights** (`28,441,753` PyTorch weights; `28,399,769` ONNX learned weights + `88,436` INT8 `*_scale`/`*_zero_point` quantization metadata = `28,488,205` ONNX initializers) → **`29.7 MiB`** (`31,125,019` bytes) INT8 ONNX (`57.3 MiB` full pack with `potion101_32k`; opset 17, `0` Scatter ops) |
 | **CPU Latency (`N=128`, Apple M5 Pro)** | **`10.86 ms`** ONNX (4t) · **`13.14 ms`** (2t) · `~95–250 ms` end-to-end `observe()` |
 | **Runtime Engines** | Local CPU (`onnxruntime-node` / `onnxruntime` — Apple Silicon NEON, x86 AVX2/AVX-512) |
 | **Model & Engine License** | **Apache License, Version 2.0** ([LICENSE](./LICENSE)) |
@@ -253,6 +253,7 @@ Full results & screenshot-backed exclusion audit: [`benchmarks/online-mind2web/r
 - **Out-of-Scope Uses**: Cyclade-1 must not be used to defeat CAPTCHAs, anti-bot protections, authentication/access controls, or to scrape private/unauthorized data.
 
 ### Known Limitations
-- **Canvas / WebGL-only applications**: Elements rendered purely inside opaque `<canvas>` / WebGL buffers without DOM/ARIA nodes are not directly addressable as LayoutNG atoms.
+- **Canvas / WebGL-only applications**: WebGL2 (SwiftShader) runs out of the box so Mapbox/charts render cleanly, but elements drawn purely inside opaque `<canvas>` / WebGL buffers without DOM/ARIA nodes are not directly addressable as LayoutNG atoms.
+- **Non-standard page archetypes (`scene12`)**: While `Cyclade-1` reaches `96.6%` of human inter-annotator agreement on standard e-commerce/SaaS/search layouts (`76.69%` vs `79.4%` ceiling), encyclopedic articles (e.g. Wikipedia), marketing pricing pages (`/pricing`, `/tarifs`), paywalls, and anti-bot challenge screens may be classified as `HOME_PORTAL`, `LOGIN_WALL`, or `SEARCH_RESULTS`. The runtime **never** fakes or overrides `scene12`; deterministic WAF/CAPTCHA/challenge detection is surfaced separately via `world.pageSignals.antiBot` and the `# anti_bot: blocked (...)` header in `Cyclade-1D`. Retraining `scene12` and pure-neural `COMMIT_CTA` on non-submit buttons is scoped to `Cyclade-1.1`.
 - **Dense single-page apps (`N > 512`)**: Very dense pages incur higher CPU inference latency than typical viewports (`N ~ 100–250`, `10.86 ms` at `N=128`).
 - **Low-resource scripts outside `potion101_32k`**: Rare out-of-vocabulary Unicode scripts fall back to `[UNK]` token ID `1` and rely primarily on LayoutNG geometry and `32×32` foveal crops.

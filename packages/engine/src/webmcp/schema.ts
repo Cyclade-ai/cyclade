@@ -66,6 +66,21 @@ export interface SemanticAnchor {
   relativeTo?: SemanticAnchorRelativeTo;
   /** Indice d'attribut stable non-bloquant (ex. `autocomplete=email`, `name=q` — jamais hashé). */
   stableAttrHint?: string;
+  /** Placeholder text hint for disambiguating sibling form inputs (`"Gare de départ"` vs `"Gare d'arrivée"`). */
+  placeholderHint?: string;
+  /** Reading-order ordinal (`0`-based) among same-role siblings inside the same container/region (layout-reflow invariant). */
+  siblingIndex?: number;
+  /** Total count of same-role siblings inside the same container/region when recorded. */
+  siblingCount?: number;
+  /**
+   * Declarative resolution strategy:
+   *  - `'semantic'` (default): full `anchor128` + label + role + margin verification.
+   *  - `'dynamic_option'`: overlay/listbox-scoped matching for autocomplete suggestions & popovers.
+   *  - `'dynamic_text'`: in-page dynamic text pick (e.g. calendar day `"{{input.day}}"` or popular list item).
+   */
+  matchMode?: 'semantic' | 'dynamic_option' | 'dynamic_text';
+  /** When `true` (default for `'dynamic_option'`), deterministically selects the first reading-order match when multiple suggestions match the same query. */
+  preferFirstMatch?: boolean;
   /** Empreinte vectorielle Cyclade-1 `anchor128` (128 floats L2-normalisés, arrondis 4 décimales). */
   anchor128?: number[];
   /** Empreinte visuelle d'icône Cyclade-1 `iconAlign256` (256 floats L2-normalisés) pour boutons icône sans texte. */
@@ -82,9 +97,11 @@ export interface WebMcpExpectation {
 export interface WebMcpActStep {
   id: string;
   kind: 'act';
-  action: 'click' | 'fill' | 'select' | 'toggle' | 'press_enter' | 'scroll';
+  action: 'click' | 'fill' | 'select' | 'toggle' | 'press_enter' | 'press' | 'scroll';
   anchor?: SemanticAnchor;
   value?: string | number | boolean;
+  /** When `true`, an absent or unresolved target is safely skipped instead of aborting replay with `needs_heal`. */
+  optional?: boolean;
   /** Frontière irréversible (paiement, envoi, suppression) → déclenche Commit Gate matériel. */
   commit?: boolean;
   expect?: WebMcpExpectation;
@@ -97,11 +114,57 @@ export interface WebMcpFillFormStep {
   fields: Array<{
     value: string | number | boolean;
     anchor: SemanticAnchor;
+    /** Optional explicit interaction kind recorded during trace (`fill` vs `select` vs `toggle`). */
+    action?: 'fill' | 'select' | 'toggle';
   }>;
   submit?: boolean;
   submitAnchor?: SemanticAnchor;
   commit?: boolean;
   expect?: WebMcpExpectation;
+}
+
+export type WebMcpRegionFilter =
+  | 'MAIN'
+  | 'MAIN_STAGE'
+  | 'MAIN_CONTENT'
+  | 'TOP_BAR'
+  | 'LEFT_RAIL'
+  | 'RIGHT_RAIL'
+  | 'BOTTOM_BAR'
+  | 'OVERLAY'
+  | 'POPOVER'
+  | 'PANEL';
+
+export type WebMcpExtractAttribute = 'text' | 'href' | 'value' | 'entity';
+
+/** Declarative per-field extraction filter (zero JS, zero CSS/XPath selectors). */
+export interface WebMcpExtractFilter {
+  /** Allowed Cyclade-1 `region8` region(s); `'MAIN'` and `'MAIN_CONTENT'` alias `'MAIN_STAGE'` / `<main>` content. */
+  region?: WebMcpRegionFilter | WebMcpRegionFilter[];
+  /** Cyclade-1 `region8` regions to exclude (e.g. `['TOP_BAR', 'BOTTOM_BAR']`). */
+  excludeRegions?: WebMcpRegionFilter[];
+  /** Case-insensitive substring filter on extracted node text (supports `{{input.*}}`). */
+  textContains?: string;
+  /** ReDoS-checked bounded regex pattern (max 128 chars) on extracted node text. */
+  textPattern?: string;
+  /** Case-insensitive substring exclusion(s) on extracted node text (string or array of strings). */
+  excludeTextContains?: string | string[];
+  /** Case-insensitive substring filter on semantic link `href` (zero CSS). */
+  hrefContains?: string;
+  /** ReDoS-checked bounded regex pattern (max 128 chars) on semantic link `href`. */
+  hrefPattern?: string;
+  /** Minimum extracted text length (drops tiny counter/icon tokens). */
+  minTextLength?: number;
+  /** Maximum number of items returned after deduplication (reading order preserved). */
+  limit?: number;
+  /** Alias for `limit`. */
+  maxItems?: number;
+  /** Attribute to extract from matched semantic nodes (`'text'` default; `'entity'` returns `{ text, href?, role40, region8 }`). */
+  extract?: WebMcpExtractAttribute;
+  /** Minimum expected item count; triggers fidelity warning (or failure when `required: true`). */
+  minItems?: number;
+  /** When `true`, failing empty or `minItems` checks fails execution (`ok: false`) instead of silent `ok: true`. */
+  required?: boolean;
 }
 
 export interface WebMcpExtractSource {
@@ -114,6 +177,28 @@ export interface WebMcpExtractSource {
   /** When `true`, extract all visible matching semantic nodes as an array. */
   all?: boolean;
   metaKey?: 'url' | 'title' | 'scene';
+  /** Declarative region filter (zero CSS); `'MAIN'` and `'MAIN_CONTENT'` alias `'MAIN_STAGE'` / `<main>`. */
+  region?: WebMcpRegionFilter | WebMcpRegionFilter[];
+  /** Declarative excluded regions (e.g. `['TOP_BAR', 'BOTTOM_BAR']`). */
+  excludeRegions?: WebMcpRegionFilter[];
+  /** Case-insensitive substring filter on extracted text (supports `{{input.*}}`). */
+  textContains?: string;
+  /** ReDoS-checked bounded regex filter on extracted text (max 128 chars). */
+  textPattern?: string;
+  /** Case-insensitive substring exclusion(s) on extracted text (string or array of strings). */
+  excludeTextContains?: string | string[];
+  /** Case-insensitive substring filter on semantic link `href`. */
+  hrefContains?: string;
+  /** ReDoS-checked bounded regex filter on semantic link `href` (max 128 chars). */
+  hrefPattern?: string;
+  /** Minimum extracted text length. */
+  minTextLength?: number;
+  /** Maximum number of items returned (reading order preserved). */
+  limit?: number;
+  /** Alias for `limit`. */
+  maxItems?: number;
+  /** What semantic attribute to emit (default `'text'`). */
+  extract?: WebMcpExtractAttribute;
 }
 
 export interface WebMcpExtractStep {
@@ -124,6 +209,8 @@ export interface WebMcpExtractStep {
     {
       sources: WebMcpExtractSource[];
       parseAs?: 'string' | 'number' | 'boolean' | 'array' | 'object';
+      minItems?: number;
+      required?: boolean;
     }
   >;
 }
@@ -138,6 +225,8 @@ export interface WebMcpDismissObstaclesStep {
   id: string;
   kind: 'dismiss_obstacles';
   prefer?: 'reject' | 'close';
+  /** Optional observed dismiss-button anchor hint (tried non-fatally when an obstacle is present). */
+  anchor?: SemanticAnchor;
 }
 
 export type WebMcpStep =
@@ -253,6 +342,8 @@ export interface WebMcpFlowGateStep extends WebMcpFlowStepBase {
   kind: 'gate';
   summary: string;
   previewExpr?: string;
+  /** Schema alias for `previewExpr`. */
+  preview?: string;
 }
 
 export interface WebMcpFlowForEachStep extends WebMcpFlowStepBase {
@@ -283,7 +374,7 @@ export interface WebMcpFlowDocument {
   title?: string;
   description: string;
   annotations?: WebMcpAnnotations;
-  uses?: Record<string, { id: string; version: string }>;
+  uses?: Record<string, { id: string; version?: string }>;
   bundledSites?: Record<string, WebMcpSiteDocument>;
   permissions?: {
     dataFlow?: Array<{ from: string; to: string; fields: string[] }>;
@@ -542,6 +633,582 @@ function stableStringify(val: unknown): string {
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(obj[k])).join(',') + '}';
 }
 
+export const VALID_WEBMCP_REGIONS = new Set<WebMcpRegionFilter>([
+  'MAIN',
+  'MAIN_STAGE',
+  'MAIN_CONTENT',
+  'TOP_BAR',
+  'LEFT_RAIL',
+  'RIGHT_RAIL',
+  'BOTTOM_BAR',
+  'OVERLAY',
+  'POPOVER',
+  'PANEL',
+]);
+
+const VALID_WEBMCP_REGIONS_LIST = [...VALID_WEBMCP_REGIONS].join(', ');
+
+const VALID_ANCHOR_MATCH_MODES = new Set(['semantic', 'dynamic_option', 'dynamic_text']);
+const VALID_EXTRACT_ATTRS = new Set(['text', 'href', 'value', 'entity']);
+const SAFE_SITE_ID_RE = /^[a-z0-9][a-z0-9._-]{1,80}$/;
+const SAFE_PATCH_KEY_RE = /^[a-z0-9_]{1,48}:[a-zA-Z0-9_.-]{1,64}(?::\d{1,3})?$/;
+const MAX_DECLARATIVE_REGEX_REPEAT = 32;
+
+/**
+ * Strict linear-time validator for declarative regexes (`textPattern`, `hrefPattern`, `urlMatches`).
+ * Guarantees bounded linear matching (ReDoS-immune):
+ *   - max 128 chars, valid JS RegExp syntax;
+ *   - zero lookarounds (`(?=`, `(?!`, `(?<=`, `(?<!`), zero named groups/backrefs (`(?<`, `\k`, `\1..\9`),
+ *     zero hex/unicode/control/null escapes (`\x`, `\u`, `\c`, `\0`);
+ *   - zero nested quantifiers (including `?` / `{0,1}` inside quantified groups) and zero quantified/optional alternations;
+ *   - at most 1 non-optional alternation group per branch, ONLY when that branch has 0 variable/repeating quantifiers;
+ *   - bounded `{m,n}` capped at `<= 32`, with `?` and variable `{m,n}` (`max > min`) counted against the per-branch budget (`<= 3`);
+ *   - complementary char classes (`[\s\S]`, `[\d\D]`, `[\w\W]`, `[^]`) treated as wildcards (max 1 per branch);
+ *   - tracks ALL active preceding quantifiers across nullable atoms (`*`, `?`, `{0,n}`): every pair must be
+ *     provably disjoint (`\d+\s*`) or separated by a top-level mandatory literal character provably disjoint from both.
+ */
+export function validateSafeDeclarativeRegex(pattern: string): { valid: boolean; reason?: string } {
+  if (typeof pattern !== 'string' || pattern.length === 0) {
+    return { valid: false, reason: 'regex pattern must be a non-empty string' };
+  }
+  if (pattern.length > 128) {
+    return { valid: false, reason: `regex pattern length (${pattern.length}) exceeds max 128 chars` };
+  }
+  type AtomDesc =
+    | { kind: 'none' }
+    | { kind: 'dot' }
+    | { kind: 'digit' }
+    | { kind: 'space' }
+    | { kind: 'word' }
+    | { kind: 'literal'; ch: string }
+    | { kind: 'charclass'; raw: string; re: RegExp | null }
+    | { kind: 'group' };
+
+  const SAFE_ESCAPED_PUNCT_RE = /^[-/\\^$*+?.()|[\]{}:,;=!@#%&~_`"'<> ]$/;
+
+  const atomMatchesChar = (atom: AtomDesc, ch: string): boolean => {
+    switch (atom.kind) {
+      case 'none':
+        return false;
+      case 'dot':
+      case 'group':
+        return true;
+      case 'digit':
+        return ch >= '0' && ch <= '9';
+      case 'space':
+        return /\s/.test(ch);
+      case 'word':
+        return /\w/.test(ch);
+      case 'literal':
+        return atom.ch.toLowerCase() === ch.toLowerCase();
+      case 'charclass':
+        return atom.re ? atom.re.test(ch) : true;
+    }
+  };
+
+  const atomsAreProvablyDisjoint = (a: AtomDesc, b: AtomDesc): boolean => {
+    if (a.kind === 'none' || b.kind === 'none') return false;
+    if (a.kind === 'dot' || b.kind === 'dot' || a.kind === 'group' || b.kind === 'group') return false;
+    if ((a.kind === 'digit' && b.kind === 'space') || (a.kind === 'space' && b.kind === 'digit')) return true;
+    if ((a.kind === 'word' && b.kind === 'space') || (a.kind === 'space' && b.kind === 'word')) return true;
+    if (a.kind === 'literal' && b.kind === 'literal') return a.ch.toLowerCase() !== b.ch.toLowerCase();
+    if (a.kind === 'literal') return !atomMatchesChar(b, a.ch);
+    if (b.kind === 'literal') return !atomMatchesChar(a, b.ch);
+    return false;
+  };
+
+  let inCharClass = false;
+  let charClassStart = -1;
+  let ccFlags = { s: false, S: false, d: false, D: false, w: false, W: false };
+  let escaped = false;
+  let alternations = 0;
+  let prevWasQuant = false;
+  let lastAtom: AtomDesc = { kind: 'none' };
+  let activeQuants: Array<{ atom: AtomDesc; sepLiterals: string[] }> = [];
+  let branchQuantCount = 0;
+  let wildcardQuantCount = 0;
+  let branchAltGroups = 0;
+  const groupStack: Array<{ hasQuant: boolean; hasAlt: boolean }> = [];
+
+  const pushMandatorySeparator = (litCh: string): void => {
+    if (groupStack.length !== 0 || activeQuants.length === 0) return;
+    for (const q of activeQuants) {
+      q.sepLiterals.push(litCh);
+    }
+  };
+
+  const registerVariableQuant = (): { valid: boolean; reason?: string } | null => {
+    branchQuantCount++;
+    if (branchQuantCount > 3) {
+      return { valid: false, reason: 'too many variable/repeating quantifiers in one branch (max 3; ReDoS guard)' };
+    }
+    if (branchAltGroups > 0) {
+      return {
+        valid: false,
+        reason: 'combining alternation groups with variable/repeating quantifiers in the same branch is forbidden (ReDoS guard)',
+      };
+    }
+    if (lastAtom.kind === 'dot') {
+      wildcardQuantCount++;
+      if (wildcardQuantCount > 1) {
+        return { valid: false, reason: 'multiple unbounded/variable wildcards (.* / .+ / [\\s\\S]*) are forbidden (ReDoS guard)' };
+      }
+    }
+    // Check against EVERY active preceding quantifier in this branch (closes nullable-intervening attacks like `\w*\s*\w*Z`, `a+b*a+Z`)!
+    for (const prev of activeQuants) {
+      const pairDisjoint = atomsAreProvablyDisjoint(prev.atom, lastAtom);
+      const hasDisjointLiteralSep = prev.sepLiterals.some(
+        (sepCh) => !atomMatchesChar(prev.atom, sepCh) && !atomMatchesChar(lastAtom, sepCh),
+      );
+      if (!pairDisjoint && !hasDisjointLiteralSep) {
+        return {
+          valid: false,
+          reason: 'adjacent or inadequately separated repeating/variable quantifiers are forbidden (ReDoS guard)',
+        };
+      }
+    }
+    activeQuants.push({ atom: lastAtom, sepLiterals: [] });
+    return null;
+  };
+
+  const peekIsQuantifier = (idx: number): boolean => {
+    const nxt = pattern[idx];
+    return nxt === '*' || nxt === '+' || nxt === '?' || nxt === '{';
+  };
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (escaped) {
+      // Reject hex, unicode, control, null, backreference, and property escapes everywhere (inside & outside `[...]`)
+      if (
+        (ch >= '0' && ch <= '9') ||
+        ch === 'x' ||
+        ch === 'u' ||
+        ch === 'c' ||
+        ch === 'k' ||
+        ch === 'p' ||
+        ch === 'P'
+      ) {
+        return {
+          valid: false,
+          reason: 'hex, unicode, control, null, property, and backreference escapes are forbidden in declarative regex patterns',
+        };
+      }
+      if (inCharClass) {
+        if (ch === 's') ccFlags.s = true;
+        else if (ch === 'S') ccFlags.S = true;
+        else if (ch === 'd') ccFlags.d = true;
+        else if (ch === 'D') ccFlags.D = true;
+        else if (ch === 'w') ccFlags.w = true;
+        else if (ch === 'W') ccFlags.W = true;
+      } else {
+        if (ch === 'd') lastAtom = { kind: 'digit' };
+        else if (ch === 's') lastAtom = { kind: 'space' };
+        else if (ch === 'w') lastAtom = { kind: 'word' };
+        else if (ch === 'D' || ch === 'S' || ch === 'W') {
+          let ccRe: RegExp | null = null;
+          try { ccRe = new RegExp(`^\\${ch}$`, 'i'); } catch { ccRe = null; }
+          lastAtom = { kind: 'charclass', raw: `\\${ch}`, re: ccRe };
+        } else if (ch === 'b' || ch === 'B') {
+          // zero-width assertion, keep separator state
+        } else if (ch === 'n' || ch === 'r' || ch === 't' || ch === 'f' || ch === 'v') {
+          const wsCh = ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch === 'f' ? '\f' : '\v';
+          lastAtom = { kind: 'literal', ch: wsCh };
+          if (!peekIsQuantifier(i + 1)) pushMandatorySeparator(wsCh);
+        } else if (SAFE_ESCAPED_PUNCT_RE.test(ch)) {
+          lastAtom = { kind: 'literal', ch };
+          if (!peekIsQuantifier(i + 1)) pushMandatorySeparator(ch);
+        } else {
+          // Unknown/opaque escape: NEVER treat as a provably disjoint separator literal!
+          lastAtom = { kind: 'group' };
+        }
+      }
+      escaped = false;
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') {
+        inCharClass = false;
+        const rawCc = pattern.slice(charClassStart, i + 1);
+        const isUniversalCc =
+          rawCc === '[^]' ||
+          (ccFlags.s && ccFlags.S) ||
+          (ccFlags.d && ccFlags.D) ||
+          (ccFlags.w && ccFlags.W);
+        if (isUniversalCc) {
+          lastAtom = { kind: 'dot' };
+        } else {
+          let ccRe: RegExp | null = null;
+          try { ccRe = new RegExp(`^${rawCc}$`, 'i'); } catch { ccRe = null; }
+          lastAtom = { kind: 'charclass', raw: rawCc, re: ccRe };
+        }
+      }
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      charClassStart = i;
+      ccFlags = { s: false, S: false, d: false, D: false, w: false, W: false };
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === '(') {
+      if (pattern[i + 1] === '?') {
+        if (pattern.slice(i, i + 3) === '(?:') {
+          // Advance past `?:` so `:` NEVER acts as a literal separator!
+          i += 2;
+        } else {
+          return {
+            valid: false,
+            reason: 'lookarounds, named groups, and inline modifiers are forbidden in declarative regex patterns',
+          };
+        }
+      }
+      groupStack.push({ hasQuant: false, hasAlt: false });
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === ')') {
+      const closed = groupStack.pop() ?? { hasQuant: false, hasAlt: false };
+      lastAtom = { kind: 'group' };
+      const next = pattern[i + 1];
+      let nextIsAnyQuant = next === '+' || next === '*' || next === '?';
+      let nextIsRepeatingQuant = next === '+' || next === '*';
+      if (!nextIsAnyQuant && next === '{') {
+        const closeB = pattern.indexOf('}', i + 2);
+        if (closeB > i + 2) {
+          const b = pattern.slice(i + 2, closeB);
+          const m = /^(\d+)(?:,(\d*))?$/.exec(b);
+          if (m) {
+            const minR = Number(m[1]);
+            const hasComma = b.includes(',');
+            const maxR = m[2] ? Number(m[2]) : hasComma ? Infinity : minR;
+            nextIsAnyQuant = hasComma ? maxR > minR || maxR > 1 : maxR > 1;
+            if (maxR > 1) nextIsRepeatingQuant = true;
+          }
+        }
+      }
+      if (closed.hasQuant && nextIsRepeatingQuant) {
+        return { valid: false, reason: 'nested quantifiers are forbidden in declarative regex patterns' };
+      }
+      if (closed.hasAlt) {
+        if (nextIsAnyQuant) {
+          return { valid: false, reason: 'quantified or optional alternation group is forbidden in declarative regex patterns' };
+        }
+        branchAltGroups++;
+        if (branchAltGroups > 1) {
+          return { valid: false, reason: 'at most 1 alternation group is allowed per branch (ReDoS guard)' };
+        }
+        if (branchQuantCount > 0) {
+          return {
+            valid: false,
+            reason: 'combining alternation groups with variable/repeating quantifiers in the same branch is forbidden (ReDoS guard)',
+          };
+        }
+      }
+      if (groupStack.length > 0) {
+        if (closed.hasQuant) groupStack[groupStack.length - 1].hasQuant = true;
+        if (closed.hasAlt) groupStack[groupStack.length - 1].hasAlt = true;
+      }
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === '|') {
+      alternations++;
+      if (alternations > 16) {
+        return { valid: false, reason: 'too many alternation branches (max 16)' };
+      }
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1].hasAlt = true;
+      } else {
+        // Only reset per-branch quantifier & alternation-group budgets at top-level alternation
+        activeQuants = [];
+        branchQuantCount = 0;
+        wildcardQuantCount = 0;
+        branchAltGroups = 0;
+      }
+      lastAtom = { kind: 'none' };
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '{') {
+      if (prevWasQuant) {
+        return { valid: false, reason: 'consecutive quantifiers are forbidden in declarative regex patterns' };
+      }
+      if (ch === '{') {
+        const closeBrace = pattern.indexOf('}', i + 1);
+        if (closeBrace > i + 1) {
+          const body = pattern.slice(i + 1, closeBrace);
+          const m = /^(\d+)(?:,(\d*))?$/.exec(body);
+          if (m) {
+            const minR = Number(m[1]);
+            const hasComma = body.includes(',');
+            const hasUnboundedUpper = hasComma && !m[2];
+            const maxR = m[2] ? Number(m[2]) : hasComma ? Infinity : minR;
+            if (minR > MAX_DECLARATIVE_REGEX_REPEAT || (Number.isFinite(maxR) && maxR > MAX_DECLARATIVE_REGEX_REPEAT)) {
+              return {
+                valid: false,
+                reason: `quantifier repetition bound exceeds max ${MAX_DECLARATIVE_REGEX_REPEAT} (ReDoS guard)`,
+              };
+            }
+            if (Number.isFinite(maxR) && maxR < minR) {
+              return { valid: false, reason: 'invalid quantifier bounds (max < min)' };
+            }
+            // Treat ANY variable `{m,n}` (`max > min`, including `{0,1}`!) as a variable quantifier
+            const isVariableRange = hasUnboundedUpper || (hasComma && maxR > minR);
+            if (isVariableRange) {
+              const err = registerVariableQuant();
+              if (err) return err;
+            }
+            if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuant = true;
+            prevWasQuant = true;
+            i = closeBrace;
+            continue;
+          }
+        }
+        prevWasQuant = false;
+        continue;
+      }
+      const err = registerVariableQuant();
+      if (err) return err;
+      if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuant = true;
+      prevWasQuant = true;
+      continue;
+    }
+    if (ch === '?') {
+      // Standalone `?` (not lazy modifier after `+`/`*`/`{...}`) counts as a variable quantifier (blocks `a?^25 a^25` & `([a-z]?[a-z]?)+$`)!
+      if (!prevWasQuant) {
+        const err = registerVariableQuant();
+        if (err) return err;
+        if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuant = true;
+      }
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === '.') {
+      lastAtom = { kind: 'dot' };
+      prevWasQuant = false;
+      continue;
+    }
+    if (ch === '^' || ch === '$') {
+      prevWasQuant = false;
+      continue;
+    }
+    lastAtom = { kind: 'literal', ch };
+    // Only a top-level (non-group), mandatory (unquantified) literal can serve as a disjoint separator!
+    if (!peekIsQuantifier(i + 1)) {
+      pushMandatorySeparator(ch);
+    }
+    prevWasQuant = false;
+  }
+
+  try {
+    new RegExp(pattern, 'i');
+    return { valid: true };
+  } catch (err) {
+    return { valid: false, reason: err instanceof Error ? err.message : 'invalid regex syntax' };
+  }
+}
+
+function scanZeroTrustValue(node: unknown, trail: string, depth: number, errors: string[]): void {
+  if (node === null || node === undefined) return;
+  if (depth > 24) {
+    errors.push(`Maximum nesting depth (24) exceeded at ${trail}`);
+    return;
+  }
+  if (typeof node === 'string') {
+    for (const re of FORBIDDEN_CODE_PATTERNS) {
+      if (re.test(node)) {
+        errors.push(`Forbidden executable code pattern detected at ${trail}`);
+        break;
+      }
+    }
+    const sec = detectLiteralSecret(node);
+    if (sec) {
+      errors.push(`Forbidden literal secret (${sec}) detected at ${trail} — use {{secret:alias}} instead`);
+    }
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) scanZeroTrustValue(node[i], `${trail}[${i}]`, depth + 1, errors);
+    return;
+  }
+  if (typeof node === 'object') {
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (FORBIDDEN_KEYS.has(k)) {
+        errors.push(`Forbidden key "${k}" at ${trail}.${k} (zero CSS/XPath selectors or executable JS allowed)`);
+        continue;
+      }
+      scanZeroTrustValue(v, `${trail}.${k}`, depth + 1, errors);
+    }
+  }
+}
+
+function validateAnchorFields(anchor: unknown, trail: string, errors: string[]): void {
+  if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) return;
+  const a = anchor as Record<string, unknown>;
+  if (a.matchMode !== undefined && (typeof a.matchMode !== 'string' || !VALID_ANCHOR_MATCH_MODES.has(a.matchMode))) {
+    errors.push(`${trail}.matchMode: invalid value "${String(a.matchMode)}" (expected "semantic", "dynamic_option", or "dynamic_text")`);
+  }
+  if (a.preferFirstMatch !== undefined && typeof a.preferFirstMatch !== 'boolean') {
+    errors.push(`${trail}.preferFirstMatch: must be a boolean`);
+  }
+  if (a.siblingIndex !== undefined && (!Number.isInteger(a.siblingIndex) || (a.siblingIndex as number) < 0)) {
+    errors.push(`${trail}.siblingIndex: must be a non-negative integer`);
+  }
+  if (a.siblingCount !== undefined && (!Number.isInteger(a.siblingCount) || (a.siblingCount as number) < 1)) {
+    errors.push(`${trail}.siblingCount: must be a positive integer`);
+  }
+}
+
+function validateExpectFields(expectObj: unknown, trail: string, errors: string[]): void {
+  if (!expectObj || typeof expectObj !== 'object' || Array.isArray(expectObj)) return;
+  const ex = expectObj as Record<string, unknown>;
+  if (ex.urlMatches !== undefined) {
+    if (typeof ex.urlMatches !== 'string') {
+      errors.push(`${trail}.urlMatches: must be a string`);
+    } else {
+      const rx = validateSafeDeclarativeRegex(ex.urlMatches);
+      if (!rx.valid) errors.push(`${trail}.urlMatches: unsafe regex (${rx.reason})`);
+    }
+  }
+}
+
+function validateExtractSource(src: unknown, trail: string, errors: string[]): void {
+  if (!src || typeof src !== 'object' || Array.isArray(src)) {
+    errors.push(`${trail}: source must be an object`);
+    return;
+  }
+  const s = src as Record<string, unknown>;
+  if (s.region !== undefined) {
+    const regs = Array.isArray(s.region) ? s.region : [s.region];
+    if (regs.length === 0) errors.push(`${trail}.region: must not be empty`);
+    for (const r of regs) {
+      if (typeof r !== 'string' || !VALID_WEBMCP_REGIONS.has(r as WebMcpRegionFilter)) {
+        errors.push(`${trail}.region: invalid region "${String(r)}" (valid: ${VALID_WEBMCP_REGIONS_LIST})`);
+      }
+    }
+  }
+  if (s.excludeRegions !== undefined) {
+    if (!Array.isArray(s.excludeRegions)) {
+      errors.push(`${trail}.excludeRegions: must be an array`);
+    } else {
+      for (const r of s.excludeRegions) {
+        if (typeof r !== 'string' || !VALID_WEBMCP_REGIONS.has(r as WebMcpRegionFilter)) {
+          errors.push(`${trail}.excludeRegions: invalid region "${String(r)}" (valid: ${VALID_WEBMCP_REGIONS_LIST})`);
+        }
+      }
+    }
+  }
+  if (s.textContains !== undefined && typeof s.textContains !== 'string') {
+    errors.push(`${trail}.textContains: must be a string`);
+  }
+  if (s.excludeTextContains !== undefined) {
+    if (typeof s.excludeTextContains === 'string') {
+      // valid string
+    } else if (Array.isArray(s.excludeTextContains)) {
+      for (let ei = 0; ei < s.excludeTextContains.length; ei++) {
+        if (typeof s.excludeTextContains[ei] !== 'string') {
+          errors.push(`${trail}.excludeTextContains[${ei}]: must be a string`);
+        }
+      }
+    } else {
+      errors.push(`${trail}.excludeTextContains: must be a string or string[]`);
+    }
+  }
+  if (s.hrefContains !== undefined && typeof s.hrefContains !== 'string') {
+    errors.push(`${trail}.hrefContains: must be a string`);
+  }
+  if (s.textPattern !== undefined) {
+    const rx = validateSafeDeclarativeRegex(String(s.textPattern));
+    if (!rx.valid) errors.push(`${trail}.textPattern: unsafe regex (${rx.reason})`);
+  }
+  if (s.hrefPattern !== undefined) {
+    const rx = validateSafeDeclarativeRegex(String(s.hrefPattern));
+    if (!rx.valid) errors.push(`${trail}.hrefPattern: unsafe regex (${rx.reason})`);
+  }
+  for (const lk of ['limit', 'maxItems'] as const) {
+    if (s[lk] !== undefined) {
+      const n = Number(s[lk]);
+      if (!Number.isInteger(n) || n < 1 || n > 500) {
+        errors.push(`${trail}.${lk}: must be an integer between 1 and 500`);
+      }
+    }
+  }
+  if (s.minTextLength !== undefined) {
+    const n = Number(s.minTextLength);
+    if (!Number.isInteger(n) || n < 0 || n > 2000) {
+      errors.push(`${trail}.minTextLength: must be an integer between 0 and 2000`);
+    }
+  }
+  if (s.extract !== undefined && (typeof s.extract !== 'string' || !VALID_EXTRACT_ATTRS.has(s.extract))) {
+    errors.push(`${trail}.extract: invalid attribute "${String(s.extract)}" (expected "text", "href", "value", or "entity")`);
+  }
+}
+
+function validateEd25519SignatureEnvelope(sig: unknown, errors: string[]): void {
+  if (sig === undefined || sig === null) return;
+  const s = sig as Record<string, unknown>;
+  if (typeof s !== 'object' || Array.isArray(s)) {
+    errors.push('Invalid signature: expected an Ed25519 signature object');
+    return;
+  }
+  if (s.alg !== 'Ed25519') {
+    errors.push(`Invalid signature.alg "${String(s.alg)}" (expected "Ed25519")`);
+  }
+  if (typeof s.signedAt !== 'string' || !s.signedAt.trim()) {
+    errors.push('Invalid signature.signedAt: expected non-empty ISO timestamp');
+  }
+  if (typeof s.sig !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(s.sig.trim())) {
+    errors.push('Invalid signature.sig: expected base64-encoded Ed25519 signature');
+  } else {
+    const sigBytes = Buffer.from(s.sig.trim(), 'base64');
+    if (sigBytes.length !== 64) {
+      errors.push(`Invalid signature.sig length: expected 64 bytes for Ed25519, got ${sigBytes.length}`);
+    }
+  }
+}
+
+/** Zero-Trust structural validator for Vitesse 3 `.patch.json` overlay documents. */
+export function validateWebMcpPatchOverlay(raw: unknown): ValidationResult {
+  const errors: string[] = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, errors: ['Invalid .patch.json overlay: expected a JSON object'] };
+  }
+  const ov = raw as Record<string, unknown>;
+  if (typeof ov.targetId !== 'string' || !SAFE_SITE_ID_RE.test(ov.targetId)) {
+    errors.push(`Invalid targetId: "${String(ov.targetId)}" (expected ^[a-z0-9][a-z0-9._-]{1,80}$)`);
+  }
+  if (ov.targetIntegrity !== undefined && (typeof ov.targetIntegrity !== 'string' || !ov.targetIntegrity.trim())) {
+    errors.push('Invalid targetIntegrity: must be a non-empty SHA-256 integrity string when provided');
+  }
+  if (!ov.anchorPatches || typeof ov.anchorPatches !== 'object' || Array.isArray(ov.anchorPatches)) {
+    errors.push('Invalid anchorPatches: expected a plain object mapping "<toolName>:<stepId>[:<fieldIdx>]" to anchor patches');
+  } else {
+    for (const [patchKey, patchVal] of Object.entries(ov.anchorPatches as Record<string, unknown>)) {
+      if (!SAFE_PATCH_KEY_RE.test(patchKey) || FORBIDDEN_KEYS.has(patchKey)) {
+        errors.push(`$.anchorPatches: invalid patchKey "${patchKey}" (expected "<toolName>:<stepId>[:<fieldIndex>]")`);
+        continue;
+      }
+      if (!patchVal || typeof patchVal !== 'object' || Array.isArray(patchVal)) {
+        errors.push(`$.anchorPatches.${patchKey}: patch value must be an object`);
+        continue;
+      }
+      validateAnchorFields(patchVal, `$.anchorPatches.${patchKey}`, errors);
+    }
+  }
+  // Full top-level + nested Zero-Trust scan (blocks selector/JS/secret injection anywhere in overlay!)
+  scanZeroTrustValue(ov, '$', 0, errors);
+  validateEd25519SignatureEnvelope(ov.signature, errors);
+  return { valid: errors.length === 0, errors };
+}
+
 export interface ValidationOptions {
   /** Require a valid SHA-256 `integrity` hash on the document (fail closed if missing or tampered). */
   requireIntegrity?: boolean;
@@ -576,43 +1243,77 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
   }
 
   // Recursive Zero-Trust walk: zero JS, zero CSS/XPath selectors, zero literal secrets
-  const walk = (node: unknown, trail: string, depth: number): void => {
-    if (node === null || node === undefined) return;
-    if (depth > 24) {
-      errors.push(`Maximum nesting depth (24) exceeded at ${trail}`);
-      return;
-    }
-    if (typeof node === 'string') {
-      for (const re of FORBIDDEN_CODE_PATTERNS) {
-        if (re.test(node)) {
-          errors.push(`Forbidden executable code pattern detected at ${trail}`);
-          break;
-        }
+  scanZeroTrustValue(doc, '$', 0, errors);
+
+  const VALID_SITE_STEP_KINDS = new Set(['act', 'fill_form', 'extract', 'wait', 'dismiss_obstacles']);
+  const VALID_ACT_ACTIONS = new Set(['click', 'fill', 'select', 'toggle', 'press_enter', 'press', 'scroll']);
+
+  const validateSiteSteps = (stepList: unknown[], ownerLabel: string) => {
+    for (let si = 0; si < stepList.length; si++) {
+      const st = stepList[si] as Record<string, unknown> | null;
+      const sTrail = `${ownerLabel} steps[${si}]`;
+      if (!st || typeof st !== 'object' || Array.isArray(st)) {
+        errors.push(`${sTrail}: must be an object`);
+        continue;
       }
-      const sec = detectLiteralSecret(node);
-      if (sec) {
-        errors.push(`Forbidden literal secret (${sec}) detected at ${trail} — use {{secret:alias}} instead`);
+      if (typeof st.kind !== 'string' || !VALID_SITE_STEP_KINDS.has(st.kind)) {
+        errors.push(`${sTrail}: invalid step kind "${String(st.kind)}"`);
+        continue;
       }
-      return;
-    }
-    if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i++) walk(node[i], `${trail}[${i}]`, depth + 1);
-      return;
-    }
-    if (typeof node === 'object') {
-      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-        if (FORBIDDEN_KEYS.has(k)) {
-          errors.push(`Forbidden key "${k}" at ${trail}.${k} (zero CSS/XPath selectors or executable JS allowed)`);
-          continue;
+      if (st.kind === 'act') {
+        if (typeof st.action !== 'string' || !VALID_ACT_ACTIONS.has(st.action)) {
+          errors.push(`${sTrail}: invalid act action "${String(st.action)}"`);
         }
-        walk(v, `${trail}.${k}`, depth + 1);
+        if (st.optional !== undefined && typeof st.optional !== 'boolean') {
+          errors.push(`${sTrail}: optional must be a boolean`);
+        }
+        validateAnchorFields(st.anchor, `${sTrail}.anchor`, errors);
+        validateExpectFields(st.expect, `${sTrail}.expect`, errors);
+      } else if (st.kind === 'fill_form') {
+        if (!Array.isArray(st.fields) || st.fields.length === 0) {
+          errors.push(`${sTrail}: fill_form requires a non-empty fields[] array`);
+        } else {
+          for (let fi = 0; fi < st.fields.length; fi++) {
+            const fld = st.fields[fi] as Record<string, unknown> | null;
+            if (fld && typeof fld === 'object') {
+              validateAnchorFields(fld.anchor, `${sTrail}.fields[${fi}].anchor`, errors);
+            }
+          }
+        }
+        validateAnchorFields(st.submitAnchor, `${sTrail}.submitAnchor`, errors);
+        validateExpectFields(st.expect, `${sTrail}.expect`, errors);
+      } else if (st.kind === 'wait') {
+        const msVal = Number(st.ms);
+        if (!Number.isFinite(msVal) || msVal < 0 || msVal > 30_000) {
+          errors.push(`${sTrail}: wait step requires numeric "ms" between 0 and 30000`);
+        }
+      } else if (st.kind === 'dismiss_obstacles') {
+        validateAnchorFields(st.anchor, `${sTrail}.anchor`, errors);
+      } else if (st.kind === 'extract') {
+        if (!st.fields || typeof st.fields !== 'object' || Array.isArray(st.fields)) {
+          errors.push(`${sTrail}: extract requires a fields object`);
+        } else {
+          for (const [fk, fv] of Object.entries(st.fields as Record<string, unknown>)) {
+            const fSpec = fv as Record<string, unknown> | null;
+            const fTrail = `${sTrail}.fields.${fk}`;
+            if (!fSpec || typeof fSpec !== 'object' || !Array.isArray(fSpec.sources)) {
+              errors.push(`${fTrail}: requires a sources[] array`);
+              continue;
+            }
+            if (fSpec.minItems !== undefined && (!Number.isInteger(fSpec.minItems) || (fSpec.minItems as number) < 0)) {
+              errors.push(`${fTrail}.minItems: must be a non-negative integer`);
+            }
+            if (fSpec.required !== undefined && typeof fSpec.required !== 'boolean') {
+              errors.push(`${fTrail}.required: must be a boolean`);
+            }
+            for (let srcIdx = 0; srcIdx < fSpec.sources.length; srcIdx++) {
+              validateExtractSource(fSpec.sources[srcIdx], `${fTrail}.sources[${srcIdx}]`, errors);
+            }
+          }
+        }
       }
     }
   };
-  walk(doc, '$', 0);
-
-  const VALID_SITE_STEP_KINDS = new Set(['act', 'fill_form', 'extract', 'wait', 'dismiss_obstacles']);
-  const VALID_ACT_ACTIONS = new Set(['click', 'fill', 'select', 'toggle', 'press_enter', 'scroll']);
 
   if (doc.kind === 'site') {
     if (!Array.isArray(doc.origins) || doc.origins.length === 0) {
@@ -621,6 +1322,24 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
       for (const o of doc.origins) {
         if (typeof o !== 'string' || !/^https?:\/\/[^/\s]+$/i.test(o)) {
           errors.push(`Invalid origin: "${String(o)}" (expected https://host[:port])`);
+        }
+      }
+    }
+    if (doc.fragments !== undefined) {
+      if (!doc.fragments || typeof doc.fragments !== 'object' || Array.isArray(doc.fragments)) {
+        errors.push('$.fragments: must be an object mapping fragment names to { steps: [...] }');
+      } else {
+        for (const [fragName, fragVal] of Object.entries(doc.fragments as Record<string, unknown>)) {
+          if (!fragName.trim() || FORBIDDEN_KEYS.has(fragName)) {
+            errors.push(`$.fragments.${fragName}: invalid or forbidden fragment name`);
+            continue;
+          }
+          const fv = fragVal as Record<string, unknown> | null;
+          if (!fv || typeof fv !== 'object' || Array.isArray(fv) || !Array.isArray(fv.steps)) {
+            errors.push(`$.fragments.${fragName}: requires a steps[] array`);
+            continue;
+          }
+          validateSiteSteps(fv.steps, `Fragment "${fragName}"`);
         }
       }
     }
@@ -652,37 +1371,76 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
         if (!Array.isArray(t?.steps)) {
           errors.push(`Tool "${tLabel}": steps[] is required`);
         } else {
-          for (let si = 0; si < t.steps.length; si++) {
-            const st = t.steps[si] as Record<string, unknown> | null;
-            const sTrail = `Tool "${tLabel}" steps[${si}]`;
-            if (!st || typeof st !== 'object' || Array.isArray(st)) {
-              errors.push(`${sTrail}: must be an object`);
-              continue;
-            }
-            if (typeof st.kind !== 'string' || !VALID_SITE_STEP_KINDS.has(st.kind)) {
-              errors.push(`${sTrail}: invalid step kind "${String(st.kind)}"`);
-              continue;
-            }
-            if (st.kind === 'act') {
-              if (typeof st.action !== 'string' || !VALID_ACT_ACTIONS.has(st.action)) {
-                errors.push(`${sTrail}: invalid act action "${String(st.action)}"`);
-              }
-            } else if (st.kind === 'fill_form') {
-              if (!Array.isArray(st.fields) || st.fields.length === 0) {
-                errors.push(`${sTrail}: fill_form requires a non-empty fields[] array`);
-              }
-            } else if (st.kind === 'extract') {
-              if (!st.fields || typeof st.fields !== 'object' || Array.isArray(st.fields)) {
-                errors.push(`${sTrail}: extract requires a fields object`);
-              }
+          validateSiteSteps(t.steps, `Tool "${tLabel}"`);
+        }
+      }
+    }
+  } else if (doc.kind === 'flow') {
+    const usesValidObj = Boolean(doc.uses && typeof doc.uses === 'object' && !Array.isArray(doc.uses));
+    if (doc.uses !== undefined) {
+      if (!usesValidObj) {
+        errors.push('$.uses: must be an object mapping site aliases to { id: "<siteId>" }');
+      } else {
+        for (const [alias, ref] of Object.entries(doc.uses as Record<string, unknown>)) {
+          if (!/^[a-zA-Z0-9_-]{1,48}$/.test(alias)) {
+            errors.push(`$.uses.${alias}: invalid site alias`);
+          }
+          if (!ref || typeof ref !== 'object' || Array.isArray(ref)) {
+            errors.push(
+              `$.uses.${alias}: must be an object { id: "<siteId>" } (got ${typeof ref === 'string' ? `string "${ref}"` : Array.isArray(ref) ? 'array' : String(ref)})`,
+            );
+            continue;
+          }
+          const rObj = ref as Record<string, unknown>;
+          if (typeof rObj.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,80}$/.test(rObj.id)) {
+            const mistyped =
+              typeof rObj.siteId === 'string'
+                ? 'siteId'
+                : typeof rObj.site === 'string'
+                  ? 'site'
+                  : null;
+            errors.push(
+              mistyped
+                ? `$.uses.${alias}: missing required "id" field — use "id" instead of "${mistyped}"`
+                : `$.uses.${alias}.id: must be a valid site id string (expected ^[a-z0-9][a-z0-9._-]{1,80}$)`,
+            );
+          }
+          if (rObj.version !== undefined && (typeof rObj.version !== 'string' || !rObj.version.trim())) {
+            errors.push(`$.uses.${alias}.version: must be a non-empty version string when provided`);
+          }
+        }
+      }
+    }
+    const hasUses = Boolean(usesValidObj && Object.keys(doc.uses as object).length > 0);
+    const bundledValidObj = Boolean(
+      doc.bundledSites && typeof doc.bundledSites === 'object' && !Array.isArray(doc.bundledSites),
+    );
+    if (doc.bundledSites !== undefined) {
+      if (!bundledValidObj) {
+        errors.push('$.bundledSites: must be an object mapping site aliases to WebMcpSiteDocument objects');
+      } else {
+        for (const [alias, subDoc] of Object.entries(doc.bundledSites as Record<string, unknown>)) {
+          if (!/^[a-zA-Z0-9_-]{1,48}$/.test(alias)) {
+            errors.push(`$.bundledSites.${alias}: invalid site alias`);
+          }
+          if (!subDoc || typeof subDoc !== 'object' || Array.isArray(subDoc)) {
+            errors.push(`$.bundledSites.${alias}: must be a valid site document object`);
+            continue;
+          }
+          if ((subDoc as Record<string, unknown>).kind !== 'site') {
+            errors.push(`$.bundledSites.${alias}: bundled document must have kind="site"`);
+            continue;
+          }
+          const subCheck = validateWebMcpDocument(subDoc, { requireIntegrity: false });
+          if (!subCheck.valid) {
+            for (const subErr of subCheck.errors) {
+              errors.push(`$.bundledSites.${alias}: ${subErr}`);
             }
           }
         }
       }
     }
-  } else if (doc.kind === 'flow') {
-    const hasUses = Boolean(doc.uses && typeof doc.uses === 'object' && Object.keys(doc.uses as object).length > 0);
-    const hasBundled = Boolean(doc.bundledSites && typeof doc.bundledSites === 'object' && Object.keys(doc.bundledSites as object).length > 0);
+    const hasBundled = Boolean(bundledValidObj && Object.keys(doc.bundledSites as object).length > 0);
     if (!hasUses && !hasBundled) {
       errors.push('kind="flow" requires at least one entry in uses or bundledSites');
     }
@@ -690,12 +1448,25 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
       errors.push('kind="flow" requires at least one step in steps[]');
     } else {
       const VALID_FLOW_KINDS = new Set(['call', 'fanout', 'transform', 'gate', 'forEach']);
+      const MISTYPED_ARG_KEYS = ['input', 'with'] as const;
+      const seenFlowStepIds = new Set<string>();
       const checkFlowSteps = (arr: unknown[], trail: string) => {
         for (let i = 0; i < arr.length; i++) {
           const st = arr[i] as Record<string, unknown> | null;
           if (!st || typeof st !== 'object' || Array.isArray(st)) {
             errors.push(`${trail}[${i}] must be a step object`);
             continue;
+          }
+          if (st.id !== undefined) {
+            if (typeof st.id !== 'string' || !st.id.trim()) {
+              errors.push(`${trail}[${i}].id must be a non-empty string`);
+            } else if (FORBIDDEN_KEYS.has(st.id)) {
+              errors.push(`${trail}[${i}].id: forbidden step id "${st.id}"`);
+            } else if (seenFlowStepIds.has(st.id)) {
+              errors.push(`${trail}[${i}].id: duplicate flow step id "${st.id}"`);
+            } else {
+              seenFlowStepIds.add(st.id);
+            }
           }
           if (typeof st.kind !== 'string' || !VALID_FLOW_KINDS.has(st.kind)) {
             errors.push(`${trail}[${i}] invalid flow step kind "${String(st.kind)}"`);
@@ -704,6 +1475,14 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
           if (st.kind === 'call') {
             if (typeof st.call !== 'string' || !/^[a-zA-Z0-9_-]+\.[a-z0-9_]+$/.test(st.call.trim())) {
               errors.push(`${trail}[${i}] call step requires "call" in "siteAlias.toolName" format (got "${String(st.call)}")`);
+            }
+            for (const badKey of MISTYPED_ARG_KEYS) {
+              if (st[badKey] !== undefined) {
+                errors.push(`${trail}[${i}] unexpected key "${badKey}" on call step — use "args" instead`);
+              }
+            }
+            if (st.args !== undefined && (!st.args || typeof st.args !== 'object' || Array.isArray(st.args))) {
+              errors.push(`${trail}[${i}].args must be an object`);
             }
           } else if (st.kind === 'fanout') {
             if (!st.branches || typeof st.branches !== 'object' || Array.isArray(st.branches)) {
@@ -717,8 +1496,17 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
               }
               for (const [bName, bVal] of entries) {
                 const bv = bVal as Record<string, unknown> | null;
-                if (!bv || typeof bv !== 'object' || typeof bv.call !== 'string' || !bv.call.includes('.')) {
+                if (!bv || typeof bv !== 'object' || Array.isArray(bv) || typeof bv.call !== 'string' || !bv.call.includes('.')) {
                   errors.push(`${trail}[${i}].branches.${bName} requires "call" in "siteAlias.toolName" format`);
+                  continue;
+                }
+                for (const badKey of MISTYPED_ARG_KEYS) {
+                  if (bv[badKey] !== undefined) {
+                    errors.push(`${trail}[${i}].branches.${bName}: unexpected key "${badKey}" — use "args" instead`);
+                  }
+                }
+                if (bv.args !== undefined && (!bv.args || typeof bv.args !== 'object' || Array.isArray(bv.args))) {
+                  errors.push(`${trail}[${i}].branches.${bName}.args must be an object`);
                 }
               }
             }
@@ -751,6 +1539,9 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
       checkFlowSteps(doc.steps as unknown[], '$.steps');
     }
   }
+
+  // Structural validation of Ed25519 signature envelope whenever present (catches malformed/truncated signatures even without trustedPublicKeys)
+  validateEd25519SignatureEnvelope(doc.signature, errors);
 
   // Integrity & Ed25519 signature verification
   const hasIntegrity = typeof doc.integrity === 'string' && doc.integrity.trim().length > 0;
@@ -906,11 +1697,22 @@ export class WebMcpRegistry {
         const fp = path.join(this.overlaysDir, entry);
         try {
           const patch = JSON.parse(fs.readFileSync(fp, 'utf8')) as WebMcpPatchOverlay;
-          if (patch?.targetId && patch.anchorPatches && typeof patch.anchorPatches === 'object') {
-            this.patches.set(patch.targetId, patch);
+          const pCheck = validateWebMcpPatchOverlay(patch);
+          if (!pCheck.valid) {
+            errors.push({ file: fp, errors: pCheck.errors });
+            continue;
           }
-        } catch {
-          // ignore corrupted overlay
+          const expectedFilename = `${patch.targetId}.patch.json`;
+          if (entry !== expectedFilename) {
+            errors.push({
+              file: fp,
+              errors: [`Overlay filename "${entry}" does not match targetId "${patch.targetId}" (expected "${expectedFilename}")`],
+            });
+            continue;
+          }
+          this.patches.set(patch.targetId, patch);
+        } catch (err) {
+          errors.push({ file: fp, errors: [err instanceof Error ? err.message : String(err)] });
         }
       }
     }
@@ -1020,30 +1822,107 @@ export class WebMcpRegistry {
     return { filePath, doc: withIntegrity };
   }
 
-  /** Saves a local Vitesse 3 patch overlay without altering the signed `.webmcp` document. */
-  saveAnchorPatch(siteId: string, patchKey: string, patchAnchor: Partial<SemanticAnchor>): WebMcpPatchOverlay {
+  /** Saves a local Vitesse 3 patch overlay without altering the signed `.webmcp` document (Zero-Trust validated). */
+  saveAnchorPatch(
+    siteId: string,
+    patchKey: string,
+    patchAnchor: Partial<SemanticAnchor>,
+    opts?: { targetIntegrity?: string; privateKeyPem?: string; publisher?: string; keyId?: string },
+  ): WebMcpPatchOverlay {
     if (typeof siteId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,80}$/.test(siteId)) {
       throw new Error(`Invalid siteId "${String(siteId)}" for patch overlay (path traversal blocked)`);
     }
+    if (typeof patchKey !== 'string' || !SAFE_PATCH_KEY_RE.test(patchKey) || FORBIDDEN_KEYS.has(patchKey)) {
+      throw new Error(`Invalid patchKey "${String(patchKey)}" (expected "<toolName>:<stepId>[:<fieldIndex>]")`);
+    }
+    if (!patchAnchor || typeof patchAnchor !== 'object' || Array.isArray(patchAnchor)) {
+      throw new Error('patchAnchor must be a non-null SemanticAnchor patch object');
+    }
+    const ztErrors: string[] = [];
+    scanZeroTrustValue(patchAnchor, '$.patchAnchor', 0, ztErrors);
+    validateAnchorFields(patchAnchor, '$.patchAnchor', ztErrors);
+    if (ztErrors.length > 0) {
+      throw new Error(`Zero-Trust validator rejected patch overlay: ${ztErrors.join('; ')}`);
+    }
     this.ensureDirs();
+    const resolvedIntegrity =
+      opts?.targetIntegrity ??
+      this.sites.get(siteId)?.doc.integrity ??
+      (() => {
+        const siteFp = path.join(this.webmcpDir, `${siteId}.webmcp`);
+        if (!fs.existsSync(siteFp)) return undefined;
+        try {
+          const d = JSON.parse(fs.readFileSync(siteFp, 'utf8')) as WebMcpSiteDocument;
+          return d?.integrity;
+        } catch {
+          return undefined;
+        }
+      })();
     const existing = this.patches.get(siteId) ?? {
       targetId: siteId,
-      targetIntegrity: this.sites.get(siteId)?.doc.integrity,
+      targetIntegrity: resolvedIntegrity,
       updatedAt: new Date().toISOString(),
       anchorPatches: {},
     };
-    const updated: WebMcpPatchOverlay = {
-      ...existing,
+    const { signature: _droppedSig, ...existingUnsigned } = existing;
+    void _droppedSig;
+    let updated: WebMcpPatchOverlay = {
+      ...existingUnsigned,
+      targetId: siteId,
+      ...(resolvedIntegrity ? { targetIntegrity: resolvedIntegrity } : existing.targetIntegrity ? { targetIntegrity: existing.targetIntegrity } : {}),
       updatedAt: new Date().toISOString(),
       anchorPatches: {
         ...existing.anchorPatches,
         [patchKey]: patchAnchor,
       },
     };
+    if (opts?.privateKeyPem) {
+      updated = signWebMcpPatchOverlay(updated, opts.privateKeyPem, {
+        ...(opts.publisher ? { publisher: opts.publisher } : {}),
+        ...(opts.keyId ? { keyId: opts.keyId } : {}),
+      });
+    }
     const fp = path.join(this.overlaysDir, `${siteId}.patch.json`);
     fs.writeFileSync(fp, JSON.stringify(updated, null, 2) + '\n', 'utf8');
     this.patches.set(siteId, updated);
     return updated;
+  }
+
+  /** Removes a single `patchKey` from a local Vitesse 3 overlay, or deletes the entire overlay file when `patchKey` is omitted. */
+  deletePatch(siteId: string, patchKey?: string): boolean {
+    if (typeof siteId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,80}$/.test(siteId)) {
+      throw new Error(`Invalid siteId "${String(siteId)}" for deletePatch`);
+    }
+    const fp = path.join(this.overlaysDir, `${siteId}.patch.json`);
+    if (!patchKey) {
+      this.patches.delete(siteId);
+      if (fs.existsSync(fp)) {
+        fs.unlinkSync(fp);
+        return true;
+      }
+      return false;
+    }
+    const existing = this.patches.get(siteId) ?? (fs.existsSync(fp)
+      ? (() => { try { return JSON.parse(fs.readFileSync(fp, 'utf8')) as WebMcpPatchOverlay; } catch { return null; } })()
+      : null);
+    if (!existing || !existing.anchorPatches || !Object.prototype.hasOwnProperty.call(existing.anchorPatches, patchKey)) return false;
+    const nextPatches = { ...existing.anchorPatches };
+    delete nextPatches[patchKey];
+    if (Object.keys(nextPatches).length === 0) {
+      this.patches.delete(siteId);
+      if (fs.existsSync(fp)) fs.unlinkSync(fp);
+      return true;
+    }
+    const { signature: _droppedSig, ...rest } = existing;
+    void _droppedSig;
+    const updated: WebMcpPatchOverlay = {
+      ...rest,
+      updatedAt: new Date().toISOString(),
+      anchorPatches: nextPatches,
+    };
+    fs.writeFileSync(fp, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+    this.patches.set(siteId, updated);
+    return true;
   }
 
   getPatch(siteId: string): WebMcpPatchOverlay | null {

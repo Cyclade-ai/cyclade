@@ -97,12 +97,12 @@ jobs:
                 console.error('SECURITY FAILURE: confirm_commit exposed in LLM MCP schema!');
                 process.exit(1);
               }
-              if (raw.length > 3200) {
-                console.error('TOKEN BLOAT: TOOLS schema exceeds 3200 chars:', raw.length);
+              if (raw.length > 6000) {
+                console.error('TOKEN BLOAT: TOOLS schema exceeds 6000 chars:', raw.length);
                 process.exit(1);
               }
               const names = new Set(TOOLS.map((t) => t.name));
-              for (const req of ['observe', 'goto', 'click', 'set_viewport', 'console', 'network', 'webmcp_list', 'webmcp_run', 'webmcp_compile']) {
+              for (const req of ['observe', 'goto', 'click', 'set_viewport', 'console', 'network', 'webmcp_list', 'webmcp_run', 'webmcp_compile', 'webmcp_inspect', 'webmcp_heal']) {
                 if (!names.has(req)) {
                   console.error('Missing required MCP tool:', req);
                   process.exit(1);

@@ -53,7 +53,7 @@ const PACKAGES = [
   {
     dir: 'mcp-server',
     banner:
-      '> **Package:** `@cyclade/mcp` — Cyclade Browser CLI (`npx @cyclade/mcp init|pull|doctor|observe|run|skills`) & thin MCP 2024-11-05 stdio server. Docs: [cyclade.ai/docs](https://www.cyclade.ai/docs/).\n\n',
+      '> **Package:** `@cyclade/mcp` — Cyclade Browser CLI (`npx @cyclade/mcp init|pull|doctor|clean|observe|peek|run|skills|mcp`) & thin MCP 2024-11-05 stdio server. Docs: [cyclade.ai/docs](https://www.cyclade.ai/docs/).\n\n',
   },
 ];
 

@@ -19,7 +19,7 @@
  *      Wikipedia, ESPN, Inbox) en vrais tableaux Markdown ligne par ligne.
  */
 
-import { isControlValueOpticallyVisible, type CycladeNode, type CycladeWorld } from '../brain/world';
+import { isControlValueOpticallyVisible, type AntiBotSignal, type CycladeNode, type CycladeWorld } from '../brain/world';
 import { sanitizePerceptualText } from '../retina/physics';
 import { evaluateEffectiveCommitGuard, isLikelyCommitLabel } from '../hands/hands';
 
@@ -49,6 +49,12 @@ export interface Cyclade1DView {
   screensBelow: number;
   screensAbove: number;
   tokenEstimate: number;
+  /** Deterministic WAF / anti-bot challenge telemetry (never mutates `scene12`). */
+  antiBot?: AntiBotSignal;
+  /** Main-frame HTTP status observed for this page, if available. */
+  httpStatus?: number;
+  /** True when a consent-or-pay wall (accept or subscribe, no reject option) is detected. */
+  consentWall?: boolean;
 }
 
 const SAFE_NATIVE_WEBMCP_NAME_RE = /^[a-zA-Z0-9._:/-]{1,64}$/;
@@ -1485,6 +1491,7 @@ function renderFlowRegion(
   let inlineY = -9999;
   let inlineRight = -9999;
   let inlineEndedWithKvMetric = false;
+  let inlineStartedWithKvMetric = false;
 
   const flushInline = () => {
     if (!inlineLine.length) return;
@@ -1501,6 +1508,7 @@ function renderFlowRegion(
     inlineY = -9999;
     inlineRight = -9999;
     inlineEndedWithKvMetric = false;
+    inlineStartedWithKvMetric = false;
   };
 
   for (const it of items) {
@@ -1666,8 +1674,9 @@ function renderFlowRegion(
 
     const r = nd.atom.docRect;
     const cy = r[1] + r[3] * 0.5;
-    const isKvMetricTail = isShortMetricValueNode(nd) && inlineLine.length === 1 && !inlineEndedWithKvMetric;
-    const maxInlineGap = isKvMetricTail ? 280 : 52;
+    const curIsShortMetric = isShortMetricValueNode(nd);
+    const isKvMetricTail = curIsShortMetric && inlineLine.length === 1 && !inlineStartedWithKvMetric && !inlineEndedWithKvMetric;
+    const maxInlineGap = isKvMetricTail ? 420 : inlineStartedWithKvMetric && !curIsShortMetric ? 14 : 52;
     const sameHorizLine =
       inlineLine.length > 0 &&
       !inlineEndedWithKvMetric &&
@@ -1687,6 +1696,7 @@ function renderFlowRegion(
       inlineLine.push(piece);
       inlineY = cy;
       inlineRight = r[0] + r[2];
+      inlineStartedWithKvMetric = curIsShortMetric;
     }
   }
   flushInline();
@@ -1695,7 +1705,28 @@ function renderFlowRegion(
 
 // ── 6. Projection Complète `CycladeWorld` (2D) → `Cyclade1DView` (1D) ──
 
-/** Scrubs all tainted secret values (raw & URI-encoded) anywhere in rendered text/JSON output. */
+function normalizePctHexLower(s: string): string {
+  return s.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+}
+
+function replacePctHexInsensitive(haystack: string, needleNormalized: string): string {
+  if (!needleNormalized) return haystack;
+  const norm = normalizePctHexLower(haystack);
+  let idx = norm.indexOf(needleNormalized);
+  if (idx === -1) return haystack;
+  let result = '';
+  let cursor = 0;
+  const nLen = needleNormalized.length;
+  while (idx !== -1) {
+    result += haystack.slice(cursor, idx) + '•••';
+    cursor = idx + nLen;
+    idx = norm.indexOf(needleNormalized, cursor);
+  }
+  result += haystack.slice(cursor);
+  return result;
+}
+
+/** Scrubs all tainted secret values (raw & URI-encoded, incl. RFC 3986 strict & case-insensitive `%xx` hex) anywhere in rendered text/JSON output. */
 export function redactTaintedText(text: string, taintedValues?: ReadonlySet<string>): string {
   if (!text || !taintedValues || taintedValues.size === 0) return text;
   const secrets = [...taintedValues].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
@@ -1706,16 +1737,25 @@ export function redactTaintedText(text: string, taintedValues?: ReadonlySet<stri
     try {
       const variants = new Set<string>();
       const enc = encodeURIComponent(sec);
+      // Always compute RFC 3986 strict encoding (!'()*) even when encodeURIComponent(sec) === sec!
+      const strictEnc = enc.replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
       if (enc !== sec) {
         variants.add(enc);
-        // Also cover RFC 3986 strict encoding (!'()*) and URLSearchParams (+ for spaces)
-        const strictEnc = enc.replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
-        variants.add(strictEnc);
         if (enc.includes('%20')) variants.add(enc.replace(/%20/g, '+'));
+      }
+      if (strictEnc !== sec) {
+        variants.add(strictEnc);
         if (strictEnc.includes('%20')) variants.add(strictEnc.replace(/%20/g, '+'));
       }
+      if (/%[0-9a-fA-F]{2}/.test(sec)) {
+        variants.add(sec);
+      }
       for (const v of variants) {
-        if (v && out.includes(v)) out = out.split(v).join('•••');
+        if (!v) continue;
+        if (out.includes(v)) out = out.split(v).join('•••');
+        if (v.includes('%') && out.includes('%')) {
+          out = replacePctHexInsensitive(out, normalizePctHexLower(v));
+        }
       }
     } catch { /* ignore */ }
   }
@@ -2058,6 +2098,14 @@ export function projectWorldTo1D(
   out.push(
     `# viewport: ${world.viewport.width}x${world.viewport.height} | scroll: ${scrollSummary} | today: ${today}${world.loading ? ' | LOADING' : ''}`,
   );
+  if (world.pageSignals?.antiBot?.blocked) {
+    const ab = world.pageSignals.antiBot;
+    out.push(
+      `# anti_bot: blocked (${ab.kind}: ${cleanInline(ab.reason, 80)}) — WAF/anti-bot challenge detected; do not retry blindly`,
+    );
+  } else if (world.pageSignals?.consentWall) {
+    out.push('# consent_wall: accept_or_subscribe (no visible reject button detected)');
+  }
 
   // Si > 45 % des nœuds visibles changent d'un coup (changement de mise en page global ou fermeture d'overlay), ne pas bruiter chaque lien avec `[Δ ...]`
   let meaningfulDeltaCount = 0;
@@ -2096,20 +2144,37 @@ export function projectWorldTo1D(
     }
   }
 
-  // 1. OVERLAY BLOQUANT
+  // 1. OVERLAY BLOQUANT (ordered topmost zPlane / paintOrder first so stacked modals surface their active dismiss CTA first)
   if (overlayIds.length > 0) {
     const hdr = world.blockingOverlay
       ? `\n## OVERLAY (blocking — ${world.occludedCount} background elements hidden; dismiss first)`
       : `\n## OVERLAY / POPOVER`;
     out.push(hdr);
-    out.push(
-      ...renderFlowRegion(overlayIds, world, consumed, splicedProseText, {
-        includeUrls: opts.includeUrls,
-        suppressDelta,
-        taintedValues: opts.taintedValues,
-        taintedBackendIds: opts.taintedBackendIds,
-      }),
+    const layerGroups = new Map<string, { zPlane: number; maxPo: number; ids: number[] }>();
+    for (const oid of overlayIds) {
+      const a = world.nodes[oid].atom;
+      const key = `${a.zPlane}:${a.fixedRootId > 0 ? a.fixedRootId : 0}`;
+      let g = layerGroups.get(key);
+      if (!g) {
+        g = { zPlane: a.zPlane, maxPo: a.paintOrder, ids: [] };
+        layerGroups.set(key, g);
+      }
+      if (a.paintOrder > g.maxPo) g.maxPo = a.paintOrder;
+      g.ids.push(oid);
+    }
+    const orderedLayers = [...layerGroups.values()].sort(
+      (a, b) => b.zPlane - a.zPlane || b.maxPo - a.maxPo,
     );
+    for (const layer of orderedLayers) {
+      out.push(
+        ...renderFlowRegion(layer.ids, world, consumed, splicedProseText, {
+          includeUrls: opts.includeUrls,
+          suppressDelta,
+          taintedValues: opts.taintedValues,
+          taintedBackendIds: opts.taintedBackendIds,
+        }),
+      );
+    }
   } else if (world.hasScrim && world.occludedCount >= 5) {
     out.push(`\n## OVERLAY (blocking modal backdrop — ${world.occludedCount} elements occluded)`);
   }
@@ -2347,5 +2412,8 @@ export function projectWorldTo1D(
     screensBelow,
     screensAbove,
     tokenEstimate: Math.ceil(text.length / 4),
+    ...(world.pageSignals?.antiBot ? { antiBot: world.pageSignals.antiBot } : {}),
+    ...(world.pageSignals?.httpStatus !== undefined ? { httpStatus: world.pageSignals.httpStatus } : {}),
+    ...(world.pageSignals?.consentWall ? { consentWall: true } : {}),
   };
 }
