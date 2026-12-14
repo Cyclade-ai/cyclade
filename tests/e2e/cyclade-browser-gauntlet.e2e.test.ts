@@ -564,11 +564,6 @@ describe('Cyclade Browser — Gauntlet Deep-Tech Complet (5 Domaines Extrêmes)'
       // 4) Rejouer le `.webmcp` en Vitesse 2 (0 LLM) sur `/webmcp-v2` (TOUS les IDs, names et wrappers DOM mutés !)
       const mutatedDoc = structuredClone(compiled.doc);
       mutatedDoc.tools[0].entry = { kind: 'url', url: `${mainOrigin}/webmcp-v2` };
-      for (const s of mutatedDoc.tools[0].steps) {
-        if (s.kind === 'act' && s.action === 'goto' && typeof s.value === 'string') {
-          s.value = `${mainOrigin}/webmcp-v2`;
-        }
-      }
 
       const replay = await executeWebMcpTool(mutatedDoc, 'search_tickets', { q: 'supernova' }, {
         page,

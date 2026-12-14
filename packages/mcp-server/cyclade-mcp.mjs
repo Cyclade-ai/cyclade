@@ -23,7 +23,7 @@ import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { openPeekSession } from './peek-window.mjs';
+import { openPeekSession, killAllPeekSessionsSync } from './peek-window.mjs';
 
 const require = createRequire(import.meta.url);
 const {
@@ -54,22 +54,22 @@ function parseFlag(argv, name, fallback = '') {
 export const TOOLS = [
   {
     name: 'observe',
-    description: 'Read viewport as Cyclade-1D (call ONCE at start; action tools already return updated view).',
+    description: 'Read viewport as Cyclade-1D.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'goto',
-    description: 'Navigate to http(s) URL; returns Cyclade-1D.',
+    description: 'Navigate to http(s) URL.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
   },
   {
     name: 'click',
-    description: 'Click @id or label/icon (COMMIT actions host-gated); returns Cyclade-1D.',
+    description: 'Click @id or label/icon (host-gated).',
     inputSchema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] },
   },
   {
     name: 'type',
-    description: 'Type into @id or set numeric slider value (submit=true presses Enter); returns Cyclade-1D.',
+    description: 'Type into @id or slider (submit=Enter).',
     inputSchema: {
       type: 'object',
       properties: { target: { type: 'string' }, text: { type: 'string' }, submit: { type: 'boolean' } },
@@ -96,12 +96,12 @@ export const TOOLS = [
   },
   {
     name: 'press',
-    description: 'Press key (Enter, Escape, Tab, ArrowDown, etc.).',
+    description: 'Press key (Enter, Escape, Tab).',
     inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
   },
   {
     name: 'scroll',
-    description: 'Scroll (direction, pages 1-3, or to_y from # below_fold); returns Cyclade-1D.',
+    description: 'Scroll (direction, pages 1-3, or to_y).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -113,7 +113,7 @@ export const TOOLS = [
   },
   {
     name: 'find',
-    description: 'Ctrl+F visible text across page, jump to match #occurrence.',
+    description: 'Find visible text, jump to #occurrence.',
     inputSchema: {
       type: 'object',
       properties: { query: { type: 'string' }, occurrence: { type: 'number' } },
@@ -122,7 +122,7 @@ export const TOOLS = [
   },
   {
     name: 'set_viewport',
-    description: 'Resize viewport (320-3840 x 240-2160 CSS px, optional mobile).',
+    description: 'Resize viewport (width, height, mobile).',
     inputSchema: {
       type: 'object',
       properties: { width: { type: 'number' }, height: { type: 'number' }, mobile: { type: 'boolean' } },
@@ -131,17 +131,33 @@ export const TOOLS = [
   },
   {
     name: 'back',
-    description: 'Go back in history.',
+    description: 'Go back.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'wait',
-    description: 'Wait 500-6000ms ONLY if page shows LOADING.',
+    description: 'Wait 500-6000ms if LOADING.',
     inputSchema: { type: 'object', properties: { ms: { type: 'number' } } },
   },
   {
+    name: 'console',
+    description: 'Read console logs.',
+    inputSchema: {
+      type: 'object',
+      properties: { level: { type: 'string' }, limit: { type: 'number' } },
+    },
+  },
+  {
+    name: 'network',
+    description: 'Read JSON API responses.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number' }, errors_only: { type: 'boolean' } },
+    },
+  },
+  {
     name: 'webmcp_list',
-    description: 'List saved .webmcp skills.',
+    description: 'List .webmcp skills.',
     inputSchema: {
       type: 'object',
       properties: { origin: { type: 'string' }, query: { type: 'string' }, limit: { type: 'number' } },
@@ -149,7 +165,7 @@ export const TOOLS = [
   },
   {
     name: 'webmcp_run',
-    description: 'Replay saved .webmcp skill (0 LLM, host Commit Gate).',
+    description: 'Run .webmcp skill.',
     inputSchema: {
       type: 'object',
       properties: { tool: { type: 'string' }, input: { type: 'object' } },
@@ -158,7 +174,7 @@ export const TOOLS = [
   },
   {
     name: 'webmcp_compile',
-    description: 'Compile session trace to declarative .webmcp skill.',
+    description: 'Compile trace to .webmcp.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -195,8 +211,8 @@ function extractWorldMeta(world, engine) {
   };
 }
 
-function verifyDocumentIntegrity(doc) {
-  const check = validateWebMcpDocument(doc);
+function verifyDocumentIntegrity(doc, requireIntegrity = true) {
+  const check = validateWebMcpDocument(doc, { requireIntegrity });
   if (!check.valid) {
     return { ok: false, error: `Invalid .webmcp document: ${check.errors.join('; ')}` };
   }
@@ -207,6 +223,15 @@ function verifyDocumentIntegrity(doc) {
     }
   }
   return { ok: true };
+}
+
+function isLoopbackUrl(urlStr) {
+  try {
+    const h = new URL(String(urlStr || '')).hostname.toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+  } catch {
+    return false;
+  }
 }
 
 function loadRegisteredFlow(registry, nameOrId) {
@@ -260,6 +285,8 @@ export function createCycladeMcpController(options = {}) {
   const captureCrops = options.captureCrops !== false;
   // HOST-SIDE ONLY: never controlled by LLM tool arguments.
   const allowCommit = Boolean(options.allowCommit);
+  const allowCommitLocalhost = Boolean(options.allowCommitLocalhost);
+  const allowUnsignedWebMcp = Boolean(options.allowUnsignedWebMcp);
   const commitGateUi = Boolean(options.commitGateUi);
   const allowWebMcpWrite = Boolean(options.allowWebMcpWrite);
   const locale = typeof options.locale === 'string' && options.locale.trim() ? options.locale.trim() : undefined;
@@ -273,6 +300,7 @@ export function createCycladeMcpController(options = {}) {
   const registry = new WebMcpRegistry({
     ...(options.webmcpDir ? { webmcpDir: options.webmcpDir } : {}),
     ...(options.overlaysDir ? { overlaysDir: options.overlaysDir } : {}),
+    allowUnsigned: allowUnsignedWebMcp,
   });
 
   let browser = null;
@@ -287,6 +315,7 @@ export function createCycladeMcpController(options = {}) {
   function buildEffectiveCommitGateHandler() {
     if (hostOnCommitGate) {
       return async (req) => {
+        if (allowCommitLocalhost && isLoopbackUrl(req?.url || page?.world?.url || '')) return true;
         activeGateWaitHook?.(true);
         try {
           return await hostOnCommitGate(req);
@@ -295,8 +324,12 @@ export function createCycladeMcpController(options = {}) {
         }
       };
     }
+    if (allowCommitLocalhost && !commitGateUi) {
+      return (req) => isLoopbackUrl(req?.url || page?.world?.url || '');
+    }
     if (!commitGateUi) return undefined;
     return async (req) => {
+      if (allowCommitLocalhost && isLoopbackUrl(req?.url || page?.world?.url || '')) return true;
       if (!page?.cdp || activeCallSignal?.aborted) return false;
       let chromeBinary = '';
       try { chromeBinary = findChromiumBinary() || ''; } catch {}
@@ -614,7 +647,8 @@ export function createCycladeMcpController(options = {}) {
             for (const t of beforeT) knownTargetIds.add(String(t.targetId));
           }
           // SECURITY: strictly ignore any LLM-supplied `args.confirm_commit`; use host policy ONLY!
-          res = await pg.click(args.target, { confirmCommit: allowCommit });
+          const effectiveCommit = allowCommit || (allowCommitLocalhost && isLoopbackUrl(pg.world?.url || ''));
+          res = await pg.click(args.target, { confirmCommit: effectiveCommit });
           if (res.blocked === 'disabled') {
             const hint = res.unlockedBy?.length ? ` (unlocked by ${res.unlockedBy.join(', ')})` : '';
             const meta = extractWorldMeta(res.world, browser?.engine);
@@ -704,6 +738,32 @@ export function createCycladeMcpController(options = {}) {
           res = await pg.back();
         } else if (name === 'wait') {
           res = await pg.wait(Math.min(6000, Math.max(500, Number(args.ms) || 2000)));
+        } else if (name === 'console') {
+          if (typeof pg.enableConsole === 'function' && !pg.cdp?.runtimeIsWanted) {
+            await pg.enableConsole();
+            await new Promise((r) => setTimeout(r, 35));
+          } else if (typeof pg.cdp?.ensureRuntime === 'function' && !pg.cdp.runtimeIsWanted) {
+            await pg.cdp.ensureRuntime();
+            await new Promise((r) => setTimeout(r, 35));
+          }
+          const wantLevel = typeof args.level === 'string' && args.level.trim() ? args.level.trim().toLowerCase() : '';
+          const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.min(200, Math.max(1, Math.round(args.limit))) : 50;
+          let entries = pg.console();
+          if (wantLevel) {
+            entries = entries.filter((e) => String(e.level || '').toLowerCase() === wantLevel);
+          }
+          return {
+            isError: false,
+            content: [{ type: 'text', text: JSON.stringify(entries.slice(-limit), null, 2) }],
+          };
+        } else if (name === 'network') {
+          const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.min(100, Math.max(1, Math.round(args.limit))) : 20;
+          const onlyErrors = Boolean(args.errors_only);
+          const entries = pg.networkJson(limit, { onlyErrors });
+          return {
+            isError: false,
+            content: [{ type: 'text', text: JSON.stringify(entries, null, 2) }],
+          };
         } else if (name === 'webmcp_run') {
           const ref = String(args.tool || '').trim();
           const input = args.input && typeof args.input === 'object' ? args.input : {};
@@ -714,7 +774,7 @@ export function createCycladeMcpController(options = {}) {
           const registered = registry.findTool(ref);
           let runRes;
           if (registered) {
-            const integ = verifyDocumentIntegrity(registered.doc);
+            const integ = verifyDocumentIntegrity(registered.doc, !allowUnsignedWebMcp);
             if (!integ.ok) {
               return { isError: true, content: [{ type: 'text', text: `ERROR (webmcp_run): ${integ.error}` }] };
             }
@@ -722,6 +782,7 @@ export function createCycladeMcpController(options = {}) {
               page: pg,
               allowLocalhost,
               confirmCommit: allowCommit,
+              verifyIntegrity: !allowUnsignedWebMcp,
               patchOverlay: registry.getPatch(registered.siteId),
             });
           } else {
@@ -735,16 +796,24 @@ export function createCycladeMcpController(options = {}) {
             runRes = await executeWebMcpFlow(flowDoc, input, {
               registry,
               confirmCommit: allowCommit,
-              replayCtx: { page: pg, allowLocalhost, confirmCommit: allowCommit },
+              replayCtx: { page: pg, allowLocalhost, confirmCommit: allowCommit, verifyIntegrity: !allowUnsignedWebMcp },
             });
           }
           const meta = extractWorldMeta(pg.world, browser?.engine);
           if (runRes.status === 'commit_gate_blocked' || runRes.status === 'commit_gate') {
             const detail = runRes.commitGate?.message || runRes.gate?.summary || 'Irreversible action blocked by host Commit Gate';
             return {
-              isError: false,
+              isError: true,
               content: [{ type: 'text', text: `[COMMIT_GATE_BLOCKED] ${detail}\n\n${JSON.stringify(runRes, null, 2)}` }],
-              ...(meta ? { _meta: meta } : {}),
+              _meta: {
+                cyclade: {
+                  capture_ms: 0,
+                  model_perception_ms: 0,
+                  scene12: meta?.cyclade?.scene12 ?? String(pg?.world?.scene12 || ''),
+                  potion_loaded: meta?.cyclade?.potion_loaded ?? false,
+                  commit_gate_blocked: true,
+                },
+              },
             };
           }
           return {
@@ -769,12 +838,20 @@ export function createCycladeMcpController(options = {}) {
           const targetLabel = err.target || String(args.target || '');
           const reason = err.verdict?.reason || 'commit_action';
           return {
-            isError: false,
+            isError: true,
             content: [{
               type: 'text',
               text: `[COMMIT_GATE_BLOCKED] Hardware Commit Gate blocked irreversible action "${targetLabel}" (${reason}). Commits require explicit host authorization (--allow-commit or host Commit Gate UI) and cannot be overridden by model arguments.\n\n${curView}`,
             }],
-            ...(meta ? { _meta: meta } : {}),
+            _meta: {
+              cyclade: {
+                capture_ms: 0,
+                model_perception_ms: 0,
+                scene12: meta?.cyclade?.scene12 ?? String(pg?.world?.scene12 || ''),
+                potion_loaded: meta?.cyclade?.potion_loaded ?? false,
+                commit_gate_blocked: true,
+              },
+            },
           };
         }
         return {
@@ -820,6 +897,8 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   const allowLocalhost = argv.includes('--allow-localhost');
   const captureCrops = !argv.includes('--no-crops');
   const allowCommit = argv.includes('--allow-commit');
+  const allowCommitLocalhost = argv.includes('--allow-commit-localhost');
+  const allowUnsignedWebMcp = argv.includes('--allow-unsigned');
   const commitGateUi = argv.includes('--commit-gate-ui');
   const allowWebMcpWrite = argv.includes('--allow-webmcp-write');
   const locale = parseFlag(argv, '--locale', process.env.CYCLADE_LOCALE || '');
@@ -837,6 +916,8 @@ export function startStdioServer(argv = process.argv.slice(2)) {
     allowLocalhost,
     captureCrops,
     allowCommit,
+    allowCommitLocalhost,
+    allowUnsignedWebMcp,
     commitGateUi,
     allowWebMcpWrite,
     ...(locale ? { locale } : {}),
@@ -850,6 +931,26 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   let queue = Promise.resolve();
   let prewarmTimer = null;
   let closed = false;
+  let activeAbortCtrl = null;
+  let shuttingDown = false;
+
+  const shutdown = async (exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    closed = true;
+    if (prewarmTimer) {
+      clearTimeout(prewarmTimer);
+      prewarmTimer = null;
+    }
+    try { activeAbortCtrl?.abort(); } catch {}
+    // Immediately kill any active Peek Chrome app & clean temp dirs before awaiting browser close
+    killAllPeekSessionsSync();
+    await Promise.race([
+      controller.close().catch(() => {}),
+      new Promise((r) => setTimeout(r, 1_500).unref?.()),
+    ]);
+    process.exit(exitCode);
+  };
   const schedulePrewarm = () => {
     if (!cdpEndpoint || closed) return;
     if (prewarmTimer) {
@@ -902,6 +1003,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
           }
           if (method === 'tools/call') {
             const abortCtrl = new AbortController();
+            activeAbortCtrl = abortCtrl;
             let timer = null;
             let resolveTimeout = null;
             const timeoutPromise = new Promise((resolve) => { resolveTimeout = resolve; });
@@ -928,8 +1030,9 @@ export function startStdioServer(argv = process.argv.slice(2)) {
               timeoutPromise,
             ]).finally(() => {
               if (timer) clearTimeout(timer);
+              if (activeAbortCtrl === abortCtrl) activeAbortCtrl = null;
             });
-            sendJson({ jsonrpc: '2.0', id, result: out });
+            if (!closed) sendJson({ jsonrpc: '2.0', id, result: out });
             return;
           }
           if (id !== undefined) {
@@ -956,14 +1059,11 @@ export function startStdioServer(argv = process.argv.slice(2)) {
       clearTimeout(prewarmTimer);
       prewarmTimer = null;
     }
-    queue = queue.finally(async () => {
-      await controller.close();
-      process.exit(0);
-    });
+    queue = queue.finally(() => shutdown(0));
   });
 
-  process.on('SIGINT', async () => { closed = true; if (prewarmTimer) clearTimeout(prewarmTimer); await controller.close(); process.exit(0); });
-  process.on('SIGTERM', async () => { closed = true; if (prewarmTimer) clearTimeout(prewarmTimer); await controller.close(); process.exit(0); });
+  process.on('SIGINT', () => { void shutdown(130); });
+  process.on('SIGTERM', () => { void shutdown(143); });
   return controller;
 }
 

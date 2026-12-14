@@ -9,8 +9,8 @@
 
 | System / Run | **Raw All-Tasks** | `Raw 95% CI` | Verified Anti-Bot / Dead | **Accessible-Web** | `Acc. 95% CI` | Raw Cost/Pass | Acc. Cost/Pass |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **cyclade_mcp (Cyclade-1, --claude-cli)** | **78.0%** (117/150) | `[70.7, 83.9]` | **4** | **80.1%** (117/146) | `[72.9, 85.8]` | `$0.343` | `$0.336` |
-| **cyclade_mcp (Cyclade-1, Direct API)** | **83.3%** (125/150) | `[76.6, 88.4]` | **0** | **83.3%** (125/150) | `[76.6, 88.4]` | `$0.253` | `$0.253` |
+| **cyclade_mcp (shipped Cyclade-1 v1.0.0, --claude-cli)** | **78.0%** (117/150) | `[70.7, 83.9]` | **4** | **80.1%** (117/146) | `[72.9, 85.8]` | `$0.343` | `$0.336` |
+| **cyclade_mcp (pre-release v4 model, Direct API)** | **83.3%** (125/150) | `[76.6, 88.4]` | **0** | **83.3%** (125/150) | `[76.6, 88.4]` | `$0.253` | `$0.253` |
 | **playwright_mcp (Direct API)** | **82.0%** (123/150) | `[75.1, 87.3]` | **0** | **82.0%** (123/150) | `[75.1, 87.3]` | `$0.534` | `$0.534` |
 
 ## 2. Auditable Exclusion Proof Table (Screenshot + URL + Matched Evidence)
@@ -19,8 +19,8 @@
 
 | Task ID | Site | Category | Matched Evidence | Final URL | Proof Screenshot |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `Amazon--13` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.hTT763J7_UDRNLikv3kU...` | `benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--13/final.png` |
-| `Amazon--15` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.A51CggtXULU-rb6UZdld...` | `benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--15/final.png` |
-| `Amazon--33` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.2SzeiK0koxTw1ukxD47H...` | `benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--33/final.png` |
-| `Amazon--35` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.ex8eI3uLd_qBjK3oarDK...` | `benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--35/final.png` |
+| `Amazon--13` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.hTT763J7_UDRNLikv3kU...` | [`proofs/Amazon--13.png`](../proofs/Amazon--13.png) |
+| `Amazon--15` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.A51CggtXULU-rb6UZdld...` | [`proofs/Amazon--15.png`](../proofs/Amazon--15.png) |
+| `Amazon--33` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.2SzeiK0koxTw1ukxD47H...` | [`proofs/Amazon--33.png`](../proofs/Amazon--33.png) |
+| `Amazon--35` | Amazon | `amazon_checkpoint` | `amazon.com/checkpoint/continue` | `https://www.amazon.com/checkpoint/continue?token=v1.ex8eI3uLd_qBjK3oarDK...` | [`proofs/Amazon--35.png`](../proofs/Amazon--35.png) |
 

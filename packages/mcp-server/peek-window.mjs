@@ -25,6 +25,16 @@ import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 
+const ACTIVE_PEEK_HANDLES = new Set();
+
+/** Synchronously terminates all active Peek Chrome windows and cleans up temp directories (for SIGTERM/SIGINT). */
+export function killAllPeekSessionsSync() {
+  for (const handle of [...ACTIVE_PEEK_HANDLES]) {
+    try { handle.killSync(); } catch {}
+  }
+  ACTIVE_PEEK_HANDLES.clear();
+}
+
 function escapeHtml(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -421,9 +431,28 @@ export async function openPeekSession(cdp, opts = {}) {
   const onAbort = () => resolveDone({ status: 'aborted', approved: false });
   signal?.addEventListener('abort', onAbort, { once: true });
 
+  const killSync = () => {
+    resolveDone({ status: 'aborted', approved: false });
+    try { unsub(); } catch {}
+    for (const ws of sockets) {
+      try { ws.terminate(); } catch {}
+    }
+    sockets.clear();
+    try { wss.close(); } catch {}
+    try { server.closeAllConnections?.(); } catch {}
+    try { server.close(); } catch {}
+    if (child && child.exitCode === null && !child.killed) {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+    try { fs.rmSync(peekTempDir, { recursive: true, force: true }); } catch {}
+  };
+  const sessionHandle = { killSync };
+  ACTIVE_PEEK_HANDLES.add(sessionHandle);
+
   const close = async () => {
     if (closed) return;
     closed = true;
+    ACTIVE_PEEK_HANDLES.delete(sessionHandle);
     signal?.removeEventListener('abort', onAbort);
     try { unsub(); } catch {}
     await cdp.send('Page.stopScreencast', {}).catch(() => {});
@@ -434,13 +463,15 @@ export async function openPeekSession(cdp, opts = {}) {
     try { wss.close(); } catch {}
     try { server.closeAllConnections?.(); } catch {}
     await new Promise((r) => server.close(() => r()));
-    if (child && !child.killed) {
-      try { child.kill('SIGTERM'); } catch {}
-      setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 400).unref?.();
+    if (child && child.exitCode === null && !child.killed) {
+      try { child.kill(signal?.aborted ? 'SIGKILL' : 'SIGTERM'); } catch {}
+      setTimeout(() => { try { if (child.exitCode === null) child.kill('SIGKILL'); } catch {} }, 300).unref?.();
     }
-    setTimeout(() => {
-      try { fs.rmSync(peekTempDir, { recursive: true, force: true }); } catch {}
-    }, 500).unref?.();
+    try { fs.rmSync(peekTempDir, { recursive: true, force: true }); } catch {
+      setTimeout(() => {
+        try { fs.rmSync(peekTempDir, { recursive: true, force: true }); } catch {}
+      }, 400).unref?.();
+    }
   };
 
   if (opts.waitForDone || isCommitGate) {

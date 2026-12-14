@@ -65,7 +65,7 @@ export class PassiveNetworkObserver {
           if (this.detached || !rec) return;
           const status = rec.status ?? 0;
           const mime = rec.mime ?? '';
-          if (!mime.includes('json') || status < 200 || status >= 300) return;
+          if (!mime.includes('json') || status < 200 || status >= 600) return;
           if (this.activeBodyFetches >= this.maxConcurrentBodyFetches) return;
           this.activeBodyFetches += 1;
           void this.cdp
@@ -104,8 +104,17 @@ export class PassiveNetworkObserver {
     return this.inflight.size;
   }
 
-  recentJson(limit = 12): PassiveJsonResponse[] {
-    return this.responses.slice(-limit);
+  recentJson(
+    limit = 12,
+    opts?: { includeErrors?: boolean; onlyErrors?: boolean },
+  ): PassiveJsonResponse[] {
+    let list = this.responses;
+    if (opts?.onlyErrors) {
+      list = list.filter((r) => r.status >= 400);
+    } else if (opts?.includeErrors === false) {
+      list = list.filter((r) => r.status >= 200 && r.status < 300);
+    }
+    return list.slice(-limit);
   }
 
   clear(): void {

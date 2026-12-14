@@ -88,7 +88,51 @@ function collectReferencedOrigins(
   return out;
 }
 
-/** Verifies `permissions.dataFlow` when data originating from one site flows into another site (including across `forEach` & `transform`). */
+/** Collects accessed field names per source site alias (supporting `steps.<id>.<field>`, `steps.<id>.<branch>.<field>`, and bound `forEach` vars). */
+function collectReferencedOriginFields(
+  exprOrObj: unknown,
+  stepOrigins: Map<string, Set<string>>,
+  varOrigins: Map<string, Set<string>>,
+): Map<string, Set<string>> {
+  const txt = typeof exprOrObj === 'string' ? exprOrObj : JSON.stringify(exprOrObj ?? '');
+  const out = new Map<string, Set<string>>();
+  const addField = (alias: string, field: string) => {
+    let set = out.get(alias);
+    if (!set) {
+      set = new Set();
+      out.set(alias, set);
+    }
+    set.add(field);
+  };
+  for (const [stepId, aliases] of stepOrigins.entries()) {
+    const escStep = stepId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`steps\\.${escStep}(?:\\.([a-zA-Z0-9_]+)(?:\\.([a-zA-Z0-9_]+))?)?`, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(txt)) !== null) {
+      const f1 = m[1];
+      const f2 = m[2];
+      for (const a of aliases) {
+        if (!f1) addField(a, '*');
+        else {
+          addField(a, f1);
+          if (f2) addField(a, `${f1}.${f2}`);
+        }
+      }
+    }
+  }
+  for (const [varName, aliases] of varOrigins.entries()) {
+    const escVar = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|[^a-zA-Z0-9_$.])${escVar}(?:\\.([a-zA-Z0-9_]+))?(?=$|[^a-zA-Z0-9_$])`, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(txt)) !== null) {
+      const f1 = m[1] || '*';
+      for (const a of aliases) addField(a, f1);
+    }
+  }
+  return out;
+}
+
+/** Verifies `permissions.dataFlow` (both site edges AND `fields[]` whitelists) when data originating from one site flows into another site. */
 function enforceDataFlowPermission(
   flow: WebMcpFlowDocument,
   targetAlias: string,
@@ -99,14 +143,44 @@ function enforceDataFlowPermission(
   const rules = flow.permissions?.dataFlow;
   if (!rules || !rawArgs) return;
 
-  const referencedSources = collectReferencedOrigins(rawArgs, stepOrigins, varOrigins);
-  for (const srcAlias of referencedSources) {
+  const referencedMap = collectReferencedOriginFields(rawArgs, stepOrigins, varOrigins);
+  for (const [srcAlias, fields] of referencedMap.entries()) {
     if (srcAlias === targetAlias) continue;
-    const allowed = rules.some((r) => r.from === srcAlias && r.to === targetAlias);
-    if (!allowed) {
+    const matchingRules = rules.filter((r) => r.from === srcAlias && r.to === targetAlias);
+    if (matchingRules.length === 0) {
       throw new Error(
         `permissions.dataFlow violation: data flow from "${srcAlias}" to "${targetAlias}" is forbidden in "${flow.id}"`,
       );
+    }
+    const allowedFields = new Set<string>();
+    let allowAll = false;
+    for (const r of matchingRules) {
+      if (!Array.isArray(r.fields) || r.fields.length === 0 || r.fields.includes('*')) {
+        allowAll = true;
+      } else {
+        for (const f of r.fields) allowedFields.add(f);
+      }
+    }
+    if (!allowAll) {
+      // For each accessed field path (or `branch.field` for fanout), verify it is whitelisted!
+      const rawRefs = [...fields];
+      for (const f of rawRefs) {
+        if (f === '*') {
+          throw new Error(
+            `permissions.dataFlow violation: passing whole object from "${srcAlias}" to "${targetAlias}" is forbidden (allowed fields: [${[...allowedFields].join(', ')}])`,
+          );
+        }
+        // If `f` is a branch prefix paired with `f.<leaf>` (e.g. `siteA` + `siteA.price`), check the leaf path instead
+        if (!f.includes('.') && rawRefs.some((other) => other.startsWith(`${f}.`))) {
+          continue;
+        }
+        const leaf = f.includes('.') ? f.slice(f.lastIndexOf('.') + 1) : f;
+        if (!allowedFields.has(f) && !allowedFields.has(leaf)) {
+          throw new Error(
+            `permissions.dataFlow violation: field "${f}" from "${srcAlias}" to "${targetAlias}" is not allowed (permitted: [${[...allowedFields].join(', ')}])`,
+          );
+        }
+      }
     }
   }
 }
@@ -198,27 +272,38 @@ export async function executeWebMcpFlow(
       }
 
       if (kind === 'fanout') {
-        const branches = (st.branches || {}) as Record<string, { call: string; args?: Record<string, unknown> }>;
+        if (!st.branches || typeof st.branches !== 'object' || Array.isArray(st.branches)) {
+          throw new Error(
+            `Invalid fanout "${id}": branches must be an object keyed by branch name (e.g. { a: { call: "site.tool" } }), not an array`,
+          );
+        }
+        const branches = st.branches as Record<string, { call: string; args?: Record<string, unknown> }>;
         const entries = Object.entries(branches).slice(0, 8);
+        const maxConcurrency = Math.max(1, Math.min(8, Number(st.maxConcurrency) || entries.length || 1));
         const branchOut: Record<string, unknown> = {};
         const originSet = new Set<string>();
         // Concurrency safety: NEVER interleave `Promise.all` on the SAME `CycladePage`!
-        // Run concurrently when custom `callSiteTool` or `createPage()` factory provides isolated pages;
+        // Run concurrently (bounded by `maxConcurrency`) when custom `callSiteTool` or `createPage()` factory provides isolated pages;
         // otherwise execute read-only branches sequentially on the shared page to prevent CDP state corruption.
         let results: Array<{ bName: string; res: WebMcpExecutionResult }>;
-        if (ctx.callSiteTool || ctx.createPage) {
-          results = await Promise.all(
-            entries.map(async ([bName, bSpec]) => {
+        if ((ctx.callSiteTool || ctx.createPage) && maxConcurrency > 1) {
+          results = new Array(entries.length);
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < entries.length) {
+              const idx = cursor++;
+              const [bName, bSpec] = entries[idx];
               const isolated = !ctx.callSiteTool && ctx.createPage ? await ctx.createPage() : undefined;
               try {
                 const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varOrigins, true, isolated);
                 originSet.add(alias);
-                return { bName, res };
+                results[idx] = { bName, res };
               } finally {
                 if (isolated) await isolated.close().catch(() => {});
               }
-            }),
-          );
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(maxConcurrency, entries.length) }, () => worker()));
         } else {
           results = [];
           for (const [bName, bSpec] of entries) {
@@ -227,11 +312,42 @@ export async function executeWebMcpFlow(
             results.push({ bName, res });
           }
         }
-        for (const { bName, res } of results) {
-          branchOut[bName] = res.ok ? res.outputs : null;
+        const failedBranches: Array<{ bName: string; res: WebMcpExecutionResult }> = [];
+        for (const item of results) {
+          if (!item) continue;
+          branchOut[item.bName] = item.res.ok ? item.res.outputs : null;
+          if (!item.res.ok) failedBranches.push(item);
         }
         stepsOut[id] = branchOut;
         stepOrigins.set(id, originSet);
+        if (failedBranches.length > 0 && st.continueOnError !== true) {
+          const summary = failedBranches
+            .map((f) => `${f.bName}: ${f.res.error || f.res.status}`)
+            .join('; ');
+          trace.push({
+            stepId: id,
+            kind,
+            ok: false,
+            note: `${failedBranches.length}/${entries.length} branch(es) failed (${summary})`,
+          });
+          const firstFail = failedBranches[0].res;
+          return {
+            ok: false,
+            status:
+              firstFail.status === 'needs_heal'
+                ? 'needs_heal'
+                : firstFail.status === 'commit_gate_blocked'
+                  ? 'commit_gate'
+                  : 'error',
+            flowId: flow.id,
+            outputs: {},
+            steps: stepsOut,
+            trace,
+            elapsedMs: Date.now() - t0,
+            llmTokens: 0,
+            error: `fanout "${id}" failed: ${summary}`,
+          };
+        }
         trace.push({ stepId: id, kind, ok: true, note: `${entries.length} read-only branch(es)` });
         continue;
       }

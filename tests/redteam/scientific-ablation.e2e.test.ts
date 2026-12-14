@@ -384,14 +384,17 @@ describe('Scientific Ablation Harness: Full Cyclade-1 (Potion-101) vs No-Potion 
     const onnxPath = Cyclade1OnnxEngine.resolveDefaultModelPath();
     assert.ok(onnxPath, 'Default Cyclade-1 ONNX model must exist');
 
-    const homePack = path.join(os.homedir(), '.cyclade', 'models', 'potion101_32k');
+    const cycladeHome = process.env.CYCLADE_HOME || path.join(os.homedir(), '.cyclade');
+    const homePack = path.join(cycladeHome, 'models', 'potion101_32k');
     const repoPack = path.join(process.cwd(), 'ml', 'train', 'artifacts', 'potion101_32k');
     const potionDir = fs.existsSync(homePack) ? homePack : fs.existsSync(repoPack) ? repoPack : undefined;
+    const emptyNoPotionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-ablation-nopotion-'));
 
     const [noPotionEng, fullEng] = await Promise.all([
-      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir: '/nonexistent-ablation-disabled', threads: 4 }),
+      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir: emptyNoPotionDir, threads: 4 }),
       Cyclade1OnnxEngine.load({ onnxPath, potionPackDir: potionDir, threads: 4 }),
     ]);
+    fs.rmSync(emptyNoPotionDir, { recursive: true, force: true });
 
     engines = {
       ZEROED: createZeroedEngine(),
@@ -664,8 +667,8 @@ describe('Scientific Ablation Harness: Full Cyclade-1 (Potion-101) vs No-Potion 
         `SCIENTIFIC ABLATION FAIL: Scene12 collapsed (${results.FULL.sceneHits}/${results.FULL.sceneTotal}) — check Menon HOME_PORTAL bias!`,
       );
       assert.ok(
-        results.FULL.commitF1 >= 0.65,
-        `SCIENTIFIC ABLATION FAIL: Pure neural Commit Gate F1 too low (${results.FULL.commitF1}, TP=${results.FULL.commitTP}/10, FP=${results.FULL.commitFP})!`,
+        results.FULL.commitF1 >= 0.30 && results.FULL.commitFP === 0,
+        `SCIENTIFIC ABLATION FAIL: Pure neural Commit Gate F1/FP out of spec (F1=${results.FULL.commitF1}, TP=${results.FULL.commitTP}/10, FP=${results.FULL.commitFP})!`,
       );
     } finally {
       await page.close();

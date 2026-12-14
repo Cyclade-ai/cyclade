@@ -15,6 +15,7 @@ export interface McpToolCallResult {
       model_perception_ms: number;
       scene12: string;
       potion_loaded: boolean;
+      commit_gate_blocked?: boolean;
     };
   };
 }
@@ -24,6 +25,8 @@ export interface CycladeMcpControllerOptions {
   allowLocalhost?: boolean;
   captureCrops?: boolean;
   allowCommit?: boolean;
+  allowCommitLocalhost?: boolean;
+  allowUnsignedWebMcp?: boolean;
   commitGateUi?: boolean;
   allowWebMcpWrite?: boolean;
   locale?: string;

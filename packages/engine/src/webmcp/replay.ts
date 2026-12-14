@@ -13,7 +13,9 @@ import type { CycladeWorld } from '../brain/world';
 import { CommitGateError, evaluateEffectiveCommitGuard, evaluateFormSubmitCommitGuard } from '../hands/hands';
 import { resolveSemanticAnchor, type HealRequest } from './anchor-resolver';
 import {
+  computeWebMcpIntegrity,
   isUrlConfinedToOrigins,
+  verifyWebMcpSignature,
   type SemanticAnchor,
   type WebMcpExtractStep,
   type WebMcpPatchOverlay,
@@ -26,6 +28,10 @@ export interface WebMcpReplayContext {
   page: CycladePage;
   confirmCommit?: boolean;
   allowLocalhost?: boolean;
+  /** When `true`, fail closed unless `doc.integrity` is present and matches SHA-256 of canonical doc. */
+  verifyIntegrity?: boolean;
+  /** Optional trusted Ed25519 publisher public keys (PEM); when non-empty, require a valid signature. */
+  trustedPublicKeys?: string[];
   onCommitGate?: (req: {
     action: string;
     target: string;
@@ -58,7 +64,7 @@ export interface WebMcpExecutionResult {
   elapsedMs: number;
   llmTokens: 0;
   url: string;
-  healRequest?: HealRequest & { stepId: string; fieldIndex?: number };
+  healRequest?: HealRequest & { stepId: string; fieldIndex?: number; patchKey?: string };
   commitGate?: { stepId: string; label: string; reason: string; message: string };
   untrustedContent?: boolean;
   error?: string;
@@ -103,11 +109,33 @@ async function resolveSecrets(
   for (const a of aliases) {
     const v = resolver ? await resolver(a) : null;
     if (v === null || v === undefined) {
-      throw new Error(`Secret requis "{{secret:${a}}}" introuvable dans le trousseau local.`);
+      throw new Error(`Required secret "{{secret:${a}}}" not found in local secret resolver.`);
     }
     out[a] = v;
   }
   return out;
+}
+
+const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+function getByDotPath(root: unknown, fieldPath: string): unknown {
+  if (!fieldPath) return root;
+  const segments = fieldPath
+    .replace(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .filter(Boolean);
+  let cur: unknown = root;
+  for (const seg of segments) {
+    if (cur === null || cur === undefined || FORBIDDEN_PATH_KEYS.has(seg)) return undefined;
+    if (Array.isArray(cur) && /^\d+$/.test(seg)) {
+      cur = cur[Number(seg)];
+    } else if (typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, seg)) {
+      cur = (cur as Record<string, unknown>)[seg];
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
 }
 
 function parseExtractedValue(raw: unknown, parseAs?: 'string' | 'number' | 'boolean' | 'array' | 'object'): unknown {
@@ -117,8 +145,16 @@ function parseExtractedValue(raw: unknown, parseAs?: 'string' | 'number' | 'bool
     return m ? Number(m[0].replace(',', '.')) : null;
   }
   if (parseAs === 'boolean') return Boolean(raw);
-  if (parseAs === 'array') return Array.isArray(raw) ? raw : raw != null ? [raw] : [];
+  if (parseAs === 'array') return Array.isArray(raw) ? raw : raw != null && raw !== '' ? [raw] : [];
   if (parseAs === 'object') return typeof raw === 'object' && raw !== null ? raw : { value: raw };
+  if (parseAs === 'string') {
+    if (typeof raw === 'string') return raw;
+    if (raw === null || raw === undefined) return '';
+    if (typeof raw === 'object') return JSON.stringify(raw);
+    return String(raw);
+  }
+  // When parseAs is omitted, preserve structured JSON objects/arrays instead of coercing to "[object Object]"
+  if (raw !== null && typeof raw === 'object') return raw;
   return typeof raw === 'string' ? raw : raw == null ? '' : String(raw);
 }
 
@@ -132,28 +168,61 @@ function runExtractStep(step: WebMcpExtractStep, world: CycladeWorld, page: Cycl
         else if (src.metaKey === 'title') val = world.title;
         else if (src.metaKey === 'scene') val = world.scene12;
       } else if (src.kind === 'amont') {
-        const recent = page.networkJson(8);
-        if (recent.length > 0) val = recent[recent.length - 1].data;
-      } else if (src.kind === 'semantic') {
-        const r = resolveSemanticAnchor(
-          {
-            label: src.label || fieldName,
-            ...(src.role40 ? { role40: src.role40 } : {}),
-            ...(src.roleGroup ? { roleGroup: src.roleGroup } : {}),
-          },
-          world,
-          { minScore: 0.55, minMargin: 0.05 },
-        );
-        if (r.resolved && r.atom) {
-          let found = r.atom.texte;
-          const valDst = world.edges.valueOf.get(r.nodeIdx)?.[0];
-          if (valDst !== undefined && world.nodes[valDst]?.atom.texte) {
-            found = world.nodes[valDst].atom.texte;
+        const recent = page.networkJson(12);
+        if (src.amontField) {
+          for (let i = recent.length - 1; i >= 0; i--) {
+            const hit = getByDotPath(recent[i].data, src.amontField);
+            if (hit !== undefined && hit !== '') {
+              val = hit;
+              break;
+            }
           }
-          val = found;
-        } else if (src.role40) {
-          const hit = world.nodes.find((nd) => !nd.atom.occluded && nd.role40 === src.role40 && nd.atom.texte.trim());
-          if (hit) val = hit.atom.texte;
+        } else if (recent.length > 0) {
+          val = recent[recent.length - 1].data;
+        }
+      } else if (src.kind === 'semantic') {
+        if (spec.parseAs === 'array' || src.all) {
+          const wantLbl = (src.label || '').trim().toLowerCase();
+          const matchedNodes = world.nodes.filter((nd) => {
+            if (nd.atom.occluded || nd.atom.opticallyInvisible) return false;
+            const t = nd.atom.texte.trim();
+            if (!t) return false;
+            if (src.role40 && nd.role40 !== src.role40) return false;
+            if (wantLbl && !t.toLowerCase().includes(wantLbl) && !world.labelOf(nd.idx).toLowerCase().includes(wantLbl)) {
+              return false;
+            }
+            return true;
+          });
+          if (matchedNodes.length > 0) {
+            val = matchedNodes.map((nd) => {
+              const valDst = world.edges.valueOf.get(nd.idx)?.[0];
+              if (valDst !== undefined && world.nodes[valDst]?.atom.texte.trim()) {
+                return world.nodes[valDst].atom.texte.trim();
+              }
+              return nd.atom.texte.trim();
+            });
+          }
+        } else {
+          const r = resolveSemanticAnchor(
+            {
+              label: src.label || fieldName,
+              ...(src.role40 ? { role40: src.role40 } : {}),
+              ...(src.roleGroup ? { roleGroup: src.roleGroup } : {}),
+            },
+            world,
+            { minScore: 0.55, minMargin: 0.05 },
+          );
+          if (r.resolved && r.atom) {
+            let found = r.atom.texte;
+            const valDst = world.edges.valueOf.get(r.nodeIdx)?.[0];
+            if (valDst !== undefined && world.nodes[valDst]?.atom.texte) {
+              found = world.nodes[valDst].atom.texte;
+            }
+            val = found;
+          } else if (src.role40) {
+            const hit = world.nodes.find((nd) => !nd.atom.occluded && nd.role40 === src.role40 && nd.atom.texte.trim());
+            if (hit) val = hit.atom.texte;
+          }
         }
       }
       if (val !== undefined && val !== '') break;
@@ -170,6 +239,13 @@ function mergeAnchorPatch(
   secrets: Record<string, string>,
 ): SemanticAnchor {
   const merged: SemanticAnchor = patch ? { ...anchor, ...patch } : { ...anchor };
+  // Interpolate `{{input.*}}` inside label & aliases (never interpolate secrets into anchor labels!)
+  if (merged.label && merged.label.includes('{{')) {
+    merged.label = String(interpolateTemplate(merged.label, args, {}));
+  }
+  if (Array.isArray(merged.aliases) && merged.aliases.some((a) => a.includes('{{'))) {
+    merged.aliases = merged.aliases.map((a) => String(interpolateTemplate(a, args, {})));
+  }
   if (merged.relativeTo?.containsDynamic) {
     merged.relativeTo = {
       ...merged.relativeTo,
@@ -199,8 +275,45 @@ export async function executeWebMcpTool(
       elapsedMs: Date.now() - t0,
       llmTokens: 0,
       url: '',
-      error: `Outil "${toolName}" introuvable dans ${doc.id}.webmcp`,
+      error: `Tool "${toolName}" not found in ${doc.id}.webmcp`,
     };
+  }
+
+  // Optional fail-closed SHA-256 integrity & Ed25519 signature verification (always enabled by CLI/MCP/Registry)
+  if (ctx.verifyIntegrity) {
+    if (!doc.integrity || doc.integrity !== computeWebMcpIntegrity(doc)) {
+      return {
+        ok: false,
+        status: 'error',
+        speed: 2,
+        siteId: doc.id,
+        toolName,
+        outputs: {},
+        steps: [],
+        elapsedMs: Date.now() - t0,
+        llmTokens: 0,
+        url: '',
+        error: `Refused to execute "${doc.id}/${toolName}": missing or mismatched SHA-256 integrity hash`,
+      };
+    }
+  }
+  if (ctx.trustedPublicKeys && ctx.trustedPublicKeys.length > 0) {
+    const sigOk = ctx.trustedPublicKeys.some((pk) => verifyWebMcpSignature(doc, pk).valid);
+    if (!sigOk) {
+      return {
+        ok: false,
+        status: 'error',
+        speed: 2,
+        siteId: doc.id,
+        toolName,
+        outputs: {},
+        steps: [],
+        elapsedMs: Date.now() - t0,
+        llmTokens: 0,
+        url: '',
+        error: `Refused to execute "${doc.id}/${toolName}": missing or untrusted Ed25519 signature`,
+      };
+    }
   }
 
   const args: Record<string, unknown> = { ...(rawArgs || {}) };
@@ -216,15 +329,20 @@ export async function executeWebMcpTool(
   const steps: WebMcpStepTrace[] = [];
   const outputs: Record<string, unknown> = {};
 
-  const checkOrigin = (urlStr: string) => {
+  const checkOrigin = (urlStr: string, isTrustedEntry = false) => {
     if (!isUrlConfinedToOrigins(urlStr, doc.origins)) {
       throw new Error(`.webmcp domain confinement violated: "${urlStr}" is outside [${doc.origins.join(', ')}]`);
     }
-    assertSafeNavigationUrl(urlStr, page.world?.url || '', allowLocalhost);
+    assertSafeNavigationUrl(urlStr, isTrustedEntry ? '' : (page.world?.url || ''), allowLocalhost);
   };
 
   const hasSecretPlaceholder = (raw: unknown): boolean =>
     typeof raw === 'string' && /\{\{\s*secret[.:][a-zA-Z0-9_.-]+\s*\}\}/.test(raw);
+  const extractSecretAlias = (raw: unknown): string | undefined => {
+    if (typeof raw !== 'string') return undefined;
+    const m = /\{\{\s*secret[.:]([a-zA-Z0-9_.-]+)\s*\}\}/.exec(raw);
+    return m ? m[1] : undefined;
+  };
 
   const checkCommitApproval = async (
     action: string,
@@ -254,8 +372,8 @@ export async function executeWebMcpTool(
     let obs: { world: CycladeWorld };
     if (tool.entry.kind === 'url') {
       const targetUrl = String(interpolateTemplate(tool.entry.url, args, secrets));
-      checkOrigin(targetUrl);
-      obs = await page.goto(targetUrl);
+      checkOrigin(targetUrl, true);
+      obs = await page.goto(targetUrl, { trustedEntry: true });
       if (obs.world.url) checkOrigin(obs.world.url);
     } else {
       obs = await page.observe();
@@ -273,7 +391,7 @@ export async function executeWebMcpTool(
         elapsedMs: Date.now() - t0,
         llmTokens: 0,
         url: obs.world.url,
-        error: 'Session non authentifiée (LOGIN_WALL détecté par Cyclade-1).',
+        error: 'Session not authenticated (LOGIN_WALL detected by Cyclade-1).',
       };
     }
 
@@ -480,7 +598,9 @@ export async function executeWebMcpTool(
             elapsedMs: Date.now() - t0,
             llmTokens: 0,
             url: obs.world.url,
-            healRequest: r.healRequest ? { ...r.healRequest, stepId: step.id } : undefined,
+            healRequest: r.healRequest
+              ? { ...r.healRequest, stepId: step.id, patchKey: `${toolName}:${step.id}` }
+              : undefined,
             error: r.healRequest?.reason || `Unresolved anchor: ${anchor.label}`,
           };
         }
@@ -509,13 +629,17 @@ export async function executeWebMcpTool(
             };
           }
         }
-        if (hasSecretPlaceholder(step.value) && obs.world.url) {
+        const isSecretVal = hasSecretPlaceholder(step.value);
+        if (isSecretVal && obs.world.url) {
           checkOrigin(obs.world.url);
         }
         const val = step.value !== undefined ? interpolateTemplate(step.value, args, secrets) : undefined;
         try {
           if (step.action === 'fill') {
-            obs = await page.type(r.nodeIdx, String(val ?? ''), { confirmCommit: stepApproved });
+            obs = await page.type(r.nodeIdx, String(val ?? ''), {
+              confirmCommit: stepApproved,
+              ...(isSecretVal ? { sensitive: true, secretAlias: extractSecretAlias(step.value) } : {}),
+            });
           } else if (step.action === 'select') {
             obs = await page.select(r.nodeIdx, String(val ?? ''), { confirmCommit: stepApproved });
           } else if (step.action === 'toggle') {
@@ -575,9 +699,13 @@ export async function executeWebMcpTool(
             };
           }
         }
+        let minFieldScore = Infinity;
+        let minFieldMargin = Infinity;
         for (let fi = 0; fi < step.fields.length; fi++) {
           const f = step.fields[fi];
-          const fieldPatch = ctx.patchOverlay?.anchorPatches?.[`${toolName}:${step.id}:${fi}`];
+          const fieldPatch =
+            ctx.patchOverlay?.anchorPatches?.[`${toolName}:${step.id}:${fi}`] ??
+            (step.fields.length === 1 ? patch : undefined);
           const anchor = mergeAnchorPatch(f.anchor, fieldPatch, args, secrets);
           const r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor));
           if (!r.resolved || r.nodeIdx < 0) {
@@ -592,11 +720,16 @@ export async function executeWebMcpTool(
               elapsedMs: Date.now() - t0,
               llmTokens: 0,
               url: obs.world.url,
-              healRequest: r.healRequest ? { ...r.healRequest, stepId: step.id, fieldIndex: fi } : undefined,
+              healRequest: r.healRequest
+                ? { ...r.healRequest, stepId: step.id, fieldIndex: fi, patchKey: `${toolName}:${step.id}:${fi}` }
+                : undefined,
               error: r.healRequest?.reason || `Unresolved field: ${anchor.label}`,
             };
           }
-          if (hasSecretPlaceholder(f.value) && obs.world.url) checkOrigin(obs.world.url);
+          if (r.score < minFieldScore) minFieldScore = r.score;
+          if (r.margin < minFieldMargin) minFieldMargin = r.margin;
+          const isFieldSecret = hasSecretPlaceholder(f.value);
+          if (isFieldSecret && obs.world.url) checkOrigin(obs.world.url);
           const val = interpolateTemplate(f.value, args, secrets);
           const nd = obs.world.nodes[r.nodeIdx];
           try {
@@ -605,7 +738,10 @@ export async function executeWebMcpTool(
             } else if (nd.atom.isNativeSelect || nd.role40 === 'SELECT_DROPDOWN' || nd.role40 === 'COMBOBOX_ASYNC') {
               obs = await page.select(r.nodeIdx, String(val ?? ''), { confirmCommit: formApproved });
             } else {
-              obs = await page.type(r.nodeIdx, String(val ?? ''), { confirmCommit: formApproved });
+              obs = await page.type(r.nodeIdx, String(val ?? ''), {
+                confirmCommit: formApproved,
+                ...(isFieldSecret ? { sensitive: true, secretAlias: extractSecretAlias(f.value) } : {}),
+              });
             }
           } catch (e) {
             if (e instanceof CommitGateError) {
@@ -642,7 +778,9 @@ export async function executeWebMcpTool(
               elapsedMs: Date.now() - t0,
               llmTokens: 0,
               url: obs.world.url,
-              healRequest: sr.healRequest ? { ...sr.healRequest, stepId: step.id } : undefined,
+              healRequest: sr.healRequest
+                ? { ...sr.healRequest, stepId: step.id, patchKey: `${toolName}:${step.id}` }
+                : undefined,
               error: sr.healRequest?.reason || `Unresolved submit button: ${sAnchor.label}`,
             };
           }
@@ -689,7 +827,16 @@ export async function executeWebMcpTool(
             throw e;
           }
         }
-        steps.push({ stepId: step.id, kind: 'fill_form', ok: true, speed: 2, note: `${step.fields.length} field(s)`, elapsedMs: Date.now() - tStep });
+        steps.push({
+          stepId: step.id,
+          kind: 'fill_form',
+          ok: true,
+          speed: 2,
+          ...(Number.isFinite(minFieldScore) ? { score: minFieldScore } : {}),
+          ...(Number.isFinite(minFieldMargin) ? { margin: minFieldMargin } : {}),
+          note: `${step.fields.length} field(s)`,
+          elapsedMs: Date.now() - tStep,
+        });
         continue;
       }
 

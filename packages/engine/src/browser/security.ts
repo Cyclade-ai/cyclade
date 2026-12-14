@@ -18,11 +18,18 @@ const MUTATION_URL_RE =
 const READ_ONLY_POST_PATH_RE = /(?:\/search|\/query|\/filter|\/facet|\/suggest|\/autocomplete|\/graphql|\/gql|\/rpc\/get|\/list|\/find)\b/i;
 
 function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  let h = hostname.toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  while (h.endsWith('.')) h = h.slice(0, -1);
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
-/** Synchronously verifies that an HTTP(S) navigation URL satisfies the Anti-SSRF policy. */
+/**
+ * Synchronously verifies that an HTTP(S) navigation URL satisfies the Anti-SSRF policy.
+ * Even when `allowLocalhost` is `true`, cross-port loopback pivots (e.g. `127.0.0.1:3000 -> 127.0.0.1:9222`)
+ * and public-to-localhost pivots (`https://evil.com -> http://127.0.0.1:3000`) are blocked unless
+ * `currentUrl` is empty/`about:blank`/`data:` (initial load) or shares the exact same origin.
+ */
 export function assertSafeNavigationUrl(urlStr: string, currentUrl: string, allowLocalhost = false): void {
   let u: URL;
   try {
@@ -33,7 +40,26 @@ export function assertSafeNavigationUrl(urlStr: string, currentUrl: string, allo
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new SsrfBlockedError(urlStr, `forbidden protocol "${u.protocol}" (only http/https allowed)`);
   }
-  if (allowLocalhost && isLoopbackHost(u.hostname)) return;
+  if (allowLocalhost && isLoopbackHost(u.hostname)) {
+    const cur = (currentUrl || '').trim();
+    if (!cur || cur === 'about:blank' || cur.startsWith('data:')) {
+      return;
+    }
+    let curUrl: URL | null = null;
+    try {
+      curUrl = new URL(cur);
+    } catch {
+      curUrl = null;
+    }
+    if (curUrl && (curUrl.protocol === 'http:' || curUrl.protocol === 'https:')) {
+      if (curUrl.origin === u.origin) return;
+      throw new SsrfBlockedError(
+        urlStr,
+        `cross-origin localhost pivot blocked (${curUrl.origin} -> ${u.origin})`,
+      );
+    }
+    return;
+  }
   // NEVER fall back `currentUrl` to `urlStr` — a fresh page has `currentUrl === ''` and must still block private IPs!
   const gate = allowedTarget(urlStr, currentUrl || '');
   if (!gate.ok) {
@@ -52,7 +78,9 @@ export async function assertSafeNavigationUrlWithDns(
 ): Promise<void> {
   assertSafeNavigationUrl(urlStr, currentUrl, allowLocalhost);
   const u = new URL(urlStr);
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  let host = u.hostname.toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  while (host.endsWith('.')) host = host.slice(0, -1);
   if (allowLocalhost && isLoopbackHost(host)) return;
   // Skip DNS check for literal IPs (already validated by `assertSafeNavigationUrl`) or same-origin private host
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) return;

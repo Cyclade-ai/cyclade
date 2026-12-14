@@ -12,6 +12,22 @@
  */
 
 export * from './browser/errors';
+export type {
+  CdpSessionEventMap,
+  ConsoleEntry,
+  CookieParam,
+  DialogHandler,
+  DialogRecord,
+  DownloadRecord,
+  InterceptedRequest,
+  NavigationGuard,
+  NetEntry,
+  PopupTargetInfo,
+  RouteHandler,
+  RouteMatcher,
+  StorageOriginState,
+  StorageState,
+} from '@cyclade/cdp-core';
 export {
   assertSafeNavigationUrl,
   assertSafeNavigationUrlWithDns,

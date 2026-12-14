@@ -43,35 +43,8 @@ function main() {
     throw new Error('MODEL_MANIFEST.json contains no files');
   }
 
-  fs.rmSync(outDir, { recursive: true, force: true });
-  fs.mkdirSync(outDir, { recursive: true });
-
-  // 1. Copy root model card (YAML frontmatter README.md), legal notices, and manifest.json
-  // Rewrite repo-relative links in dist-hf/README.md so every link resolves cleanly on Hugging Face.
-  const modelCardSrc = path.join(ROOT, 'MODEL_CARD.md');
-  if (!fs.existsSync(modelCardSrc)) throw new Error('Missing required root file: MODEL_CARD.md');
-  const hfReadme = fs
-    .readFileSync(modelCardSrc, 'utf8')
-    .replace(/\]\(\.\/MODEL_MANIFEST\.json\)/g, '](./manifest.json)')
-    .replace(/\]\(\.\/docs\/assets\//g, '](./assets/')
-    .replace(/\]\(\.\/(benchmarks|docs)\//g, '](https://github.com/cyclade-ai/cyclade/blob/main/$1/');
-  fs.writeFileSync(path.join(outDir, 'README.md'), hfReadme, { encoding: 'utf8', mode: 0o644 });
-
-  const staticCopies = [
-    ['LICENSE', 'LICENSE'],
-    ['NOTICE', 'NOTICE'],
-    ['MODEL_MANIFEST.json', 'manifest.json'],
-  ];
-  for (const [srcRel, dstRel] of staticCopies) {
-    const src = path.join(ROOT, srcRel);
-    if (!fs.existsSync(src)) throw new Error(`Missing required root file: ${srcRel}`);
-    const dst = path.join(outDir, dstRel);
-    fs.copyFileSync(src, dst);
-    fs.chmodSync(dst, 0o644);
-  }
-
-  // 2. Copy & cryptographically verify every model artifact against MODEL_MANIFEST.json
-  const verified = [];
+  // Pre-verify ALL manifest files BEFORE touching existing `outDir` (atomic staging!)
+  const verifiedInputs = [];
   for (const entry of manifest.files) {
     const rel = String(entry.path || '');
     if (!rel || rel.includes('..') || path.isAbsolute(rel)) {
@@ -89,41 +62,82 @@ function main() {
     if (typeof entry.bytes === 'number' && actualBytes !== entry.bytes) {
       throw new Error(`Byte size mismatch on ${rel}: expected ${entry.bytes}, got ${actualBytes}`);
     }
-    const dst = path.join(outDir, rel);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(src, dst);
-    fs.chmodSync(dst, 0o644);
-    verified.push({ path: rel, bytes: actualBytes, sha256: actualSha });
+    verifiedInputs.push({ rel, src, bytes: actualBytes, sha256: actualSha });
   }
 
-  // 3. Copy English launch visuals referenced by dist-hf/README.md (skip *-fr.* localized decks)
-  const assetsSrc = path.join(ROOT, 'docs', 'assets');
-  let copiedAssets = 0;
-  if (fs.existsSync(assetsSrc)) {
-    const visualFiles = fs
-      .readdirSync(assetsSrc)
-      .filter((f) => /\.(png|svg|webp)$/i.test(f) && !/-fr\.(png|svg|webp)$/i.test(f));
-    if (visualFiles.length > 0) {
-      const assetsDst = path.join(outDir, 'assets');
-      fs.mkdirSync(assetsDst, { recursive: true });
-      for (const f of visualFiles) {
-        const dst = path.join(assetsDst, f);
-        fs.copyFileSync(path.join(assetsSrc, f), dst);
-        fs.chmodSync(dst, 0o644);
-        copiedAssets++;
+  const stageDir = `${outDir}.staging.${process.pid}.${Date.now()}`;
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  try {
+    // 1. Copy root model card (YAML frontmatter README.md), legal notices, and manifest.json
+    // Rewrite repo-relative links in dist-hf/README.md so every link resolves cleanly on Hugging Face.
+    const modelCardSrc = path.join(ROOT, 'MODEL_CARD.md');
+    if (!fs.existsSync(modelCardSrc)) throw new Error('Missing required root file: MODEL_CARD.md');
+    const hfReadme = fs
+      .readFileSync(modelCardSrc, 'utf8')
+      .replace(/\]\(\.\/MODEL_MANIFEST\.json\)/g, '](./manifest.json)')
+      .replace(/\]\(\.\/docs\/assets\//g, '](./assets/')
+      .replace(/\]\(\.\/(benchmarks|docs|packages|scripts)\//g, '](https://github.com/Cyclade-ai/cyclade/blob/main/$1/');
+    fs.writeFileSync(path.join(stageDir, 'README.md'), hfReadme, { encoding: 'utf8', mode: 0o644 });
+
+    const staticCopies = [
+      ['LICENSE', 'LICENSE'],
+      ['NOTICE', 'NOTICE'],
+      ['MODEL_MANIFEST.json', 'manifest.json'],
+    ];
+    for (const [srcRel, dstRel] of staticCopies) {
+      const src = path.join(ROOT, srcRel);
+      if (!fs.existsSync(src)) throw new Error(`Missing required root file: ${srcRel}`);
+      const dst = path.join(stageDir, dstRel);
+      fs.copyFileSync(src, dst);
+      fs.chmodSync(dst, 0o644);
+    }
+
+    // 2. Copy pre-verified model artifacts into stageDir
+    for (const item of verifiedInputs) {
+      const dst = path.join(stageDir, item.rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(item.src, dst);
+      fs.chmodSync(dst, 0o644);
+    }
+
+    // 3. Copy English launch visuals referenced by dist-hf/README.md (skip *-fr.* localized decks)
+    const assetsSrc = path.join(ROOT, 'docs', 'assets');
+    let copiedAssets = 0;
+    if (fs.existsSync(assetsSrc)) {
+      const visualFiles = fs
+        .readdirSync(assetsSrc)
+        .filter((f) => /\.(png|svg|webp)$/i.test(f) && !/-fr\.(png|svg|webp)$/i.test(f));
+      if (visualFiles.length > 0) {
+        const assetsDst = path.join(stageDir, 'assets');
+        fs.mkdirSync(assetsDst, { recursive: true });
+        for (const f of visualFiles) {
+          const dst = path.join(assetsDst, f);
+          fs.copyFileSync(path.join(assetsSrc, f), dst);
+          fs.chmodSync(dst, 0o644);
+          copiedAssets++;
+        }
       }
     }
-  }
 
-  console.log(`Staged Hugging Face release bundle -> ${outDir}`);
-  for (const v of verified) {
-    console.log(`  [VERIFIED] ${v.path} (${(v.bytes / 1048576).toFixed(2)} MB, sha256=${v.sha256.slice(0, 16)}...)`);
+    // 4. Atomic swap into outDir
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.renameSync(stageDir, outDir);
+
+    console.log(`Staged Hugging Face release bundle -> ${outDir}`);
+    for (const v of verifiedInputs) {
+      console.log(`  [VERIFIED] ${v.rel} (${(v.bytes / 1048576).toFixed(2)} MB, sha256=${v.sha256.slice(0, 16)}...)`);
+    }
+    if (copiedAssets > 0) {
+      console.log(`  [ASSETS]   Copied ${copiedAssets} visual(s) from docs/assets/ -> assets/`);
+    }
+    console.log(`\nReady to upload (${verifiedInputs.length} model artifacts + README.md/LICENSE/NOTICE/manifest.json):`);
+    console.log(`  hf upload cyclade-ai/cyclade-1 ${path.relative(ROOT, outDir)} . --repo-type model`);
+  } catch (err) {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    throw err;
   }
-  if (copiedAssets > 0) {
-    console.log(`  [ASSETS]   Copied ${copiedAssets} visual(s) from docs/assets/ -> assets/`);
-  }
-  console.log(`\nReady to upload (${verified.length} model artifacts + README.md/LICENSE/NOTICE/manifest.json):`);
-  console.log(`  hf upload cyclade-ai/cyclade-1 ${path.relative(ROOT, outDir)} . --repo-type model`);
 }
 
 main();

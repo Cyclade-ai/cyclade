@@ -9,6 +9,7 @@ export type CycladeErrorCode =
   | 'SSRF_BLOCKED'
   | 'NAVIGATION_FAILED'
   | 'TARGET_NOT_FOUND'
+  | 'AMBIGUOUS_TARGET'
   | 'COMMIT_GATE_BLOCKED'
   | 'ACTION_POLICY_BLOCKED'
   | 'TIMEOUT'
@@ -62,6 +63,29 @@ export class TargetNotFoundError extends CycladeError {
     );
     this.name = 'TargetNotFoundError';
     this.target = target;
+  }
+}
+
+export class AmbiguousTargetError extends CycladeError {
+  readonly target: string | number;
+  readonly candidates: Array<{ nodeIdx: number; label: string; region8: string; role40: string }>;
+
+  constructor(
+    target: string | number,
+    candidates: Array<{ nodeIdx: number; label: string; region8: string; role40: string }>,
+  ) {
+    const preview = candidates
+      .slice(0, 5)
+      .map((c) => `@${c.nodeIdx} "${c.label}" [${c.region8}/${c.role40}]`)
+      .join(', ');
+    super(
+      'AMBIGUOUS_TARGET',
+      `Target "${String(target)}" matched ${candidates.length} elements (${preview}). Pass { region, role, nth } or a "@id".`,
+      { target: String(target), candidateCount: candidates.length, candidates },
+    );
+    this.name = 'AmbiguousTargetError';
+    this.target = target;
+    this.candidates = candidates;
   }
 }
 

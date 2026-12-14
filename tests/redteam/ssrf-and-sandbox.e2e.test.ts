@@ -164,13 +164,13 @@ describe('Red-Team Wave 3A: Anti-SSRF Lock, Shadow POST Guard & Host Clipboard S
 
   it('BLOCKS Shadow Firewall POST GraphQL operationName mutation bypass (deciderRequeteShadow)', () => {
     const decision = deciderRequeteShadow(
-      'https://api.example.com/graphql',
       'POST',
+      'https://api.example.com/graphql',
       '{"operationName":"DeleteAllUsers","variables":{"confirm":true}}',
     );
-    assert.notEqual(
-      decision.action,
-      'allow',
+    assert.equal(
+      decision.autorise,
+      false,
       `CRITICAL SHADOW FIREWALL BYPASS: POST with {"operationName":"DeleteAllUsers"} was allowed (${JSON.stringify(decision)})!`,
     );
   });

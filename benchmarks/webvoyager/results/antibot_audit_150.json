@@ -28,7 +28,7 @@
           "signal_source": "final_url",
           "matched_evidence": "amazon.com/checkpoint/continue",
           "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.hTT763J7_UDRNLikv3kU4hNJHJiwPcoByMW-gO-OjfOOU8drMlVfHK1N79q4eM0p_BU8psKr2sezzgLZ5wIz1PC-whx2P2pSx6S4Pya2ERxunYhJkdrDpKiKjyU7jbddBmt0E1m7Fcp1rgnx9s10LlXNPj2M0yAptGLrXTPWodn_oS2qCiT1VOKQ8XXeylodzLVCmpQDSI2OgPRAeknraDfZ8tRsx3LNoPFNhKvPNVwv8A92gNvCaFURwvJ0YG2db62IZHdWhNGDu6vuRACwuBiDEKe3GQKr4wuHW5oSHzw-wXAcfmTHWIGLuQ",
-          "screenshot": "benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--13/final.png",
+          "screenshot": "benchmarks/webvoyager/proofs/Amazon--13.png",
           "screenshot_exists_locally": true
         },
         {
@@ -38,7 +38,7 @@
           "signal_source": "final_url",
           "matched_evidence": "amazon.com/checkpoint/continue",
           "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.A51CggtXULU-rb6UZdldfG6C1yoaZUUP8twLR7puepz1ZXrbz5ggNsQa-Aa12VgiBVwinasDbCwrG84UY8BlkWJwAU6VImTGGYafIE-AmLbr3gQ9RFLPDdO54UG6JVQ7Njoc2g75XMHfw0f1isViymLzf01iCB93jIp9CDVxQGszWQmDGLWeA-U08N5O18VglUg-81szQhYMbsegdWvZILNcFZcQgiQwtewCBdx8zx8PVpS_x1JxooJUCF2c-qNJbZSq3yWsIZC3ZOfjDWjlfQJ9pwaCKTE_CzTdu4S4Ya-G2c6qGqTbY5V6M3P6U_VRVBsGcwA_M9iAOGy6l-ngC_TKJ-GEgRr9SoFX4xhUksz07_quFGhSgPvqUNCi40KweoVaKjyEf8gtyxja60XMoyTLAiTWzqa6jZqvvgjz2c8GTP_Yki0YimY_XVNMxI6DBXi_apJ2xWxuZc56n6UPS7QjtnXfvtwhM7HRdFKG7z8ZQgLt4Y69qTC3ylmWambvzCRb3z6oW1mPfjNvs8stnDwwGXrQ3m43Qy1XKeuNyIpY0WdqeLZc9RW6jMyXWOWXrXcLShHQfHolTxyj7xJI3IkXUPKN-AiUrgcxfhExl-uh-Y9jYip5Hf0ccH6uO6yBs_YveWeNaP7kA8WUF7VawqIreebMckMwLqIlDkvXxpwLPWjw6dLuzbyLvvE7TkK5rwVkt9Ybv7fK_KDJlej3W5HzFr5yWcrtrNKov8_YoFg9AHzGR6Tzff-nMk_S3I3DrJoqYXA4_y7YNOnxRB93Mw",
-          "screenshot": "benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--15/final.png",
+          "screenshot": "benchmarks/webvoyager/proofs/Amazon--15.png",
           "screenshot_exists_locally": true
         },
         {
@@ -48,7 +48,7 @@
           "signal_source": "final_url",
           "matched_evidence": "amazon.com/checkpoint/continue",
           "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.2SzeiK0koxTw1ukxD47HEfW3gzB7rQ4NoCrJfOJlIYqYgHhApR6b0e2duJRql-ykwm4KO8Le0dqbALQYjUz9eI9paylbZkL4mtoV5ktenpqG6xxiix5_CvxtuVQGBoxNGoHWsgiumiaBDrBModGwBhp4iRPsL8YCfAutK8m-pvPtlOvQz6VyeZEVgi-9L_Meg9q3DO1gBSRpPMOEFivCQoxAdZw2h_JV8KD-n10IZvYSHlfVSWGOxrtFASi-c3BVS1ogOiD-DXBlgbrw5DS8oIezAGD2SavibpVJdbRJi0gq6jEQLYVwLiRR0AlRDLsXbTfXkoA5wGA4TpgU16Fi6y4TQOeewfK0dw-QZLfGkF2GdyN6MHrJ",
-          "screenshot": "benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--33/final.png",
+          "screenshot": "benchmarks/webvoyager/proofs/Amazon--33.png",
           "screenshot_exists_locally": true
         },
         {
@@ -58,7 +58,7 @@
           "signal_source": "final_url",
           "matched_evidence": "amazon.com/checkpoint/continue",
           "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.ex8eI3uLd_qBjK3oarDKhT2hmj2JtqkPe3dna_zOYH5zB2NHZoZa8BLjn6rqTHGEvmuqzEmMEW48B8uclzlE7xfc0N49bAPWpVUMyp8N6WcsLps-sgGvImzX9bFLusB4XawHQbwZ2MIg54CE0b7rh_j4UI0JfKZvV2usAtqx_Bj34-jotgYDyRIWqD4xvNsBOmmP2MS07BYIPLvUnKTeFgOoqwIMxPpOSqQZVuL_g4qfVxffO6xKYanbIVAQY5acuplBpFS4qjfggoEsU9ExhZo",
-          "screenshot": "benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/shardA/screenshots/cyclade_mcp/Amazon--35/final.png",
+          "screenshot": "benchmarks/webvoyager/proofs/Amazon--35.png",
           "screenshot_exists_locally": true
         }
       ]

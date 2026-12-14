@@ -30,11 +30,12 @@ async function main(): Promise<void> {
     console.log(`Scene: ${initial.world.scene12} (${initial.world.inferMs.toFixed(1)} ms CPU)`);
     console.log(initial.view1d.text);
 
-    const search = await page.find('More information');
-    console.log(`Visible matches for "More information": ${search.totalMatches}`);
+    const primaryTarget = (await page.find('Learn more')).totalMatches > 0 ? 'Learn more' : 'More information';
+    const search = await page.find(primaryTarget);
+    console.log(`Visible matches for "${primaryTarget}": ${search.totalMatches}`);
 
     if (search.totalMatches > 0) {
-      const next = await page.click('More information');
+      const next = await page.click(primaryTarget);
       console.log(`Navigated to: ${next.world.url}`);
     }
   } catch (err) {

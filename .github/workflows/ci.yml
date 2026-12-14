@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   dco-signoff:
-    name: DCO / CLA Sign-Off
+    name: Developer Certificate of Origin (DCO 1.1)
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
@@ -39,7 +39,7 @@ jobs:
           if [ "$MISSING" -ne 0 ]; then
             exit 1
           fi
-          echo "All PR commits include valid DCO / CLA Signed-off-by trailers."
+          echo "All PR commits include valid DCO 1.1 Signed-off-by trailers."
 
   build-and-test:
     name: Build, Typecheck, Clean-HOME Unit Tests, npm pack & Hygiene
@@ -76,9 +76,20 @@ jobs:
 
       - name: Check CLI, MCP security & missing-model error resilience
         run: |
+          node packages/mcp-server/cyclade-cli.mjs --version > /dev/null
           node packages/mcp-server/cyclade-cli.mjs help > /dev/null
+          node packages/mcp-server/cyclade-cli.mjs pull --help > /dev/null
           node packages/mcp-server/cyclade-cli.mjs init --json > /dev/null
           node packages/mcp-server/cyclade-cli.mjs pull --dry-run --json > /dev/null
+          # Verify pure JS subpaths never eagerly load native onnxruntime-node
+          node -e "
+            require('./packages/engine/dist/lens/index.js');
+            require('./packages/engine/dist/retina/index.js');
+            require('./packages/engine/dist/webmcp/index.js');
+            const ort = Object.keys(require.cache).filter((k) => k.includes('onnxruntime'));
+            if (ort.length > 0) { console.error('Eager ORT load detected:', ort); process.exit(1); }
+            console.log('Lazy ONNX load check passed (0 native modules loaded).');
+          "
           node -e "
             import('./packages/mcp-server/cyclade-mcp.mjs').then(({ TOOLS }) => {
               const raw = JSON.stringify(TOOLS);
@@ -91,7 +102,7 @@ jobs:
                 process.exit(1);
               }
               const names = new Set(TOOLS.map((t) => t.name));
-              for (const req of ['observe', 'goto', 'click', 'set_viewport', 'webmcp_list', 'webmcp_run', 'webmcp_compile']) {
+              for (const req of ['observe', 'goto', 'click', 'set_viewport', 'console', 'network', 'webmcp_list', 'webmcp_run', 'webmcp_compile']) {
                 if (!names.has(req)) {
                   console.error('Missing required MCP tool:', req);
                   process.exit(1);
@@ -135,7 +146,7 @@ jobs:
             "
           done
 
-      - name: Check Python benchmark scripts syntax
+      - name: Check Python benchmark scripts syntax, CLI help & suite integrity
         run: |
           python3 -m py_compile \
             benchmarks/cyclade-webbench/runner.py \
@@ -148,6 +159,8 @@ jobs:
             benchmarks/online-mind2web/antibot_audit.py \
             benchmarks/online-mind2web/judge_online_mind2web.py \
             benchmarks/online-mind2web/run_online_mind2web.py
+          python3 benchmarks/cyclade-webbench/runner.py --help > /dev/null
+          python3 benchmarks/cyclade-webbench/tests/test_suite_integrity.py
 
       - name: Full-tree hygiene check (no hardcoded home paths, no tracked .env, no VLM/teacher leaks in public docs)
         run: |

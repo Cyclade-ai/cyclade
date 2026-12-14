@@ -323,7 +323,16 @@ export function resolveSemanticAnchor(
 
     let causalScore = 0.5;
     if (anchor.causalEffect) {
-      causalScore = c8 === anchor.causalEffect ? 1.0 : 0.15;
+      if (c8 === anchor.causalEffect) {
+        causalScore = 1.0;
+      } else if (c8 === 'COMMIT_ACTION' || anchor.causalEffect === 'COMMIT_ACTION') {
+        causalScore = 0.15;
+      } else if (ROLE_GROUP_COMPAT.FORM_FIELD.has(r40) || (anchor.role40 && ROLE_GROUP_COMPAT.FORM_FIELD.has(anchor.role40))) {
+        // Form controls frequently shift causal8 between NO_EFFECT/MUTATE_IN_PAGE across SPA layouts
+        causalScore = 0.55;
+      } else {
+        causalScore = 0.25;
+      }
     }
     let attrBonus = 0;
     if (anchor.stableAttrHint) {
@@ -399,10 +408,10 @@ export function resolveSemanticAnchor(
   }
 
   const reason = !top
-    ? `Aucun candidat trouvé pour l'ancre "${anchor.label}"`
+    ? `No candidate found for anchor "${anchor.label}"`
     : topScore < minScore
-      ? `Confiance insuffisante (${topScore.toFixed(3)} < ${minScore}) pour "${anchor.label}"`
-      : `Ambiguïté détectée (marge ${margin.toFixed(3)} < ${minMargin} entre @${top.nodeIdx} et @${second?.nodeIdx}) — clic deviné refusé`;
+      ? `Insufficient confidence (${topScore.toFixed(3)} < ${minScore}) for "${anchor.label}"`
+      : `Ambiguity detected (margin ${margin.toFixed(3)} < ${minMargin} between @${top.nodeIdx} and @${second?.nodeIdx}) — refused to guess`;
 
   return {
     resolved: false,

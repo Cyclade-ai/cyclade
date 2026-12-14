@@ -240,11 +240,9 @@ describe('Red-Team RT-03: Multi-Site .webmcp Vitesse 2 + setViewport Mobile Self
       // Retarget both docs to their hostilely-refactored `/v2` endpoints
       const docA2 = structuredClone(compA.doc);
       docA2.tools[0].entry = { kind: 'url', url: `${originA}/v2` };
-      for (const s of docA2.tools[0].steps) if (s.kind === 'act' && s.action === 'goto') s.value = `${originA}/v2`;
 
       const docB2 = structuredClone(compB.doc);
       docB2.tools[0].entry = { kind: 'url', url: `${originB}/v2` };
-      for (const s of docB2.tools[0].steps) if (s.kind === 'act' && s.action === 'goto') s.value = `${originB}/v2`;
 
       // 4. Switch pageA to MOBILE viewport (390x844) and verify CSS @media + mobile self-heal!
       const mobileRes = await (pageA as any).setViewport(390, 844, true);

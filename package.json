@@ -12,10 +12,10 @@
     "node": ">=20.18.0"
   },
   "scripts": {
-    "sync-meta": "node -e \"const fs=require('fs');const raw='https://raw.githubusercontent.com/cyclade-ai/cyclade/main/docs/assets/';const readme=fs.readFileSync('README.md','utf8').replace(/\\]\\(\\.\\/docs\\/assets\\//g,']('+raw);for(const p of ['shared-types','cdp-core','engine','mcp-server']){fs.copyFileSync('LICENSE','packages/'+p+'/LICENSE');fs.copyFileSync('NOTICE','packages/'+p+'/NOTICE');fs.writeFileSync('packages/'+p+'/README.md',readme);}fs.copyFileSync('MODEL_MANIFEST.json','packages/mcp-server/MODEL_MANIFEST.json');\"",
+    "sync-meta": "node scripts/sync-meta.mjs",
     "build": "tsc -b && pnpm --filter @cyclade/mcp run build && pnpm run sync-meta",
     "clean": "tsc -b --clean && rm -rf packages/*/dist dist-hf dist-hf-benchmark",
-    "typecheck": "tsc -b && tsc --noEmit -p packages/shared-types/tsconfig.json && tsc --noEmit -p packages/cdp-core/tsconfig.json && tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p examples/tsconfig.json",
+    "typecheck": "tsc -b && tsc --noEmit -p packages/shared-types/tsconfig.json && tsc --noEmit -p packages/cdp-core/tsconfig.json && tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p examples/tsconfig.json && tsc --noEmit -p tests/tsconfig.json",
     "test": "tsx --test tests/unit/*.test.ts",
     "test:e2e": "tsx --test tests/e2e/*.test.ts",
     "test:all": "pnpm test && pnpm test:e2e",

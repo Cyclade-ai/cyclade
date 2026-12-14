@@ -35,7 +35,7 @@ Third-Party Notices & Attributions
 
 2. Live-Web Benchmark References (benchmarks/)
    - WebVoyager: references evaluation tasks from MinorJerry/WebVoyager (ACL 2024,
-     Apache-2.0) and magnitudedev/webvoyager (patched live-web evaluation tasks).
+     Apache-2.0) and magnitudedev/webvoyager (Apache-2.0, patched live-web evaluation tasks).
    - Online-Mind2Web: references OSU-NLP-Group/Online-Mind2Web (Apache-2.0 / MIT
      evaluation code and WebJudge criteria; gated dataset fetched via Hugging Face).
    See `benchmarks/LICENSE` for benchmark code vs. dataset licensing details.

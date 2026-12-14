@@ -474,7 +474,7 @@ async function captureVisibleOopifSnapshots(
 /** Capture complète d'une frame physique + micro-crops 32×32 + sondes live alignées Cyclade-1. */
 export async function captureRetinaFrame(
   cdp: CdpSession,
-  opts: { captureCrops?: boolean } = {},
+  opts: { captureCrops?: boolean; maxAtomes?: number } = {},
 ): Promise<RetinaFrame> {
   const t0 = performance.now();
   const wantCrops = opts.captureCrops !== false;
@@ -592,6 +592,7 @@ export async function captureRetinaFrame(
     dpr,
     scrollX: sx,
     scrollY: sy,
+    ...(opts.maxAtomes !== undefined ? { maxAtomes: opts.maxAtomes } : {}),
     ...(oopifSnapshots.length > 0 ? { oopifSnapshots } : {}),
   });
 

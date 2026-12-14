@@ -29,7 +29,7 @@ import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parents[1]
@@ -37,7 +37,8 @@ for p in (str(BENCH_DIR), str(REPO_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from playwright.sync_api import Page, sync_playwright
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
 
 from adapters.base import AdapterRunContext, BaseBenchAdapter
 from adapters.playwright_native import PlaywrightNativeRealAdapter
@@ -633,6 +634,13 @@ def main() -> None:
     print(f"=== Cyclade-RealWebBench v1.0 | REAL WEBSITES={len(selected_cases)} | ZERO_LEAKAGE=TRUE | LLM={args.llm_model} | adapters={adapter_names} ===", flush=True)
 
     traces_by_adapter: Dict[str, List[Dict[str, Any]]] = {}
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise SystemExit(
+            "Missing Python dependency 'playwright'. Install benchmark requirements with:\n"
+            "  pip install -r benchmarks/requirements.txt && playwright install chromium"
+        ) from exc
     with sync_playwright() as p:
         exe = resolve_chromium_executable(p.chromium.executable_path) or ""
 

@@ -4,10 +4,46 @@
  * fc00::/7, NAT64 64:ff9b::/96, IPv4-mapped/translated ::ffff:*, trailing-dot hostnames, cross-port pivots).
  */
 
-function isPrivateIPv4(ip: string): boolean {
-  const p = ip.split('.').map((x) => Number(x));
-  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-  const [a, b] = p;
+/** Parse POSIX / WHATWG loose IPv4 (1-to-4 dotted parts with decimal, 0-prefixed octal, or 0x-prefixed hex) into canonical 4 octets, or null if not an IPv4 literal. */
+function parseLooseIPv4(raw: string): [number, number, number, number] | null {
+  const parts = raw.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!part) return null;
+    let val: number;
+    if (/^0x[0-9a-f]+$/i.test(part)) {
+      val = parseInt(part.slice(2), 16);
+    } else if (/^0[0-7]+$/.test(part)) {
+      val = parseInt(part, 8);
+    } else if (/^\d+$/.test(part)) {
+      val = parseInt(part, 10);
+    } else {
+      return null;
+    }
+    if (!Number.isSafeInteger(val) || val < 0) return null;
+    nums.push(val);
+  }
+  const last = nums[nums.length - 1];
+  const maxLast = 256 ** (5 - nums.length) - 1;
+  if (last > maxLast) return null;
+  for (let i = 0; i < nums.length - 1; i++) {
+    if (nums[i] > 255) return null;
+  }
+  let packed = last;
+  for (let i = 0; i < nums.length - 1; i++) {
+    packed += nums[i] * 256 ** (3 - i);
+  }
+  return [
+    (packed >>> 24) & 255,
+    (packed >>> 16) & 255,
+    (packed >>> 8) & 255,
+    packed & 255,
+  ];
+}
+
+function isPrivateIPv4Octets(p: [number, number, number, number]): boolean {
+  const [a, b, c] = p;
   if (a === 0) return true; // 0.0.0.0/8 ("this" network)
   if (a === 127) return true; // 127.0.0.0/8 (loopback)
   if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
@@ -15,10 +51,18 @@ function isPrivateIPv4(ip: string): boolean {
   if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud IMDS)
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
-  if (a === 192 && b === 0 && (p[2] === 0 || p[2] === 2)) return true; // IETF / TEST-NET-1
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2 (RFC 5737)
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3 (RFC 5737)
   if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking 198.18.0.0/15
   if (a >= 224) return true; // multicast & reserved 224.0.0.0/4+
   return false;
+}
+
+function isPrivateIPv4(ip: string): boolean {
+  const octets = parseLooseIPv4(ip);
+  if (!octets) return true;
+  return isPrivateIPv4Octets(octets);
 }
 
 /** Expand an IPv6 literal (with optional embedded dotted IPv4) into 8 16-bit groups, or null if invalid. */
@@ -89,8 +133,10 @@ function isPrivateIPv6(ip: string): boolean {
     const v4 = `${g[1] >> 8}.${g[1] & 255}.${g[2] >> 8}.${g[2] & 255}`;
     if (isPrivateIPv4(v4)) return true;
   }
-  // Teredo (2001:0000::/32)
-  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
+  // Teredo (2001:0000::/32) & Documentation (2001:db8::/32)
+  if (g[0] === 0x2001 && (g[1] === 0x0000 || g[1] === 0x0db8)) return true;
+  // Discard-Only Address Block 100::/64 (RFC 6666)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
   // Link-local fe80::/10 (0xfe80..0xfebf)
   if ((g[0] & 0xffc0) === 0xfe80) return true;
   // Site-local deprecated fec0::/10
@@ -117,7 +163,7 @@ export function isPrivateHost(host: string): boolean {
   // Strip trailing DNS root dots (`localhost.`, `metadata.google.internal.`)
   while (h.endsWith('.')) h = h.slice(0, -1);
   if (!h) return true;
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) return isPrivateIPv4(h);
+  if (parseLooseIPv4(h) !== null) return isPrivateIPv4(h);
   // Numeric integer / hex / octal IPv4 forms (e.g. 0x7f000001, 2130706433)
   if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) return true;
   if (h.includes(':')) return isPrivateIPv6(h);

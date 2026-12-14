@@ -7,7 +7,7 @@
 - **100% Real Public Production Websites (`N = 150`, `150` unique eTLD+1 primary domains)** — zero synthetic localhost HTML demos, zero static snapshots.
 - **Zero Training Domain Overlap (`0 / 150`)** — cryptographically audited against Cyclade's training domain manifests (`0` eTLD+1 collisions, `0` exact URL hash collisions).
 - **Zero LLM-as-a-Judge** — 100% deterministic CDP grading over live Chromium DOM, open Shadow DOM roots, URL history, and live control values.
-- **Built Not to Saturate (`66.7%` in Hard Tiers `T5`–`T8`)**:
+- **Built Not to Saturate (`73.3%` Strict on Frontier Hard Tier `T8`)**:
   - **T1 (`10`)**: Clean Multilingual Navigation
   - **T2 (`12`)**: Live Cookie CMP Dismissal + Action
   - **T3 (`12`)**: Live Search & Submit

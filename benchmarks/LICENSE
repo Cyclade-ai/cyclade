@@ -14,9 +14,10 @@ Full license text: https://creativecommons.org/licenses/by/4.0/legalcode
 
 You are free to share and adapt the benchmark datasets and results for any purpose (including commercial evaluation and research), provided that you give appropriate credit to **Cyclade / Cyclade-RealWebBench**, link to the license, and indicate if changes were made.
 
-## 3. Upstream Attributions (`benchmarks/webvoyager/`)
+## 3. Upstream Attributions (`benchmarks/webvoyager/` & `benchmarks/online-mind2web/`)
 
 - **MinorJerry/WebVoyager** (ACL 2024): original WebVoyager benchmark tasks and evaluation prompt (`auto_eval.py`), licensed under the Apache License, Version 2.0.
-- **magnitudedev/webvoyager**: patched live-web task subset referenced for reproducible cross-system comparison.
+- **magnitudedev/webvoyager**: patched live-web task subset referenced for reproducible cross-system comparison, licensed under the Apache License, Version 2.0.
+- **OSU-NLP-Group/Online-Mind2Web**: Online-Mind2Web evaluation harness and WebJudge rubric (Apache-2.0 / MIT); the gated task dataset itself is fetched directly from Hugging Face under its upstream license.
 
 All third-party website URLs referenced in live-web benchmarks remain the property of their respective owners.

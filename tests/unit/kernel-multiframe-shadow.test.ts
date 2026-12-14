@@ -210,6 +210,7 @@ test('Limite #1 — Same-origin iframe imbriqué (Retina dpr=2, border+padding, 
   assert.ok(part, 'Bouton partiellement visible doit être retenu et clampé');
   assert.equal(part.isClipped, true);
   assert.deepEqual(part.docRect, [70, 415, 160, 15]);
+  assert.ok(part.clickPoint, 'clickPoint présent sur bouton partiellement visible');
   assert.ok(part.clickPoint[1] >= 415 && part.clickPoint[1] <= 430, 'clickPoint strictement dans la portion visible');
 });
 

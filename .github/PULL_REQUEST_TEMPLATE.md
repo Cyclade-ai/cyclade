@@ -16,4 +16,4 @@
 - [ ] **Security invariants preserved**: Optical Anti-IPI parity, host-only Hardware Commit Gate (no `confirm_commit` exposed to LLM), and origin-strict Anti-SSRF remain intact.
 - [ ] **No secrets or personal paths**: No API keys, cookies, tokens, or `/Users/...` / `/home/...` paths committed.
 - [ ] **Verified locally**: `pnpm build && pnpm typecheck && pnpm test` pass cleanly, with unit or regression tests covering this change.
-- [ ] **CLA & DCO sign-off**: Every commit includes a `Signed-off-by:` trailer (`git commit -s`) agreeing to the [CONTRIBUTING.md](./CONTRIBUTING.md) Contributor License Agreement.
+- [ ] **DCO 1.1 sign-off**: Every commit includes a `Signed-off-by:` trailer (`git commit -s`) certifying the [CONTRIBUTING.md](../CONTRIBUTING.md) Developer Certificate of Origin (Apache-2.0 inbound = outbound).

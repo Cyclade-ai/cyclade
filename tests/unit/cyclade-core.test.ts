@@ -67,19 +67,20 @@ describe('Cyclade Core — Transports, Sécurité Zero-Trust & W3C WebMCP 2026',
 
       // 2. Suivi lifecycle (loadingMainFrame + getURL) depuis les événements CDP
       assert.ok(serverSocket);
-      serverSocket!.send(JSON.stringify({ method: 'Page.frameNavigated', params: { frame: { id: 'F1', url: 'https://cyclade.dev/demo' } } }));
-      serverSocket!.send(JSON.stringify({ method: 'Page.frameStartedLoading', params: { frameId: 'F1' } }));
+      const sock = serverSocket as import('ws').WebSocket;
+      sock.send(JSON.stringify({ method: 'Page.frameNavigated', params: { frame: { id: 'F1', url: 'https://cyclade.dev/demo' } } }));
+      sock.send(JSON.stringify({ method: 'Page.frameStartedLoading', params: { frameId: 'F1' } }));
       await new Promise((r) => setTimeout(r, 25));
       assert.equal(transport.getURL(), 'https://cyclade.dev/demo');
       assert.equal(transport.isLoadingMainFrame(), true);
 
-      serverSocket!.send(JSON.stringify({ method: 'Page.frameStoppedLoading', params: { frameId: 'F1' } }));
+      sock.send(JSON.stringify({ method: 'Page.frameStoppedLoading', params: { frameId: 'F1' } }));
       await new Promise((r) => setTimeout(r, 25));
       assert.equal(transport.isLoadingMainFrame(), false);
 
       // 3. Les commandes en vol sont immédiatement rejetées à la fermeture (0 promesse pendante)
       const hanging = transport.sendCommand('Hang.forever', {});
-      serverSocket!.close();
+      sock.close();
       await assert.rejects(hanging, /fermé|détaché/i);
       transport.detach();
     } finally {

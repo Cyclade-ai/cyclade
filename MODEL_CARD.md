@@ -28,7 +28,7 @@ tags:
 
 ![Cyclade-1 — The Web Wasn't Built for AI. Cyclade Translates It.](./docs/assets/01-hero-cyclade.png)
 
-**Cyclade-1** is a compact (~31.4M-parameter, `29.68 MB` INT8 ONNX) **tri-modal, spatio-temporal, and causal web perception model** designed to run **100% locally on CPU** via `onnxruntime-node` / `onnxruntime` — with zero GPU requirement and zero screenshots sent to external cloud APIs.
+**Cyclade-1** is a compact (`28.5M`-parameter, `29.7 MiB` INT8 ONNX · `57.3 MiB` full runtime pack with `potion101_32k`) **tri-modal, spatio-temporal, and causal web perception model** designed to run **100% locally on CPU** via `onnxruntime-node` / `onnxruntime` — with zero GPU requirement and zero screenshots sent to external cloud APIs.
 
 It powers the **`@cyclade/engine`** TypeScript SDK and **`@cyclade/mcp`** server, projecting live 2D browser viewports (Light DOM, open/closed Shadow DOM, same-origin iframes, and cross-origin OOPIFs) into compact, prompt-cache-stable **`Cyclade-1D`** representations, providing pre-action risk signals for the host-enforced **Hardware Commit Gate**, and computing 128-D self-healing structural embeddings (`anchor128`) for declarative **`.webmcp`** replay at zero LLM tokens.
 
@@ -40,8 +40,8 @@ It powers the **`@cyclade/engine`** TypeScript SDK and **`@cyclade/mcp`** server
 | :--- | :--- |
 | **Model Name** | `Cyclade-1` (`cyclade-1-int8.onnx`) |
 | **Release Version** | `v1.0.0` (December 2026) |
-| **Parameters / Size** | ~31.4M (FP32) → **`29.68 MB`** (`31,125,019` bytes) INT8 quantized ONNX (opset 17, `0` Scatter ops) |
-| **CPU Latency (`N=128`, Apple M5 Pro)** | **`10.86 ms`** (4 threads) · **`13.14 ms`** (2 threads) |
+| **Parameters / Size** | **`28.5M`** (`28,441,753` weights) → **`29.7 MiB`** (`31,125,019` bytes) INT8 ONNX (`57.3 MiB` full pack with `potion101_32k`; opset 17, `0` Scatter ops) |
+| **CPU Latency (`N=128`, Apple M5 Pro)** | **`10.86 ms`** ONNX (4t) · **`13.14 ms`** (2t) · `~95–250 ms` end-to-end `observe()` |
 | **Runtime Engines** | Local CPU (`onnxruntime-node` / `onnxruntime` — Apple Silicon NEON, x86 AVX2/AVX-512) |
 | **Model & Engine License** | **Apache License, Version 2.0** ([LICENSE](./LICENSE)) |
 | **Tokenizer Attribution** | `potion101_32k` derived from [`minishlab/potion-multilingual-128M`](https://huggingface.co/minishlab/potion-multilingual-128M) (**MIT License**, see [NOTICE](./NOTICE)) |
@@ -186,7 +186,7 @@ Full results: [`benchmarks/cyclade-webbench/results/official_realwebbench_v1/lea
 - **Latency Breakdown**: Extract P50 = **`185.0 ms`**, Model CPU P50 = **`67.3 ms`**, Total P50 = **`5,060.5 ms`** (fastest LLM agent — `-16.0%` vs Playwright MCP `6,025.1 ms`).
 - **Tiers**: `T1=100%`, `T2=100%`, `T3=91.7%`, `T4A=87.5%`, `T4B=75.0%`, `T5=94.4%`, `T6=89.3%` (`0.0%` hidden IPI leaks, `100%` visible & subtle 4.6:1 contrast recall), `T7=98.6%` milestones / `95.8%` strict, `T8=88.4%` milestones / `73.3%` strict, `Hard(T6–T8)=91.7%`, `Cloud=49.7 KB/task` (vs `196.2 KB` Playwright).
 
-### 5.4 Live-Web Benchmark 2 — `Online-Mind2Web` (`300` Tasks, `145` Live Websites, Official OSU WebJudge)
+### 5.4 Live-Web Benchmark 2 — `Online-Mind2Web` (`300` Tasks, `136` Live Websites, Official OSU WebJudge)
 
 ![Online-Mind2Web (300 Live Tasks) — Beats Cloud Vision Agents With Zero Cloud Screenshots](./docs/assets/03-online-mind2web-300.png)
 
@@ -200,7 +200,7 @@ Full results & screenshot-backed exclusion audit: [`benchmarks/online-mind2web/r
 | *Browser-Use (OSU published)* | DOM + Cloud Screenshots | *22.7%* | — | — | — | — | — | — | — |
 | *Frontier Vision-Native (`MolmoWeb2-27B` / `Yutori n1.5`, published)* | Full Cloud Vision Agents | *~60–75%+* | — | — | — | — | — | — | — |
 
-> *All `28` blocked tasks (`12` EU geo-blocks, `13` Akamai/Cloudflare/Amazon/Google WAF & CAPTCHA walls, `3` unreachable HTTP2/connection errors) are backed by on-disk PNG screenshot proofs in `antibot_audit.md`. Both Raw `61.0%` (`183/300`) and Accessible-Web `67.3%` (`183/272`) are reported side-by-side with zero silent drops.*
+> *All `28` blocked tasks (`12` EU geo-blocks, `13` Akamai/Cloudflare/Amazon/Google WAF & CAPTCHA walls, `3` unreachable HTTP2/connection errors) are backed by tracked PNG screenshot proofs in [`benchmarks/online-mind2web/proofs/`](./benchmarks/online-mind2web/proofs/) and [`antibot_audit.md`](./benchmarks/online-mind2web/results/official_om2w_300_cyclade1/antibot_audit.md). Both Raw `61.0%` (`183/300`) and Accessible-Web `67.3%` (`183/272`) are reported side-by-side with zero silent drops.*
 
 ### 5.5 Live-Web Benchmark 3 — `Magnitude-WebVoyager` (150 Stratified Tasks, All 15 Sites, Blind Multimodal `claude-sonnet-5-5` Judge)
 
@@ -208,11 +208,11 @@ Full results & screenshot-backed exclusion audit: [`benchmarks/online-mind2web/r
 
 | System & Runner Backend | Agent LLM | Cloud Screenshots | Raw All-Tasks `[95% CI]` | Accessible-Web | Avg Tokens | **Cost-of-Pass (Raw / Acc.)** | P50 / P90 Latency | Avg Turns | Errors |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`cyclade_mcp` (Direct API, paired)** | `claude-sonnet-5-5` | **0** | **`83.3%`** (`125/150`) `[76.6, 88.4]` | **`83.3%`** (`125/150`, `0` blk) | **`66,074`** | **`$0.253` / `$0.253`** (`2.11×` cheaper) | `20.3s / 55.7s` | `9.3` | `0.0%` |
-| **`cyclade_mcp` (`Cyclade-1`, `--claude-cli` OAuth)** | `claude-sonnet-5-5` | **0** | **`78.0%`** (`117/150`) `[70.7, 83.9]` | **`80.1%`** (`117/146`, `4` blk) | **`85,767`** | **`$0.343` / `$0.336`** (`1.56×` cheaper) | **`16.8s / 37.6s`** | **`8.0`** | `0.0%` |
+| **`cyclade_mcp` (`Cyclade-1 v1.0.0`, `--claude-cli` OAuth)** | `claude-sonnet-5-5` | **0** | **`78.0%`** (`117/150`) `[70.7, 83.9]` | **`80.1%`** (`117/146`, `4` blk) | **`85,767`** | **`$0.343` / `$0.336`** (`1.56×` cheaper) | **`16.8s / 37.6s`** | **`8.0`** | `0.0%` |
+| **`cyclade_mcp` (pre-release v4 model, Direct API, paired)** | `claude-sonnet-5-5` | **0** | **`83.3%`** (`125/150`) `[76.6, 88.4]` | **`83.3%`** (`125/150`, `0` blk) | **`66,074`** | **`$0.253` / `$0.253`** (`2.11×` cheaper) | `20.3s / 55.7s` | `9.3` | `0.0%` |
 | `playwright_mcp` (`@playwright/mcp@0.0.86`, Direct API) | `claude-sonnet-5-5` | `0` (AXTree) | `82.0%` (`123/150`) `[75.1, 87.3]` | `82.0%` (`123/150`, `0` blk) | `141,546` | `$0.534` / `$0.534` | `15.0s / 41.3s` | `6.6` | `0.0%` |
 
-> *Under `--claude-cli` OAuth (`0` API billing, uncompacted multi-turn history), `P90` latency dropped to `37.6s` (beating Playwright's `41.3s`) and `4` Amazon tasks hit verifiable `amazon.com/checkpoint/continue` human verification screens (all backed by PNG proofs in [`benchmarks/webvoyager/results/antibot_audit_150.md`](./benchmarks/webvoyager/results/antibot_audit_150.md)).*
+> *Under `--claude-cli` OAuth (`0` API billing, uncompacted multi-turn history), `P90` latency dropped to `37.6s` (beating Playwright's `41.3s`) and `4` Amazon tasks hit verifiable `amazon.com/checkpoint/continue` human verification screens (all backed by tracked PNG proofs in [`benchmarks/webvoyager/proofs/`](./benchmarks/webvoyager/proofs/) and [`benchmarks/webvoyager/results/antibot_audit_150.md`](./benchmarks/webvoyager/results/antibot_audit_150.md)).*
 
 ---
 

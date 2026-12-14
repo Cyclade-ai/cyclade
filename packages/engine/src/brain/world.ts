@@ -226,7 +226,6 @@ export async function perceiveCycladeWorld(
 
   const perc = await engine.infer(inp);
   const semSim = prev?.world ? webTokenSimilarity(prev.world.perception.webTokens, perc.webTokens) : null;
-  const pageChanged = semSim === null ? true : semSim < 0.985;
 
   let bestS = 5;
   let bestSP = -1;
@@ -399,7 +398,10 @@ export async function perceiveCycladeWorld(
       }
     }
 
-    const guard = evaluateCausalGuard(perc, i, guardEdgeIndex)!;
+    const guard = evaluateCausalGuard(perc, i, guardEdgeIndex, {
+      disabled: atom.disabled,
+      invalid: atom.invalid,
+    })!;
     nodes[i] = {
       idx: i,
       atom,
@@ -555,7 +557,8 @@ export async function perceiveCycladeWorld(
       const sTxt = sa.texte.trim();
       const dx = Math.abs(sa.docRect[0] - da.docRect[0]);
       const dy = Math.abs(sa.docRect[1] - da.docRect[1]);
-      const targetInvalid = da.invalid || nodes[d].state12.invalid >= 0.45;
+      const targetInvalid =
+        da.invalid || (nodes[d].state12.invalid >= 0.55 && nodes[d].state12.invalid > nodes[d].state12.valid);
       const sourceIsAlert =
         (nodes[s].role40 === 'ALERT_ERROR' && nodes[s].roleConf >= 0.48) ||
         sa.optique.redSalience >= 0.28 ||
@@ -616,6 +619,8 @@ export async function perceiveCycladeWorld(
         pNode &&
         (nd.atom.valeur !== pNode.atom.valeur ||
           nd.liveValue !== pNode.liveValue ||
+          nd.atom.texte !== pNode.atom.texte ||
+          nd.atom.disabled !== pNode.atom.disabled ||
           nd.atom.checked !== pNode.atom.checked ||
           nd.atom.expanded !== pNode.atom.expanded ||
           nd.atom.selected !== pNode.atom.selected)
@@ -685,6 +690,13 @@ export async function perceiveCycladeWorld(
     visibleDialogZ1 ||
     (occludedByZ1Count >= 12 && hasVisibleZ1) ||
     (occludedByZ1InVp >= 1 && (hasNonHeaderOverlayBox || hasNonHeaderOverlayUnion));
+
+  const pageChanged =
+    !prev?.world ||
+    !sameSpaPageUrl(prev.world.url, retina.url) ||
+    prev.world.blockingOverlay !== blockingOverlay ||
+    Math.abs(retina.scroll.y - prev.world.scroll.y) >= 40 ||
+    (semSim !== null && semSim < 0.985);
 
   const atomByFrameBid = new Map<string, AtomeVisuel>();
   for (let i = 0; i < n; i++) {

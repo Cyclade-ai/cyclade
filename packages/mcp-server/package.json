@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/mcp",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "license": "Apache-2.0",
   "description": "Cyclade Browser CLI & thin MCP adapter (Retina + Cyclade-1 + Cyclade-1D + .webmcp)",
   "homepage": "https://cyclade.ai",
@@ -23,7 +23,8 @@
     "./cli": "./cyclade-cli.mjs",
     "./auto-config": "./auto-config.mjs",
     "./model-pull": "./model-pull.mjs",
-    "./peek-window": "./peek-window.mjs"
+    "./peek-window": "./peek-window.mjs",
+    "./package.json": "./package.json"
   },
   "bin": {
     "mcp": "./cyclade-cli.mjs",

@@ -2,13 +2,13 @@
 /**
  * CYCLADE CLI — Pure Terminal Interface for Cyclade Browser (`Retina` + `Cyclade-1` + `Cyclade-1D` + `.webmcp`).
  *
- *   - `cyclade init [--apply]`         → Auto-detect & configure MCP across 9 AI clients
- *   - `cyclade pull [--verify]`        → Download & SHA-256 verify `Cyclade-1` ONNX + `potion101_32k`
- *   - `cyclade doctor [--json]`        → Verify Chromium, `Cyclade-1` ONNX, `Potion-101`, `.webmcp` & CPU latency
- *   - `cyclade observe <url>`          → Open URL and print `Cyclade-1D` 2D→1D projection
- *   - `cyclade run <file.webmcp>`      → Validate & replay `.webmcp` (site or flow) at Speed 1/2 (0 LLM)
- *   - `cyclade skills [list|validate]` → List or validate `.webmcp` skills in `~/.cyclade/webmcp/`
- *   - `cyclade mcp`                    → Launch the MCP 2024-11-05 stdio server (forwards SIGINT/SIGTERM)
+ *   - `cyclade init [--apply]`                 → Auto-detect & configure MCP across 9 AI clients
+ *   - `cyclade pull [--verify]`                → Download & SHA-256 verify `Cyclade-1` ONNX + `potion101_32k`
+ *   - `cyclade doctor [--json]`                → Verify Chromium, `Cyclade-1` ONNX, `Potion-101`, `.webmcp` & CPU latency
+ *   - `cyclade observe <url>`                  → Open URL and print `Cyclade-1D` 2D→1D projection
+ *   - `cyclade run <file.webmcp>`              → Validate & replay `.webmcp` (site or flow) at Speed 1/2 (0 LLM)
+ *   - `cyclade skills [list|validate|seal]`    → List, validate, or SHA-256 seal `.webmcp` skills
+ *   - `cyclade mcp`                            → Launch the MCP 2024-11-05 stdio server (forwards SIGINT/SIGTERM)
  */
 
 import * as fs from 'node:fs';
@@ -25,6 +25,13 @@ const require = createRequire(import.meta.url);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = fileURLToPath(import.meta.url);
 const CLI_CMD = /[\\/]_npx[\\/]/.test(CLI_PATH) ? 'npx @cyclade/mcp' : 'cyclade';
+const PKG_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
 
 const { findChromiumBinary } = require('@cyclade/cdp-core');
 const {
@@ -48,31 +55,157 @@ function flag(name, def = '') {
   return eq ? eq.slice(name.length + 1) : def;
 }
 
+function wantsSubcommandHelp(args) {
+  return args.includes('--help') || args.includes('-h');
+}
+
+function levenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+  }
+  return dp[m][n];
+}
+
+function validateSubcommandFlags(subArgs, allowedBool, allowedValue, subCmdName) {
+  const allAllowed = [...allowedBool, ...allowedValue, '--help', '-h'];
+  const boolSet = new Set([...allowedBool, '--help', '-h']);
+  const valSet = new Set(allowedValue);
+  for (let i = 0; i < subArgs.length; i++) {
+    const tok = subArgs[i];
+    if (!tok.startsWith('-')) continue;
+    const eqIdx = tok.indexOf('=');
+    const key = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
+    if (boolSet.has(key)) continue;
+    if (valSet.has(key)) {
+      if (eqIdx < 0) i++; // consume value token
+      continue;
+    }
+    let best = '';
+    let bestDist = 4;
+    for (const cand of allAllowed) {
+      const d = levenshtein(key, cand);
+      if (d < bestDist) { bestDist = d; best = cand; }
+    }
+    const hint = best ? ` Did you mean "${best}"?` : ` Run "${CLI_CMD} ${subCmdName} --help".`;
+    console.error(`ERROR (${subCmdName}): unknown flag "${key}".${hint}`);
+    process.exit(1);
+  }
+}
+
+const SUBCOMMAND_HELP = {
+  init: `Usage: ${CLI_CMD} init [--apply] [--client <id>] [--all] [--home <dir>] [--json]
+
+Detect installed AI clients (9 supported) and preview or write the Cyclade MCP server config.
+  --apply          Write configuration changes (creates timestamped .bak backups)
+  --client <id>    Target a single client (claude-desktop, claude-code, antigravity, gemini-cli,
+                   cursor, windsurf, vscode-copilot, codex-cli, mistral-vibe)
+  --all            Include clients not currently detected on this machine
+  --home <dir>     Override home directory for client config detection
+  --json           Output machine-readable JSON`,
+
+  pull: `Usage: ${CLI_CMD} pull [--dest <dir>] [--repo <owner/repo>] [--revision <rev>] [--endpoint <url>]
+                   [--manifest <file|url>] [--sha256 <hex>] [--verify] [--emit-manifest [file]]
+                   [--dry-run] [--force] [--allow-unverified] [--json]
+
+Download and cryptographically verify Cyclade-1 ONNX INT8 + Potion-101 runtime pack (~57 MiB).
+  --verify              Verify local files offline against pinned SHA-256 manifest
+  --dry-run             Show download plan without writing files
+  --dest <dir>          Override destination models directory (default: $CYCLADE_HOME/models)
+  --revision <rev>      Hugging Face git ref/tag (default: v1.0.0)
+  --manifest <file|url> Custom SHA-256 manifest path or URL
+  --emit-manifest [out] Generate a deterministic manifest.json from local models
+  --force               Re-download even when cached files match SHA-256
+  --allow-unverified    Explicitly allow downloading without a pinned SHA-256 digest`,
+
+  doctor: `Usage: ${CLI_CMD} doctor [--json]
+
+Verify Chromium, Cyclade-1 ONNX INT8, Potion-101 vocabulary, local .webmcp skills, and live CPU inference.`,
+
+  observe: `Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--viewport WxH]
+
+Open a URL in headless Chromium, run Retina + Cyclade-1, and print the Cyclade-1D 2D->1D projection.
+  --allow-localhost     Allow loopback URLs (127.0.0.1 / localhost)
+  --viewport WxH        Set viewport dimensions (e.g. 390x844 or 1280x800)`,
+
+  skills: `Usage: ${CLI_CMD} skills [list | validate <file.webmcp> [--allow-unsigned] | seal <file.webmcp>]
+
+Inspect, validate, or SHA-256 seal declarative .webmcp skill/flow files.
+  list                  List valid skills in $CYCLADE_HOME/webmcp/ (default)
+  validate <file>       Validate schema, Zero-Trust rules, and SHA-256 integrity (fail-closed)
+  seal <file>           Validate and stamp canonical SHA-256 integrity hash onto <file>`,
+
+  run: `Usage: ${CLI_CMD} run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit]
+                  [--allow-localhost] [--allow-unsigned] [--trusted-webmcp-keys <pemFile>]
+
+Validate and execute a declarative .webmcp site skill or multi-site flow at Speed 1/2 (0 LLM tokens).`,
+
+  mcp: `Usage: ${CLI_CMD} mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>]
+                  [--proxy-bypass <list>] [--allow-localhost] [--allow-commit]
+                  [--allow-commit-localhost] [--commit-gate-ui] [--allow-webmcp-write]
+                  [--allow-unsigned] [--no-crops]
+
+Start the Cyclade Browser MCP 2024-11-05 stdio server.`,
+};
+
 const jsonOut = argv.includes('--json');
 
+if (cmd === '--version' || cmd === '-v') {
+  console.log(PKG_VERSION);
+  process.exit(0);
+}
+
 if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
-  console.log(`Cyclade Browser CLI (Retina + Cyclade-1 + Cyclade-1D + .webmcp)
+  console.log(`Cyclade Browser CLI v${PKG_VERSION} (Retina + Cyclade-1 + Cyclade-1D + .webmcp)
 
 Usage:
-  cyclade init [--apply] [--client <id>] [--all] [--json]
+  ${CLI_CMD} init [--apply] [--client <id>] [--all] [--home <dir>] [--json]
                                                  Detect & wire MCP config across 9 AI clients (dry-run by default)
-  cyclade pull [--repo <owner/repo>] [--revision <rev>] [--manifest <file|url>] [--sha256 <hex>]
+  ${CLI_CMD} pull [--repo <owner/repo>] [--revision <rev>] [--manifest <file|url>] [--sha256 <hex>]
                [--verify] [--emit-manifest [file]] [--allow-unverified] [--dry-run] [--force]
                                                  Download & SHA-256 verify Cyclade-1 ONNX + Potion-101 pack
-  cyclade doctor [--json]                        Check Chromium, Cyclade-1 ONNX, Potion-101 & CPU smoke latency
-  cyclade observe <url> [--allow-localhost] [--viewport WxH]
+  ${CLI_CMD} doctor [--json]                     Check Chromium, Cyclade-1 ONNX, Potion-101 & CPU smoke latency
+  ${CLI_CMD} observe <url> [--allow-localhost] [--viewport WxH]
                                                  Project a live 2D web viewport into Cyclade-1D
-  cyclade run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit] [--allow-localhost]
+  ${CLI_CMD} run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit] [--allow-localhost]
+               [--allow-unsigned] [--trusted-webmcp-keys <pemFile>]
                                                  Validate & execute a .webmcp skill/flow at Speed 1/2 (0 LLM tokens)
-  cyclade skills [list|validate <file>]          Inspect or validate local ~/.cyclade/webmcp/ skills
-  cyclade mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>] [--proxy-bypass <list>]
-              [--allow-localhost] [--allow-commit] [--commit-gate-ui] [--allow-webmcp-write] [--no-crops]
-                                                 Run the pure Cyclade Browser stdio MCP server`);
+  ${CLI_CMD} skills [list|validate <file>|seal <file>]
+                                                 Inspect, validate, or SHA-256 seal .webmcp skills
+  ${CLI_CMD} mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>] [--proxy-bypass <list>]
+              [--allow-localhost] [--allow-commit] [--allow-commit-localhost] [--commit-gate-ui]
+              [--allow-webmcp-write] [--no-crops]
+                                                 Run the pure Cyclade Browser stdio MCP server
+  ${CLI_CMD} --version                           Print CLI version
+
+Run "${CLI_CMD} <command> --help" for subcommand options.`);
+  process.exit(0);
+}
+
+const subArgs = argv.slice(1);
+if (SUBCOMMAND_HELP[cmd] && wantsSubcommandHelp(subArgs)) {
+  console.log(SUBCOMMAND_HELP[cmd]);
   process.exit(0);
 }
 
 if (cmd === 'mcp') {
-  const child = spawn(process.execPath, [path.join(HERE, 'cyclade-mcp.mjs'), ...argv.slice(1)], { stdio: 'inherit' });
+  validateSubcommandFlags(
+    subArgs,
+    ['--allow-localhost', '--allow-commit', '--allow-commit-localhost', '--commit-gate-ui', '--allow-webmcp-write', '--allow-unsigned', '--no-crops'],
+    ['--cdp-endpoint', '--locale', '--timezone', '--proxy', '--proxy-bypass'],
+    'mcp',
+  );
+  const child = spawn(process.execPath, [path.join(HERE, 'cyclade-mcp.mjs'), ...subArgs], { stdio: 'inherit' });
   const forward = (sig) => {
     try { child.kill(sig); } catch {}
   };
@@ -83,22 +216,30 @@ if (cmd === 'mcp') {
     process.exit(code ?? 0);
   });
 } else if (cmd === 'init') {
+  validateSubcommandFlags(subArgs, ['--apply', '--all', '--json'], ['--client', '--home'], 'init');
   const apply = argv.includes('--apply');
   const includeAll = argv.includes('--all');
   const targetClient = flag('--client', '').trim().toLowerCase();
   const homeDir = flag('--home', '') || undefined;
 
   const detected = detectInstalledAiClients(homeDir ? { homeDir } : undefined);
+  if (targetClient && !detected.some((c) => c.id.toLowerCase() === targetClient)) {
+    const validIds = detected.map((c) => c.id).join(', ');
+    console.error(`ERROR (init): unknown client "${targetClient}". Valid clients: ${validIds}`);
+    process.exit(1);
+  }
   const selected = detected.filter((c) => {
     if (targetClient) return c.id.toLowerCase() === targetClient;
     return includeAll || c.installed;
   });
 
+  const customCycladeHome = process.env.CYCLADE_HOME?.trim() ? defaultCycladeHomeDir() : undefined;
   const actions = selected.map((c) =>
     configureAiClient(c, {
       nodePath: process.execPath,
       cliPath: CLI_PATH,
       apply,
+      cycladeHome: customCycladeHome,
     }),
   );
 
@@ -108,15 +249,24 @@ if (cmd === 'mcp') {
   const potionDir = typeof Cyclade1OnnxEngine.resolveDefaultPotionPackDir === 'function'
     ? Cyclade1OnnxEngine.resolveDefaultPotionPackDir()
     : null;
+  const hasErrors = actions.some((a) => a.action === 'error');
 
   const summary = {
+    ok: !hasErrors,
     mode: apply ? 'apply' : 'dry-run',
     cliPath: CLI_PATH,
     nodePath: process.execPath,
     chromium: chrome,
     modelPath: onnxPath,
     potionPackDir: potionDir,
-    detectedClients: detected.map((c) => ({ id: c.id, name: c.name, installed: c.installed, configured: c.configured, configPath: c.configPath })),
+    detectedClients: detected.map((c) => ({
+      id: c.id,
+      name: c.name,
+      installed: c.installed,
+      configured: c.configured,
+      configPath: c.configPath,
+      ...(c.parseError ? { parseError: c.parseError } : {}),
+    })),
     actions,
   };
 
@@ -132,14 +282,27 @@ if (cmd === 'mcp') {
       console.log('No supported AI clients detected. Pass --all or --client <id> to preview/configure a specific client.');
     } else {
       for (const a of actions) {
-        console.log(`  [${a.action.toUpperCase()}] ${a.name} (${a.id}) -> ${a.configPath}`);
+        if (a.action === 'error') {
+          console.error(`  [ERROR] ${a.name} (${a.id}) -> ${a.error}`);
+        } else {
+          console.log(`  [${a.action.toUpperCase()}] ${a.name} (${a.id}) -> ${a.configPath}`);
+        }
       }
       if (!apply) {
         console.log(`\nRe-run with \`${CLI_CMD} init --apply\` to write these MCP entries (existing files are backed up with a timestamp).`);
+      } else if (actions.some((a) => a.action === 'written')) {
+        console.log('\nRestart your AI client (Claude Desktop, Cursor, VS Code, etc.) to activate Cyclade.');
       }
     }
   }
+  if (hasErrors) process.exit(1);
 } else if (cmd === 'pull') {
+  validateSubcommandFlags(
+    subArgs,
+    ['--verify', '--emit-manifest', '--dry-run', '--force', '--allow-unverified', '--json'],
+    ['--dest', '--repo', '--revision', '--endpoint', '--manifest', '--sha256'],
+    'pull',
+  );
   const modelsDir = path.resolve(flag('--dest', path.join(defaultCycladeHomeDir(), 'models')));
   const verifyOnly = argv.includes('--verify');
   const emitManifest = argv.includes('--emit-manifest') || argv.some((a) => a.startsWith('--emit-manifest='));
@@ -215,6 +378,7 @@ if (cmd === 'mcp') {
     process.exit(1);
   }
 } else if (cmd === 'doctor') {
+  validateSubcommandFlags(subArgs, ['--json'], [], 'doctor');
   let chrome = null;
   try { chrome = findChromiumBinary(); } catch {}
   const onnxPath = Cyclade1OnnxEngine.resolveDefaultModelPath();
@@ -230,7 +394,7 @@ if (cmd === 'mcp') {
     else {
       console.log(`Chromium : ${chrome || 'NOT FOUND'}`);
       console.log(`Cyclade-1: ${onnxPath || `NOT FOUND (run "${CLI_CMD} pull")`}`);
-      console.log(`Potion101: ${potionPackDir || 'NOT FOUND'}`);
+      console.log(`Potion101: ${potionPackDir || `NOT FOUND (run "${CLI_CMD} pull")`}`);
     }
     process.exit(1);
   }
@@ -290,7 +454,8 @@ if (cmd === 'mcp') {
       console.log(`Loaded   : ${loadMs} ms`);
       console.log(`Potion101: ${potionLoaded ? `LOADED (${potionPackDir || 'default'})` : `FALLBACK-HASH (${potionPackDir || 'pack not found'})`}`);
       console.log(`WebMCP   : ${regStats.loadedSites} sites, ${regStats.loadedTools} tools (${reg.webmcpDir})`);
-      console.log(`Smoke OK : nodes=${obs.world.nodes.length} | capture=${obs.world.captureMs}ms | onnx=${obs.world.inferMs.toFixed(1)}ms | scene=${obs.world.scene12}`);
+      const smokeTag = report.ok ? 'Smoke OK ' : 'Smoke FAIL';
+      console.log(`${smokeTag}: nodes=${obs.world.nodes.length} | capture=${obs.world.captureMs}ms | onnx=${obs.world.inferMs.toFixed(1)}ms | scene=${obs.world.scene12}`);
     }
     if (!report.ok) process.exit(1);
   } finally {
@@ -299,11 +464,26 @@ if (cmd === 'mcp') {
     await new Promise((resolve) => smokeServer.close(() => resolve()));
   }
 } else if (cmd === 'observe') {
-  const url = argv[1];
-  if (!url) { console.error(`Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--viewport WxH]`); process.exit(1); }
+  validateSubcommandFlags(subArgs, ['--allow-localhost'], ['--viewport'], 'observe');
+  const url = subArgs.find((a) => !a.startsWith('-'));
+  if (!url) {
+    console.error(`Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--viewport WxH]`);
+    process.exit(1);
+  }
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url)) {
+    console.error(`ERROR (observe): missing protocol in "${url}" — did you mean "https://${url}"?`);
+    process.exit(1);
+  }
   const vpRaw = flag('--viewport', '');
-  const vpMatch = /^(\d+)x(\d+)$/i.exec(vpRaw);
-  const viewport = vpMatch ? { width: Number(vpMatch[1]), height: Number(vpMatch[2]) } : undefined;
+  let viewport;
+  if (vpRaw) {
+    const vpMatch = /^(\d+)x(\d+)$/i.exec(vpRaw);
+    if (!vpMatch) {
+      console.error(`ERROR (observe): invalid --viewport "${vpRaw}" (expected WxH, e.g. 1280x800 or 390x844).`);
+      process.exit(1);
+    }
+    viewport = { width: Number(vpMatch[1]), height: Number(vpMatch[2]) };
+  }
   let browser = null;
   try {
     browser = await CycladeBrowser.launch({
@@ -322,46 +502,149 @@ if (cmd === 'mcp') {
     if (browser) await browser.close().catch(() => {});
   }
 } else if (cmd === 'skills') {
-  const sub = argv[1] || 'list';
-  const reg = new WebMcpRegistry({ webmcpDir: path.join(defaultCycladeHomeDir(), 'webmcp') });
-  reg.reload();
-  if (sub === 'validate' && argv[2]) {
-    const doc = JSON.parse(fs.readFileSync(argv[2], 'utf8'));
-    const v = validateWebMcpDocument(doc);
+  validateSubcommandFlags(subArgs, ['--allow-unsigned', '--json'], [], 'skills');
+  const positional = subArgs.filter((a) => !a.startsWith('-'));
+  const sub = positional[0] || 'list';
+  if (sub === 'validate') {
+    const targetFile = positional[1];
+    if (!targetFile) {
+      console.error(`Usage: ${CLI_CMD} skills validate <file.webmcp> [--allow-unsigned]`);
+      process.exit(1);
+    }
+    if (!fs.existsSync(targetFile)) {
+      console.error(`ERROR (skills validate): file not found: "${targetFile}"`);
+      process.exit(1);
+    }
+    let doc;
+    try {
+      doc = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+    } catch (err) {
+      console.error(`ERROR (skills validate): invalid JSON in "${targetFile}" — ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+    const v = validateWebMcpDocument(doc, { requireIntegrity: !argv.includes('--allow-unsigned') });
     console.log(JSON.stringify(v, null, 2));
     process.exit(v.valid ? 0 : 1);
+  } else if (sub === 'seal') {
+    const targetFile = positional[1];
+    if (!targetFile) {
+      console.error(`Usage: ${CLI_CMD} skills seal <file.webmcp>`);
+      process.exit(1);
+    }
+    if (!fs.existsSync(targetFile)) {
+      console.error(`ERROR (skills seal): file not found: "${targetFile}"`);
+      process.exit(1);
+    }
+    let doc;
+    try {
+      doc = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+    } catch (err) {
+      console.error(`ERROR (skills seal): invalid JSON in "${targetFile}" — ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+    const pre = validateWebMcpDocument({ ...doc, integrity: undefined }, { requireIntegrity: false });
+    if (!pre.valid) {
+      console.error(`ERROR (skills seal): cannot seal invalid .webmcp document — ${pre.errors.join('; ')}`);
+      process.exit(1);
+    }
+    const sealed = { ...doc, integrity: computeWebMcpIntegrity(doc) };
+    fs.writeFileSync(targetFile, JSON.stringify(sealed, null, 2) + '\n', { encoding: 'utf8', mode: 0o644 });
+    console.log(JSON.stringify({ ok: true, file: path.resolve(targetFile), integrity: sealed.integrity }, null, 2));
+    process.exit(0);
+  } else if (sub === 'list') {
+    const reg = new WebMcpRegistry({
+      webmcpDir: path.join(defaultCycladeHomeDir(), 'webmcp'),
+      allowUnsigned: argv.includes('--allow-unsigned'),
+    });
+    const stats = reg.reload();
+    const tools = reg.listTools({ limit: 50 }).map((t) => ({
+      ref: t.ref,
+      mcpName: t.mcpName,
+      description: t.tool.description,
+    }));
+    if (stats.errors.length > 0 && !jsonOut) {
+      for (const e of stats.errors) {
+        console.error(`[WARN] skipped ${path.basename(e.file)}: ${e.errors.join('; ')}`);
+      }
+    }
+    console.log(JSON.stringify(tools, null, 2));
+  } else {
+    console.error(`ERROR (skills): unknown subcommand "${sub}". Expected "list", "validate <file>", or "seal <file>".`);
+    process.exit(1);
   }
-  console.log(JSON.stringify(reg.listTools({ limit: 50 }).map((t) => ({ ref: t.ref, mcpName: t.mcpName, description: t.tool.description })), null, 2));
 } else if (cmd === 'run') {
-  const file = argv[1];
-  if (!file || !fs.existsSync(file)) { console.error('Usage: cyclade run <file.webmcp> [--tool <name>] [--input \'{...}\'] [--allow-commit]'); process.exit(1); }
-  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const validation = validateWebMcpDocument(doc);
+  validateSubcommandFlags(
+    subArgs,
+    ['--allow-commit', '--confirm-commit', '--allow-localhost', '--allow-unsigned'],
+    ['--tool', '--input', '--trusted-webmcp-keys'],
+    'run',
+  );
+  const file = subArgs.find((a) => !a.startsWith('-'));
+  if (!file || !fs.existsSync(file)) {
+    console.error(`Usage: ${CLI_CMD} run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit] [--allow-localhost] [--allow-unsigned]`);
+    process.exit(1);
+  }
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    console.error(`ERROR (run): invalid JSON in "${file}" — ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  const allowUnsigned = argv.includes('--allow-unsigned');
+  const keysPath = flag('--trusted-webmcp-keys', '');
+  let trustedPublicKeys;
+  if (keysPath) {
+    if (!fs.existsSync(keysPath)) {
+      console.error(`ERROR (run): --trusted-webmcp-keys file not found: "${keysPath}"`);
+      process.exit(1);
+    }
+    trustedPublicKeys = [fs.readFileSync(keysPath, 'utf8')];
+  }
+  const validation = validateWebMcpDocument(doc, {
+    requireIntegrity: !allowUnsigned,
+    ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
+  });
   if (!validation.valid) {
     console.error(`ERROR (run): invalid .webmcp document — ${validation.errors.join('; ')}`);
     process.exit(1);
   }
-  if (doc.integrity && typeof computeWebMcpIntegrity === 'function') {
-    const expected = computeWebMcpIntegrity(doc);
-    if (expected !== doc.integrity) {
-      console.error(`ERROR (run): SHA-256 integrity mismatch on "${file}" (expected ${doc.integrity}, computed ${expected})`);
-      process.exit(1);
-    }
+  let input;
+  try {
+    input = JSON.parse(flag('--input', '{}'));
+  } catch (err) {
+    console.error(`ERROR (run): invalid --input JSON — ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
   }
-  const input = JSON.parse(flag('--input', '{}'));
   const confirmCommit = argv.includes('--allow-commit') || argv.includes('--confirm-commit');
   const allowLocalhost = argv.includes('--allow-localhost');
   const browser = await CycladeBrowser.launch({ headless: true, allowLocalhost, confirmCommit });
   try {
     const pg = await browser.newPage();
-    const reg = new WebMcpRegistry();
+    const reg = new WebMcpRegistry({ allowUnsigned, ...(trustedPublicKeys ? { trustedPublicKeys } : {}) });
     reg.reload();
     let res;
     if (doc.kind === 'flow') {
-      res = await executeWebMcpFlow(doc, input, { registry: reg, confirmCommit, replayCtx: { page: pg, allowLocalhost, confirmCommit } });
+      res = await executeWebMcpFlow(doc, input, {
+        registry: reg,
+        confirmCommit,
+        replayCtx: {
+          page: pg,
+          allowLocalhost,
+          confirmCommit,
+          verifyIntegrity: !allowUnsigned,
+          ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
+        },
+      });
     } else {
       const toolName = flag('--tool', doc.tools?.[0]?.name || '');
-      res = await executeWebMcpTool(doc, toolName, input, { page: pg, allowLocalhost, confirmCommit });
+      res = await executeWebMcpTool(doc, toolName, input, {
+        page: pg,
+        allowLocalhost,
+        confirmCommit,
+        verifyIntegrity: !allowUnsigned,
+        ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
+      });
     }
     console.log(JSON.stringify(res, null, 2));
     process.exitCode = res.ok ? 0 : 1;
@@ -369,6 +652,6 @@ if (cmd === 'mcp') {
     await browser.close().catch(() => {});
   }
 } else {
-  console.error(`Unknown command: ${cmd}. Run "cyclade help".`);
+  console.error(`Unknown command: ${cmd}. Run "${CLI_CMD} help".`);
   process.exit(1);
 }

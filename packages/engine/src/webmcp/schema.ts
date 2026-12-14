@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 export const WEBMCP_SPEC_VERSION = '1.0' as const;
-export const WEBMCP_SCHEMA_URL = 'https://cyclade.dev/schemas/webmcp-v1.json' as const;
+export const WEBMCP_SCHEMA_URL = 'https://www.cyclade.ai/schemas/webmcp-v1.json' as const;
 
 export interface WebMcpAnnotations {
   readOnlyHint: boolean;
@@ -111,6 +111,8 @@ export interface WebMcpExtractSource {
   role40?: string;
   roleGroup?: string;
   label?: string;
+  /** When `true`, extract all visible matching semantic nodes as an array. */
+  all?: boolean;
   metaKey?: 'url' | 'title' | 'scene';
 }
 
@@ -303,9 +305,13 @@ const SECRET_PATTERNS: Array<{ name: string; re: RegExp }> = [
 const SECRET_FIELD_HINT_RE = /(?:password|mot[_\s-]?de[_\s-]?passe|passwd|secret|api[_\s-]?key|token|cvv|cvc|card[_\s-]?number|iban|ssn)/i;
 
 export function detectLiteralSecret(value: string): string | null {
-  if (!value || value.includes('{{secret:') || value.includes('{{input.')) return null;
+  if (!value) return null;
+  // Strip legitimate `{{secret:...}}` / `{{input....}}` placeholders BEFORE scanning so co-locating
+  // a placeholder with a literal secret (`"{{secret:ok}} sk-ant-..."`) can NEVER bypass detection!
+  const stripped = value.replace(/\{\{\s*(?:secret|input)[.:][a-zA-Z0-9_.-]+\s*\}\}/g, ' ').trim();
+  if (!stripped) return null;
   for (const pat of SECRET_PATTERNS) {
-    if (pat.re.test(value)) return pat.name;
+    if (pat.re.test(stripped)) return pat.name;
   }
   return null;
 }
@@ -424,33 +430,40 @@ function stableStringify(val: unknown): string {
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(obj[k])).join(',') + '}';
 }
 
+export interface ValidationOptions {
+  /** Require a valid SHA-256 `integrity` hash on the document (fail closed if missing or tampered). */
+  requireIntegrity?: boolean;
+  /** When non-empty, require a valid Ed25519 `signature` verified by at least one of these PEM public keys. */
+  trustedPublicKeys?: string[];
+}
+
 export interface ValidationResult {
   valid: boolean;
   errors: string[];
 }
 
-export function validateWebMcpDocument(raw: unknown): ValidationResult {
+export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): ValidationResult {
   const errors: string[] = [];
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { valid: false, errors: ['Document .webmcp invalide : objet JSON attendu'] };
+    return { valid: false, errors: ['Invalid .webmcp document: expected a JSON object'] };
   }
   const doc = raw as Record<string, unknown>;
 
   const specVer = doc.specVersion ?? doc.webmcpVersion;
   if (specVer !== WEBMCP_SPEC_VERSION) {
-    errors.push(`specVersion doit être "${WEBMCP_SPEC_VERSION}" (reçu: ${String(specVer)})`);
+    errors.push(`specVersion must be "${WEBMCP_SPEC_VERSION}" (got: ${String(specVer)})`);
   }
   if (doc.kind !== 'site' && doc.kind !== 'flow') {
-    errors.push(`kind doit être "site" ou "flow" (reçu: ${String(doc.kind)})`);
+    errors.push(`kind must be "site" or "flow" (got: ${String(doc.kind)})`);
   }
   if (typeof doc.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,80}$/.test(doc.id)) {
-    errors.push(`id invalide : "${String(doc.id)}" (attendu ^[a-z0-9][a-z0-9._-]{1,80}$)`);
+    errors.push(`Invalid id: "${String(doc.id)}" (expected ^[a-z0-9][a-z0-9._-]{1,80}$)`);
   }
   if (typeof doc.version !== 'string' || !/^\d+\.\d+\.\d+/.test(doc.version)) {
-    errors.push(`version semver invalide : "${String(doc.version)}"`);
+    errors.push(`Invalid semver version: "${String(doc.version)}"`);
   }
 
-  // Marche récursive : zéro JS, zéro sélecteur CSS/XPath, zéro secret littéral
+  // Recursive Zero-Trust walk: zero JS, zero CSS/XPath selectors, zero literal secrets
   const walk = (node: unknown, trail: string, depth: number): void => {
     if (node === null || node === undefined) return;
     if (depth > 24) {
@@ -460,13 +473,13 @@ export function validateWebMcpDocument(raw: unknown): ValidationResult {
     if (typeof node === 'string') {
       for (const re of FORBIDDEN_CODE_PATTERNS) {
         if (re.test(node)) {
-          errors.push(`Code exécutable interdit détecté à ${trail}`);
+          errors.push(`Forbidden executable code pattern detected at ${trail}`);
           break;
         }
       }
       const sec = detectLiteralSecret(node);
       if (sec) {
-        errors.push(`Secret littéral interdit (${sec}) détecté à ${trail} — utiliser {{secret:alias}}`);
+        errors.push(`Forbidden literal secret (${sec}) detected at ${trail} — use {{secret:alias}} instead`);
       }
       return;
     }
@@ -477,7 +490,7 @@ export function validateWebMcpDocument(raw: unknown): ValidationResult {
     if (typeof node === 'object') {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
         if (FORBIDDEN_KEYS.has(k)) {
-          errors.push(`Clé interdite "${k}" à ${trail}.${k} (zéro sélecteur CSS/XPath/JS)`);
+          errors.push(`Forbidden key "${k}" at ${trail}.${k} (zero CSS/XPath selectors or executable JS allowed)`);
           continue;
         }
         walk(v, `${trail}.${k}`, depth + 1);
@@ -486,28 +499,72 @@ export function validateWebMcpDocument(raw: unknown): ValidationResult {
   };
   walk(doc, '$', 0);
 
+  const VALID_SITE_STEP_KINDS = new Set(['act', 'fill_form', 'extract', 'wait', 'dismiss_obstacles']);
+  const VALID_ACT_ACTIONS = new Set(['click', 'fill', 'select', 'toggle', 'press_enter', 'scroll']);
+
   if (doc.kind === 'site') {
     if (!Array.isArray(doc.origins) || doc.origins.length === 0) {
-      errors.push('kind="site" requiert au moins une origine dans origins[]');
+      errors.push('kind="site" requires at least one origin in origins[]');
     } else {
       for (const o of doc.origins) {
         if (typeof o !== 'string' || !/^https?:\/\/[^/\s]+$/i.test(o)) {
-          errors.push(`Origine invalide : "${String(o)}" (format https://host)`);
+          errors.push(`Invalid origin: "${String(o)}" (expected https://host[:port])`);
         }
       }
     }
     if (!Array.isArray(doc.tools) || doc.tools.length === 0) {
-      errors.push('kind="site" requiert au moins un outil dans tools[]');
+      errors.push('kind="site" requires at least one tool in tools[]');
     } else {
       for (const t of doc.tools as Array<Record<string, unknown>>) {
+        const tLabel = String(t?.name ?? '<unnamed>');
         if (typeof t?.name !== 'string' || !/^[a-z0-9_]{1,48}$/.test(t.name)) {
           errors.push(`Invalid tool name: "${String(t?.name)}" (expected ^[a-z0-9_]{1,48}$)`);
         }
-        if (!t?.annotations || typeof t.annotations !== 'object') {
-          errors.push(`Tool "${String(t?.name)}": MCP annotations are required`);
+        if (!t?.annotations || typeof t.annotations !== 'object' || Array.isArray(t.annotations)) {
+          errors.push(`Tool "${tLabel}": MCP annotations object is required`);
+        }
+        const entry = t?.entry as Record<string, unknown> | undefined;
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          errors.push(`Tool "${tLabel}": entry object ({ kind: "url" | "fragment" | "current" }) is required`);
+        } else if (entry.kind === 'url') {
+          if (typeof entry.url !== 'string' || !entry.url.trim()) {
+            errors.push(`Tool "${tLabel}": entry.kind="url" requires a non-empty entry.url string`);
+          }
+        } else if (entry.kind === 'fragment') {
+          if (typeof entry.fragment !== 'string' || !entry.fragment.trim()) {
+            errors.push(`Tool "${tLabel}": entry.kind="fragment" requires a non-empty entry.fragment string`);
+          }
+        } else if (entry.kind !== 'current') {
+          errors.push(`Tool "${tLabel}": invalid entry.kind "${String(entry.kind)}" (expected "url", "fragment", or "current")`);
         }
         if (!Array.isArray(t?.steps)) {
-          errors.push(`Tool "${String(t?.name)}": steps[] is required`);
+          errors.push(`Tool "${tLabel}": steps[] is required`);
+        } else {
+          for (let si = 0; si < t.steps.length; si++) {
+            const st = t.steps[si] as Record<string, unknown> | null;
+            const sTrail = `Tool "${tLabel}" steps[${si}]`;
+            if (!st || typeof st !== 'object' || Array.isArray(st)) {
+              errors.push(`${sTrail}: must be an object`);
+              continue;
+            }
+            if (typeof st.kind !== 'string' || !VALID_SITE_STEP_KINDS.has(st.kind)) {
+              errors.push(`${sTrail}: invalid step kind "${String(st.kind)}"`);
+              continue;
+            }
+            if (st.kind === 'act') {
+              if (typeof st.action !== 'string' || !VALID_ACT_ACTIONS.has(st.action)) {
+                errors.push(`${sTrail}: invalid act action "${String(st.action)}"`);
+              }
+            } else if (st.kind === 'fill_form') {
+              if (!Array.isArray(st.fields) || st.fields.length === 0) {
+                errors.push(`${sTrail}: fill_form requires a non-empty fields[] array`);
+              }
+            } else if (st.kind === 'extract') {
+              if (!st.fields || typeof st.fields !== 'object' || Array.isArray(st.fields)) {
+                errors.push(`${sTrail}: extract requires a fields object`);
+              }
+            }
+          }
         }
       }
     }
@@ -524,7 +581,7 @@ export function validateWebMcpDocument(raw: unknown): ValidationResult {
       const checkFlowSteps = (arr: unknown[], trail: string) => {
         for (let i = 0; i < arr.length; i++) {
           const st = arr[i] as Record<string, unknown> | null;
-          if (!st || typeof st !== 'object') {
+          if (!st || typeof st !== 'object' || Array.isArray(st)) {
             errors.push(`${trail}[${i}] must be a step object`);
             continue;
           }
@@ -532,15 +589,71 @@ export function validateWebMcpDocument(raw: unknown): ValidationResult {
             errors.push(`${trail}[${i}] invalid flow step kind "${String(st.kind)}"`);
             continue;
           }
-          if (st.kind === 'forEach') {
+          if (st.kind === 'call') {
+            if (typeof st.call !== 'string' || !/^[a-zA-Z0-9_-]+\.[a-z0-9_]+$/.test(st.call.trim())) {
+              errors.push(`${trail}[${i}] call step requires "call" in "siteAlias.toolName" format (got "${String(st.call)}")`);
+            }
+          } else if (st.kind === 'fanout') {
+            if (!st.branches || typeof st.branches !== 'object' || Array.isArray(st.branches)) {
+              errors.push(
+                `${trail}[${i}] fanout.branches must be an object keyed by branch name (e.g. { a: { call: "site.tool" } }), not an array`,
+              );
+            } else {
+              const entries = Object.entries(st.branches as Record<string, unknown>);
+              if (entries.length === 0) {
+                errors.push(`${trail}[${i}] fanout.branches must contain at least one branch`);
+              }
+              for (const [bName, bVal] of entries) {
+                const bv = bVal as Record<string, unknown> | null;
+                if (!bv || typeof bv !== 'object' || typeof bv.call !== 'string' || !bv.call.includes('.')) {
+                  errors.push(`${trail}[${i}].branches.${bName} requires "call" in "siteAlias.toolName" format`);
+                }
+              }
+            }
+            if (st.maxConcurrency !== undefined) {
+              const mc = Number(st.maxConcurrency);
+              if (!Number.isInteger(mc) || mc < 1 || mc > 8) {
+                errors.push(`${trail}[${i}] fanout.maxConcurrency must be an integer between 1 and 8`);
+              }
+            }
+          } else if (st.kind === 'transform') {
+            if (typeof st.expr !== 'string' || !st.expr.trim()) {
+              errors.push(`${trail}[${i}] transform step requires a non-empty "expr" string`);
+            }
+          } else if (st.kind === 'forEach') {
+            if (typeof st.over !== 'string' || !st.over.trim()) {
+              errors.push(`${trail}[${i}] forEach step requires a non-empty "over" expression`);
+            }
             if (typeof st.maxItems === 'number' && st.maxItems > 50) {
               errors.push(`${trail}[${i}] forEach maxItems (${st.maxItems}) exceeds limit 50`);
             }
-            if (Array.isArray(st.do)) checkFlowSteps(st.do, `${trail}[${i}].do`);
+            if (!Array.isArray(st.do)) {
+              errors.push(`${trail}[${i}] forEach step requires a "do" steps array`);
+            } else {
+              checkFlowSteps(st.do, `${trail}[${i}].do`);
+            }
           }
         }
       };
       checkFlowSteps(doc.steps as unknown[], '$.steps');
+    }
+  }
+
+  // Integrity & Ed25519 signature verification
+  const hasIntegrity = typeof doc.integrity === 'string' && doc.integrity.trim().length > 0;
+  if (hasIntegrity) {
+    const expected = computeWebMcpIntegrity(doc as unknown as WebMcpDocument);
+    if (doc.integrity !== expected) {
+      errors.push(`Integrity mismatch: expected ${expected}, got ${String(doc.integrity)}`);
+    }
+  } else if (opts?.requireIntegrity) {
+    errors.push('Missing required SHA-256 integrity hash (seal with "cyclade skills seal <file.webmcp>" or pass allowUnsigned)');
+  }
+
+  if (opts?.trustedPublicKeys && opts.trustedPublicKeys.length > 0) {
+    const sigOk = opts.trustedPublicKeys.some((pk) => verifyWebMcpSignature(doc as unknown as WebMcpDocument, pk).valid);
+    if (!sigOk) {
+      errors.push('Missing or untrusted Ed25519 publisher signature');
     }
   }
 
@@ -595,13 +708,24 @@ export interface RegisteredWebMcpTool {
 export class WebMcpRegistry {
   readonly webmcpDir: string;
   readonly overlaysDir: string;
+  private readonly allowUnsigned: boolean;
+  private readonly trustedPublicKeys?: string[];
   private readonly sites = new Map<string, { filePath: string; doc: WebMcpSiteDocument }>();
   private readonly patches = new Map<string, WebMcpPatchOverlay>();
 
-  constructor(opts?: { webmcpDir?: string; overlaysDir?: string }) {
+  constructor(opts?: {
+    webmcpDir?: string;
+    overlaysDir?: string;
+    /** Explicit opt-in to load `.webmcp` files without a SHA-256 `integrity` hash (default `false` — fail closed). */
+    allowUnsigned?: boolean;
+    /** Optional list of trusted Ed25519 publisher public keys (PEM) required on loaded `.webmcp` files. */
+    trustedPublicKeys?: string[];
+  }) {
     const home = defaultCycladeHomeDir();
     this.webmcpDir = opts?.webmcpDir ? path.resolve(opts.webmcpDir) : path.join(home, 'webmcp');
     this.overlaysDir = opts?.overlaysDir ? path.resolve(opts.overlaysDir) : path.join(home, 'overlays');
+    this.allowUnsigned = Boolean(opts?.allowUnsigned);
+    this.trustedPublicKeys = opts?.trustedPublicKeys;
   }
 
   ensureDirs(): void {
@@ -609,11 +733,16 @@ export class WebMcpRegistry {
     fs.mkdirSync(this.overlaysDir, { recursive: true });
   }
 
-  /** Recharge tous les `.webmcp` valides et leurs patches Vitesse 3 depuis le disque. */
-  reload(): { loadedSites: number; loadedTools: number; errors: Array<{ file: string; errors: string[] }> } {
+  /** Reloads all valid `.webmcp` documents (fail-closed SHA-256 integrity + duplicate ID check) and Vitesse 3 overlays from disk. */
+  reload(opts?: {
+    allowUnsigned?: boolean;
+    trustedPublicKeys?: string[];
+  }): { loadedSites: number; loadedTools: number; errors: Array<{ file: string; errors: string[] }> } {
     this.sites.clear();
     this.patches.clear();
     const errors: Array<{ file: string; errors: string[] }> = [];
+    const allowUnsigned = opts?.allowUnsigned ?? this.allowUnsigned;
+    const trustedPublicKeys = opts?.trustedPublicKeys ?? this.trustedPublicKeys;
 
     if (fs.existsSync(this.webmcpDir)) {
       for (const entry of fs.readdirSync(this.webmcpDir).sort()) {
@@ -621,23 +750,23 @@ export class WebMcpRegistry {
         const fp = path.join(this.webmcpDir, entry);
         try {
           const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-          const check = validateWebMcpDocument(parsed);
+          const check = validateWebMcpDocument(parsed, {
+            requireIntegrity: !allowUnsigned,
+            ...(trustedPublicKeys?.length ? { trustedPublicKeys } : {}),
+          });
           if (!check.valid) {
             errors.push({ file: fp, errors: check.errors });
             continue;
           }
-          // Verify SHA-256 integrity whenever declared on disk (rejects tampered `.webmcp` files!)
-          if (typeof parsed.integrity === 'string' && parsed.integrity.trim()) {
-            const expected = computeWebMcpIntegrity(parsed as WebMcpDocument);
-            if (parsed.integrity !== expected) {
+          if (parsed.kind === 'site') {
+            const existing = this.sites.get(parsed.id);
+            if (existing) {
               errors.push({
                 file: fp,
-                errors: [`Integrity mismatch: expected ${expected}, got ${parsed.integrity}`],
+                errors: [`Duplicate site id "${parsed.id}" (already loaded from ${path.basename(existing.filePath)})`],
               });
               continue;
             }
-          }
-          if (parsed.kind === 'site') {
             this.sites.set(parsed.id, { filePath: fp, doc: parsed as WebMcpSiteDocument });
           }
         } catch (err) {

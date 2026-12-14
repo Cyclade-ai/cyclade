@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/cdp-core",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "Apache-2.0",
   "description": "Zero-Electron WebSocket CDP transport, CdpSession, HeadlessBrowser, and anti-SSRF net-guard for Cyclade",
   "homepage": "https://cyclade.ai",
@@ -14,11 +14,13 @@
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist/**/*.js",

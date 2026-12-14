@@ -333,7 +333,7 @@ describe('Red-Team RT-03: Real-Web Regressions (iac.es, Cambridge iframe, asphal
     try {
       const { world, view1d } = await page.goto(`${origin}/cambridge`);
       const iframeBtns = world.nodes.filter(
-        (n) => n.atom.frameDepth >= 1 && !n.atom.occluded && n.interactive && n.atom.vpRect[2] >= 40 && n.atom.vpRect[2] <= 90,
+        (n) => (n.atom.frameDepth ?? 0) >= 1 && !n.atom.occluded && n.interactive && n.atom.vpRect[2] >= 40 && n.atom.vpRect[2] <= 90,
       );
       assert.ok(
         iframeBtns.length >= 1,

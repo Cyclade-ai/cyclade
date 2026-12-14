@@ -10,17 +10,17 @@ Independent, unmodified, apples-to-apples evaluation on **[WebVoyager](https://g
 
 ### 1A. Magnitude-WebVoyager 15-Site Paired Evaluation (`150` stratified tasks, 10 tasks × 15 sites, `patchedTasks_2026dec.jsonl`, `seed=2026`)
 
-Full trace reports: [`results/magnitude_150_cyclade_sonnet/leaderboard.md`](./results/magnitude_150_cyclade_sonnet/leaderboard.md) and [`results/magnitude_150_playwright_sonnet/leaderboard.md`](./results/magnitude_150_playwright_sonnet/leaderboard.md).
+Full trace reports & screenshot-backed anti-bot proofs (`4/4` PNGs in [`proofs/`](./proofs/)): [`results/antibot_audit_150.md`](./results/antibot_audit_150.md), [`results/magnitude_150_cyclade1_sonnet_cli/leaderboard.md`](./results/magnitude_150_cyclade1_sonnet_cli/leaderboard.md), [`results/magnitude_150_cyclade_sonnet/leaderboard.md`](./results/magnitude_150_cyclade_sonnet/leaderboard.md), and [`results/magnitude_150_playwright_sonnet/leaderboard.md`](./results/magnitude_150_playwright_sonnet/leaderboard.md).
 
 | System | Agent LLM | Cloud Screenshots | WebVoyager Success | `95% CI` | **Tokens / Task** | **USD / 1k Tasks** | P50 (s) | Avg Turns | Errors |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`cyclade_mcp`** (Retina + `Cyclade-1` + Hands) | `claude-sonnet-5-5` | **0** | **83.3%** (125/150) | `[76.6, 88.4]` | **66,074** | **`$211.01`** | 20.3s | 9.3 | **0.0%** |
-| **`playwright_mcp`** (`@playwright/mcp@0.0.86`) | `claude-sonnet-5-5` | 0 (AXTree) | **82.0%** (123/150) | `[75.1, 87.3]` | 141,546 (**2.14× more**) | `$438.20` (**2.08× more**) | **15.0s** | **6.6** | **0.0%** |
-| **`cyclade_mcp`** (Retina + `Cyclade-1` + Hands) | `claude-haiku-5-5` | **0** | **78.0%** (117/150) | `[70.7, 83.9]` | **91,892** | **`$9.90`** | 27.9s | 11.0 | **0.0%** |
+| **`cyclade_mcp`** (shipped `Cyclade-1 v1.0.0`, `--claude-cli`) | `claude-sonnet-5-5` | **0** | **78.0%** (117/150) · **80.1%** Acc. (117/146) | `[70.7, 83.9]` | **85,767** | `$267.50` (`$0.336`/pass) | **16.8s** | 8.0 | **0.0%** |
+| **`cyclade_mcp`** (pre-release v4 model, Direct API) | `claude-sonnet-5-5` | **0** | **83.3%** (125/150) | `[76.6, 88.4]` | **66,074** | **`$211.01`** | 20.3s | 9.3 | **0.0%** |
+| **`playwright_mcp`** (`@playwright/mcp@0.0.86`, Direct API) | `claude-sonnet-5-5` | 0 (AXTree) | **82.0%** (123/150) | `[75.1, 87.3]` | 141,546 (**2.14× more**) | `$438.20` (**2.08× more**) | **15.0s** | **6.6** | **0.0%** |
 
 ### 1B. MinorJerry/WebVoyager 10-Site Official Run (`dataset/webvoyager_100.json`, 10 tasks × 10 sites, `claude-haiku-5-5`, headless)
 
-Full trace report: [`results/webvoyager_100_official/leaderboard.md`](./results/webvoyager_100_official/leaderboard.md) *(early headless Haiku baseline recorded prior to the 15-site headful run above)*.
+*(Early headless Haiku baseline recorded prior to the 15-site headful run above.)*
 
 | Rank | System | WebVoyager Success | `95% CI` | **Tokens / Task** | **USD / 1k Tasks** | P50 (s) | P90 (s) | Avg Turns | Errors |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -45,7 +45,7 @@ Full trace report: [`results/webvoyager_100_official/leaderboard.md`](./results/
    - On the remaining **10 zero-CAPTCHA live websites** (`Amazon`, `Apple`, `ArXiv`, `BBC News`, `Cambridge Dictionary`, `Coursera`, `ESPN`, `GitHub`, `Huggingface`, `Wolfram Alpha`), `build_subset.py` deterministically selects the **first 10 canonical tasks** per site without hardcoded past years (`2020–2025`) — **zero manual curation, zero cherry-picking**.
    - Generated immutable dataset: [`dataset/webvoyager_100.json`](./dataset/webvoyager_100.json) (`100` tasks, `sha256=0f54b35eb823ee51...`).
 3. **Neutral Apples-to-Apples Execution**:
-   - `cyclade_mcp` and `playwright_mcp` run through the **exact same neutral runner** ([`run_mcp_agent.mjs`](./run_mcp_agent.mjs)), identical `NEUTRAL_SYSTEM_PROMPT`, identical `max_turns=15`, identical `max_tokens=2048`, identical Chromium flags (`1280×800`, `--headful` optional). Both block cache/side-effect tools (`webmcp_*`, `browser_close`, `browser_install`, etc.) so every task runs fresh against the live web.
+   - `cyclade_mcp` and `playwright_mcp` run through the **exact same neutral runner** ([`run_webvoyager.py`](./run_webvoyager.py) + [`generic_mcp_runner.mjs`](../cyclade-webbench/sdks/generic_mcp_runner.mjs)), identical `NEUTRAL_SYSTEM_PROMPT`, identical `max_turns=15`, identical `max_tokens=2048`, identical Chromium flags (`1280×800`, `--headful` optional). Both block cache/side-effect tools (`webmcp_*`, `browser_close`, `browser_install`, etc.) so every task runs fresh against the live web.
    - `browser_use_v1` runs unmodified `browser-use==1.0.9` ([`run_browser_use.py`](./run_browser_use.py)) with `ChatAnthropic` and identical `--headful` propagation and `max_steps=15`.
    - When `--parallel` is enabled, the 3 adapters execute with staggered offsets (`0`, `33`, `67` across the site blocks) so no two adapters hit the same live website simultaneously.
 4. **Blind Verbatim Multimodal Evaluation ([`judge_webvoyager.py`](./judge_webvoyager.py))**:

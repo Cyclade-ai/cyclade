@@ -30,10 +30,12 @@ for SHARD in shardA shardB shardC; do
     --model claude-sonnet-5-5 \
     --judge-model claude-sonnet-5-5 \
     --headful --max-turns 25 --resume \
-    --out-dir benchmarks/online-mind2web/results/online_mind2web_300_cyclade1/${SHARD} &
+    --out-dir benchmarks/online-mind2web/results/official_om2w_300_cyclade1/${SHARD} &
 done
 wait
 ```
+
+Published results & all `28` tracked PNG exclusion proofs: [`results/official_om2w_300_cyclade1/leaderboard.md`](./results/official_om2w_300_cyclade1/leaderboard.md), [`results/official_om2w_300_cyclade1/antibot_audit.md`](./results/official_om2w_300_cyclade1/antibot_audit.md), and [`proofs/`](./proofs/).
 
 ---
 

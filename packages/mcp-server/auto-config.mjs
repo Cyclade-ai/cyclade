@@ -104,6 +104,7 @@ export function detectInstalledAiClients(opts = {}) {
   return getAiClientMatrix(homeDir).map((c) => {
     const installed = fs.existsSync(c.configPath) || fs.existsSync(c.detectDir);
     let configured = false;
+    let parseError = null;
     if (fs.existsSync(c.configPath)) {
       try {
         const raw = fs.readFileSync(c.configPath, 'utf8');
@@ -111,28 +112,58 @@ export function detectInstalledAiClients(opts = {}) {
           c.format === 'json'
             ? Boolean(parseJsonc(raw)?.[c.rootKey]?.cyclade)
             : isTomlConfigured(raw, c.format);
-      } catch {}
+      } catch (err) {
+        parseError = err instanceof Error ? err.message : String(err);
+      }
     }
-    return { ...c, installed, configured };
+    return { ...c, installed, configured, ...(parseError ? { parseError } : {}) };
   });
 }
 
-function buildCommandEntry(client, { nodePath, cliPath }) {
+function buildCommandEntry(client, { nodePath, cliPath, cycladeHome }) {
   const isEphemeralNpx = /[\\/]_npx[\\/]/.test(String(cliPath || ''));
   const command = isEphemeralNpx ? 'npx' : nodePath;
   const args = isEphemeralNpx ? ['-y', '@cyclade/mcp', 'mcp'] : [cliPath, 'mcp'];
-  return client.entryType ? { type: client.entryType, command, args } : { command, args };
+  const envBlock = cycladeHome ? { env: { CYCLADE_HOME: cycladeHome } } : {};
+  return client.entryType ? { type: client.entryType, command, args, ...envBlock } : { command, args, ...envBlock };
 }
 
-export function configureAiClient(client, { nodePath, cliPath, apply = false }) {
-  const entry = buildCommandEntry(client, { nodePath, cliPath });
+export function configureAiClient(client, { nodePath, cliPath, apply = false, cycladeHome }) {
+  const entry = buildCommandEntry(client, { nodePath, cliPath, cycladeHome });
+  const existed = fs.existsSync(client.configPath);
+  const existing = existed ? fs.readFileSync(client.configPath, 'utf8') : '';
+
+  // Validate existing JSON config even in dry-run mode, isolating broken configs per client!
+  let parsedExistingJson = null;
+  if (client.format === 'json' && existing.trim()) {
+    try {
+      parsedExistingJson = parseJsonc(existing.trim());
+    } catch (err) {
+      return {
+        id: client.id,
+        name: client.name,
+        configPath: client.configPath,
+        action: 'error',
+        error: `Malformed JSON in ${client.configPath}: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
   if (!apply) {
     return { id: client.id, name: client.name, configPath: client.configPath, action: 'preview', entry };
   }
 
-  fs.mkdirSync(path.dirname(client.configPath), { recursive: true });
-  const existed = fs.existsSync(client.configPath);
-  const existing = existed ? fs.readFileSync(client.configPath, 'utf8') : '';
+  try {
+    fs.mkdirSync(path.dirname(client.configPath), { recursive: true });
+  } catch (err) {
+    return {
+      id: client.id,
+      name: client.name,
+      configPath: client.configPath,
+      action: 'error',
+      error: `Cannot create config directory for ${client.configPath}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 
   const makeBackup = () => {
     if (!existed) return null;
@@ -143,8 +174,7 @@ export function configureAiClient(client, { nodePath, cliPath, apply = false }) 
   };
 
   if (client.format === 'json') {
-    let data = {};
-    if (existing.trim()) data = parseJsonc(existing.trim());
+    const data = parsedExistingJson && typeof parsedExistingJson === 'object' ? parsedExistingJson : {};
     if (!data[client.rootKey] || typeof data[client.rootKey] !== 'object') {
       data[client.rootKey] = {};
     }
@@ -164,10 +194,16 @@ export function configureAiClient(client, { nodePath, cliPath, apply = false }) 
   }
   const backupPath = makeBackup();
   const argsToml = entry.args.map((a) => JSON.stringify(a)).join(', ');
+  const envToml =
+    cycladeHome && client.format === 'toml-table'
+      ? `\n[mcp_servers.cyclade.env]\nCYCLADE_HOME = ${JSON.stringify(cycladeHome)}\n`
+      : cycladeHome
+        ? `env = { CYCLADE_HOME = ${JSON.stringify(cycladeHome)} }\n`
+        : '';
   const block =
     client.format === 'toml-table'
-      ? `\n[mcp_servers.cyclade]\ncommand = ${JSON.stringify(entry.command)}\nargs = [${argsToml}]\n`
-      : `\n[[mcp_servers]]\nname = "cyclade"\ncommand = ${JSON.stringify(entry.command)}\nargs = [${argsToml}]\n`;
+      ? `\n[mcp_servers.cyclade]\ncommand = ${JSON.stringify(entry.command)}\nargs = [${argsToml}]\n${envToml}`
+      : `\n[[mcp_servers]]\nname = "cyclade"\ncommand = ${JSON.stringify(entry.command)}\nargs = [${argsToml}]\n${envToml}`;
   fs.writeFileSync(client.configPath, (existing ? existing.trimEnd() + '\n' : '') + block, 'utf8');
   return { id: client.id, name: client.name, configPath: client.configPath, backupPath, action: 'written' };
 }

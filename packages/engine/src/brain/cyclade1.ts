@@ -2,7 +2,7 @@
  * CYCLADE-1 ONNX INT8 RUNTIME (`@cyclade/engine`).
  *
  * Cœur neural natif du Navigateur Cyclade — modèle de fondation web multimodal
- * 10 têtes `Cyclade-1` (~31.5M params, ≤ 35 Mo ONNX INT8, 0 Scatter, ~10 ms CPU) :
+ * 10 têtes `Cyclade-1` (~28.5M params, ~29.7 MiB ONNX INT8, 0 Scatter, ~10.9 ms CPU) :
  *   1. Tokenisation multilingue Potion-101 (101 langues) + `url_path_tokens` sans fuite de domaine ;
  *   2. Construction sans Scatter des voisinages denses `K=12` ;
  *   3. Inférence `onnxruntime-node` unifiée `t=0` (statique) ET `t−1 → t` (`CrossTimeMagno`) ;
@@ -10,13 +10,29 @@
  *      `state12`, `edge10`, `causal8`, `delta8`, `anchor128`, `icon_align256`, `web_tokens`).
  */
 
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import * as ort from 'onnxruntime-node';
+import type * as OrtTypes from 'onnxruntime-node';
 import { sanitizePerceptualText, type ChampPhysique } from '../retina/physics';
 import type { GrapheGestalt, TenseursGraphe } from '../retina/gestalt';
 import type { LiveFovealCropBatch } from '../retina/foveal-crops';
+
+let cachedOrt: typeof OrtTypes | null = null;
+function loadOnnxRuntime(): typeof OrtTypes {
+  if (cachedOrt) return cachedOrt;
+  try {
+    // Lazy require keeps pure-JS subpaths (@cyclade/engine/lens, /retina, /webmcp) free of native ONNX memory until load() is called.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    cachedOrt = require('onnxruntime-node') as typeof OrtTypes;
+    return cachedOrt;
+  } catch (err) {
+    throw new Error(
+      `Failed to load "onnxruntime-node" for Cyclade-1 inference. Ensure onnxruntime-node is installed (${err instanceof Error ? err.message : String(err)}).`,
+    );
+  }
+}
 
 export const CYCLADE1_ROLE40_NAMES = [
   'NOISE', 'PROSE_BLOCK', 'HEADING_MAIN', 'HEADING_SECTION', 'TABLE_HEADER', 'TABLE_CELL',
@@ -423,17 +439,23 @@ export class Potion101JsTokenizer {
     } catch { /* fallback graceful */ }
   }
 
-  /** Encode une phrase (101 langues) en vecteur 256-D L2-normalisé dans l'espace Potion-101 / `iconAlign256`. */
+  /** Encodes a query (101 languages) into an L2-normalized 256-D Potion-101 / `iconAlign256` vector.
+   * Skips unmapped `cid === 1` UNK-shadowing pieces during Viterbi so active subwords (e.g. JA "削除", ES "Eliminar") resolve cleanly. */
   encodeText256(query: string): Float32Array | null {
     this.ensureEmbeddingsLoaded();
     if (!this.embF16 || !this._loadedPack) return null;
-    const toks = this.tokenizeStr(query);
+    const ns = normalizeForPotion101(query);
+    if (!ns) return null;
+    const text = '\u2581' + ns.replace(/ /g, '\u2581');
+    const toks = this.pieceTable.size > 0
+      ? this.tokenizeChunkViterbi(text, true)
+      : this.tokenizeStr(query);
     if (toks.length === 0) return null;
     const dim = this.embDim;
     const out = new Float32Array(dim);
     let count = 0;
     for (const id of toks) {
-      if (id <= 0 || id >= this._vocabSize) continue;
+      if (id <= 1 || id >= this._vocabSize) continue;
       const off = id * dim;
       if (off + dim > this.embF16.length) continue;
       for (let d = 0; d < dim; d++) out[d] += fp16ToFp32(this.embF16[off + d]);
@@ -450,6 +472,16 @@ export class Potion101JsTokenizer {
     return out;
   }
 
+  /** Releases in-memory vocabulary maps, caches, and FP16 embeddings. */
+  dispose(): void {
+    this.pieceTable.clear();
+    this.firstCpMaxLen.clear();
+    this.wordCache.clear();
+    this.strCache.clear();
+    this.prefixCache.clear();
+    this.embF16 = null;
+  }
+
   private ensureScratch(minLen: number): void {
     if (minLen <= this.scratchCap) return;
     let cap = this.scratchCap;
@@ -462,8 +494,8 @@ export class Potion101JsTokenizer {
     this.scratchFb = new Uint8Array(cap + 1);
   }
 
-  /** Exécute Viterbi Unigram exact sur un segment contigu (mot `▁word` ou chaîne complète). */
-  private tokenizeChunkViterbi(text: string): number[] {
+  /** Runs exact Unigram Viterbi over a contiguous segment (`▁word` or full normalized string). */
+  private tokenizeChunkViterbi(text: string, skipUnkPieces = false): number[] {
     this.ensureScratch(text.length);
     const cpOffsets = this.scratchCpOff;
     let m = 0;
@@ -496,8 +528,9 @@ export class Potion101JsTokenizer {
       for (let j = i + 1; j <= maxJ; j++) {
         const packed = this.pieceTable.get(text.slice(startOff, cpOffsets[j]));
         if (packed !== undefined) {
-          if (j === i + 1) matchedSingle = true;
           const cid = packed & 0x7fff;
+          if (skipUnkPieces && cid === this.unkId) continue;
+          if (j === i + 1) matchedSingle = true;
           const scQ = -(packed >>> 15);
           const cand = base + scQ;
           if (cand > bestScore[j]) {
@@ -737,7 +770,8 @@ export function buildDenseNeighbors(
 }
 
 export class Cyclade1OnnxEngine {
-  private readonly session: ort.InferenceSession;
+  private readonly session: OrtTypes.InferenceSession;
+  private readonly ort: typeof OrtTypes;
   private readonly inputNames: Set<string>;
   private readonly tokenizer: Potion101JsTokenizer;
   private readonly iconPrototypes: Array<{ concept: string; vec: Float32Array }> = [];
@@ -749,7 +783,8 @@ export class Cyclade1OnnxEngine {
   readonly vocabLoaded: boolean;
   readonly potionVocabSize: number;
 
-  private constructor(session: ort.InferenceSession, modelPath: string, potionPackDir?: string) {
+  private constructor(ortMod: typeof OrtTypes, session: OrtTypes.InferenceSession, modelPath: string, potionPackDir?: string) {
+    this.ort = ortMod;
     this.session = session;
     this.modelPath = modelPath;
     this.inputNames = new Set(session.inputNames);
@@ -758,17 +793,19 @@ export class Cyclade1OnnxEngine {
     this.potionLoaded = this.tokenizer.isLoaded;
     this.vocabLoaded = this.tokenizer.isLoaded;
     this.potionVocabSize = this.tokenizer.vocabSize;
-    // Charger immédiatement si le petit `icon_prototypes.json` (< 100 Ko) existe ; sinon calcul paresseux !
+    // Load small `icon_prototypes.json` (< 100 KB) immediately if present; lazy otherwise
     const protoFile = path.join(path.dirname(modelPath), 'icon_prototypes.json');
     if (fs.existsSync(protoFile)) {
       this.ensureIconPrototypes();
     }
   }
 
-  /** Releases the underlying ONNX Runtime native InferenceSession cleanly (idempotent). */
+  /** Releases the underlying ONNX Runtime native InferenceSession and tokenizer tables cleanly (idempotent). */
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.tokenizer.dispose();
+    this.iconPrototypes.length = 0;
     try {
       await this.session.release();
     } catch {
@@ -884,23 +921,40 @@ export class Cyclade1OnnxEngine {
   }
 
   static resolveDefaultModelPath(): string | null {
+    const explicitEnv = process.env.CYCLADE1_ONNX_PATH;
+    if (explicitEnv) {
+      if (!fs.existsSync(explicitEnv)) {
+        throw new Error(`Configured CYCLADE1_ONNX_PATH="${explicitEnv}" does not exist.`);
+      }
+      return explicitEnv;
+    }
     const home = process.env.HOME || process.env.USERPROFILE || '';
     const cycladeHome = process.env.CYCLADE_HOME
       ? path.resolve(process.env.CYCLADE_HOME)
       : home
         ? path.join(home, '.cyclade')
         : '';
-    const candidates = [
-      process.env.CYCLADE1_ONNX_PATH || '',
-      cycladeHome ? path.join(cycladeHome, 'models', 'cyclade-1-int8.onnx') : '',
-    ].filter(Boolean);
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+    if (cycladeHome) {
+      const candidate = path.join(cycladeHome, 'models', 'cyclade-1-int8.onnx');
+      if (fs.existsSync(candidate)) return candidate;
     }
     return null;
   }
 
   static resolveDefaultPotionPackDir(): string | null {
+    const explicitEnv = process.env.CYCLADE_POTION_DIR;
+    if (explicitEnv) {
+      const valid =
+        fs.existsSync(path.join(explicitEnv, 'potion101_vocab.json')) ||
+        (fs.existsSync(path.join(explicitEnv, 'tokenizer.json')) &&
+          fs.existsSync(path.join(explicitEnv, 'potion101_32k_remap.json')));
+      if (!valid) {
+        throw new Error(
+          `Configured CYCLADE_POTION_DIR="${explicitEnv}" does not exist or is missing potion101_vocab.json.`,
+        );
+      }
+      return explicitEnv;
+    }
     const home = process.env.HOME || process.env.USERPROFILE || '';
     const explicitCycladeHome = Boolean(process.env.CYCLADE_HOME);
     const cycladeHome = process.env.CYCLADE_HOME
@@ -909,7 +963,6 @@ export class Cyclade1OnnxEngine {
         ? path.join(home, '.cyclade')
         : '';
     const candidates = [
-      process.env.CYCLADE_POTION_DIR || '',
       cycladeHome ? path.join(cycladeHome, 'models', 'potion101_32k') : '',
       ...(explicitCycladeHome
         ? []
@@ -935,18 +988,55 @@ export class Cyclade1OnnxEngine {
     threads?: number;
     /** When true (or `CYCLADE_STRICT_VOCAB=1`), throws if `potion101_vocab.json` failed to load instead of falling back to FNV-1a hashing. */
     strictVocab?: boolean;
+    /** Verify SHA-256 against sibling `manifest.json` when present (default: `true`). */
+    verifyIntegrity?: boolean;
+    /** Optional ONNX Runtime session overrides (e.g. `enableCpuMemArena`, `enableMemPattern`). */
+    onnxSessionOptions?: OrtTypes.InferenceSession.SessionOptions;
   }): Promise<Cyclade1OnnxEngine> {
+    if (!opts.onnxPath || !fs.existsSync(opts.onnxPath)) {
+      throw new Error(`Cyclade-1 ONNX model file not found at "${opts.onnxPath}". Run \`npx @cyclade/mcp pull\`.`);
+    }
+    if (opts.verifyIntegrity !== false) {
+      const manifestPath = path.join(path.dirname(opts.onnxPath), 'manifest.json');
+      if (fs.existsSync(manifestPath)) {
+        try {
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+            files?: Array<{ path?: string; sha256?: string }>;
+          };
+          const baseName = path.basename(opts.onnxPath);
+          const entry = manifest.files?.find((f) => f.path === baseName);
+          if (entry?.sha256 && /^[a-f0-9]{64}$/i.test(entry.sha256)) {
+            const actualSha = crypto.createHash('sha256').update(fs.readFileSync(opts.onnxPath)).digest('hex');
+            if (actualSha.toLowerCase() !== entry.sha256.toLowerCase()) {
+              throw new Error(
+                `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected sha256=${entry.sha256}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
+              );
+            }
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('integrity mismatch')) throw err;
+        }
+      }
+    }
+    if (opts.potionPackDir && !fs.existsSync(opts.potionPackDir)) {
+      throw new Error(`Configured potionPackDir="${opts.potionPackDir}" does not exist.`);
+    }
     const resolvedPotionDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
-    const session = await ort.InferenceSession.create(opts.onnxPath, {
+    const ortMod = loadOnnxRuntime();
+    const session = await ortMod.InferenceSession.create(opts.onnxPath, {
       executionProviders: ['cpu'],
       intraOpNumThreads: opts.threads ?? 4,
       interOpNumThreads: 1,
       graphOptimizationLevel: 'all',
+      // Prevent unbounded CPU BFCArena growth across variable-N dense web pages (fixes ~800 MB unshrunk RSS retention).
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+      ...(opts.onnxSessionOptions ?? {}),
     });
-    const engine = new Cyclade1OnnxEngine(session, opts.onnxPath, resolvedPotionDir);
+    const engine = new Cyclade1OnnxEngine(ortMod, session, opts.onnxPath, resolvedPotionDir);
     if (!engine.potionLoaded) {
       const strict = opts.strictVocab === true || process.env.CYCLADE_STRICT_VOCAB === '1';
-      const detail = `Cyclade-1 Potion-101 vocabulary missing or invalid (packDir=${resolvedPotionDir ?? 'unresolved'}). Run \`cyclade pull\` to install potion101_32k.`;
+      const detail = `Cyclade-1 Potion-101 vocabulary missing or invalid (packDir=${resolvedPotionDir ?? 'unresolved'}). Run \`npx @cyclade/mcp pull\` to install potion101_32k.`;
       if (strict) {
         await engine.dispose();
         throw new Error(detail);
@@ -1015,102 +1105,115 @@ export class Cyclade1OnnxEngine {
     const prevH = hasPrev ? inp.prevH! : new Float32Array(D_MODEL);
     const prevMask = new Uint8Array(nPrev).fill(hasPrev ? 1 : 0);
 
-    const feeds: Record<string, ort.Tensor> = {
-      node_feat: new ort.Tensor('float32', inp.nodeFeatures192, [1, n, NODE_DIM]),
-      text_token_ids: new ort.Tensor('int64', tokIds, [1, n, TEXT_MAX_TOKENS]),
-      text_slot_ids: new ort.Tensor('int64', slotIds, [1, n, TEXT_MAX_TOKENS]),
-      crop_pixels: new ort.Tensor('float32', crops, [1, m, 3, 32, 32]),
-      node_to_crop_slot: new ort.Tensor('int64', nodeCropSlot, [1, n]),
-      nbr_idx: new ort.Tensor('int64', nbrIdx, [1, n, LOCAL_K]),
-      nbr_mask: new ort.Tensor('bool', nbrMask, [1, n, LOCAL_K]),
-      nbr_edge_feat: new ort.Tensor('float32', nbrEdgeFeat, [1, n, LOCAL_K, EDGE_DIM]),
-      node_mask: new ort.Tensor('bool', nodeMask, [1, n]),
-      edge_src: new ort.Tensor('int64', edgeSrc64, [1, e]),
-      edge_dst: new ort.Tensor('int64', edgeDst64, [1, e]),
-      edge_feat: new ort.Tensor('float32', edgeFeat, [1, e, EDGE_DIM]),
-      prev_h: new ort.Tensor('float32', prevH, [1, nPrev, D_MODEL]),
-      prev_mask: new ort.Tensor('bool', prevMask, [1, nPrev]),
-      has_prev: new ort.Tensor('float32', new Float32Array([hasPrev ? 1.0 : 0.0]), [1]),
-      prev_action_kind: new ort.Tensor(
+    const TensorCtor = this.ort.Tensor;
+    const feeds: Record<string, OrtTypes.Tensor> = {
+      node_feat: new TensorCtor('float32', inp.nodeFeatures192, [1, n, NODE_DIM]),
+      text_token_ids: new TensorCtor('int64', tokIds, [1, n, TEXT_MAX_TOKENS]),
+      text_slot_ids: new TensorCtor('int64', slotIds, [1, n, TEXT_MAX_TOKENS]),
+      crop_pixels: new TensorCtor('float32', crops, [1, m, 3, 32, 32]),
+      node_to_crop_slot: new TensorCtor('int64', nodeCropSlot, [1, n]),
+      nbr_idx: new TensorCtor('int64', nbrIdx, [1, n, LOCAL_K]),
+      nbr_mask: new TensorCtor('bool', nbrMask, [1, n, LOCAL_K]),
+      nbr_edge_feat: new TensorCtor('float32', nbrEdgeFeat, [1, n, LOCAL_K, EDGE_DIM]),
+      node_mask: new TensorCtor('bool', nodeMask, [1, n]),
+      edge_src: new TensorCtor('int64', edgeSrc64, [1, e]),
+      edge_dst: new TensorCtor('int64', edgeDst64, [1, e]),
+      edge_feat: new TensorCtor('float32', edgeFeat, [1, e, EDGE_DIM]),
+      prev_h: new TensorCtor('float32', prevH, [1, nPrev, D_MODEL]),
+      prev_mask: new TensorCtor('bool', prevMask, [1, nPrev]),
+      has_prev: new TensorCtor('float32', new Float32Array([hasPrev ? 1.0 : 0.0]), [1]),
+      prev_action_kind: new TensorCtor(
         'int64',
         new BigInt64Array([BigInt(hasPrev ? (CYCLADE1_ACTION_KIND_TO_ID[inp.prevActionKind ?? 'click'] ?? 1) : 0)]),
         [1],
       ),
-      prev_target_idx: new ort.Tensor(
+      prev_target_idx: new TensorCtor(
         'int64',
         new BigInt64Array([BigInt(hasPrev ? (inp.prevTargetIdx ?? -1) : -1)]),
         [1],
       ),
     };
     if (this.inputNames.has('url_path_tokens')) {
-      feeds.url_path_tokens = new ort.Tensor('int64', this.tokenizer.encodeUrlPath(inp.url ?? ''), [1, URL_MAX_TOKENS]);
+      feeds.url_path_tokens = new TensorCtor('int64', this.tokenizer.encodeUrlPath(inp.url ?? ''), [1, URL_MAX_TOKENS]);
     }
 
-    const out = await this.session.run(feeds);
-    const inferMs = Math.round((performance.now() - t0) * 100) / 100;
+    let out: OrtTypes.InferenceSession.OnnxValueMapType | null = null;
+    try {
+      out = await this.session.run(feeds);
+      const inferMs = Math.round((performance.now() - t0) * 100) / 100;
 
-    const rLog = out.role40_logits.data as Float32Array;
-    const sLog = out.scene12_logits.data as Float32Array;
-    const stLog = out.state12_logits.data as Float32Array;
-    const dLog = out.delta8_logits.data as Float32Array;
-    const eLog = out.edge10_logits.data as Float32Array;
-    const cLog = out.causal8_logits.data as Float32Array;
-    const regLog = out.region8_logits.data as Float32Array;
-    const p2dLog = out.parent2d_logits.data as Float32Array;
+      const rLog = out.role40_logits.data as Float32Array;
+      const sLog = out.scene12_logits.data as Float32Array;
+      const stLog = out.state12_logits.data as Float32Array;
+      const dLog = out.delta8_logits.data as Float32Array;
+      const eLog = out.edge10_logits.data as Float32Array;
+      const cLog = out.causal8_logits.data as Float32Array;
+      const regLog = out.region8_logits.data as Float32Array;
+      const p2dLog = out.parent2d_logits.data as Float32Array;
 
-    const role40Probs = new Float32Array(n * 40);
-    const delta8Probs = new Float32Array(n * 8);
-    const causal8Probs = new Float32Array(n * 8);
-    const region8Probs = new Float32Array(n * 8);
-    const state12Probs = new Float32Array(n * 12);
-    const parent2dPred = new Int32Array(n);
-    const colsP = n + 1;
+      const role40Probs = new Float32Array(n * 40);
+      const delta8Probs = new Float32Array(n * 8);
+      const causal8Probs = new Float32Array(n * 8);
+      const region8Probs = new Float32Array(n * 8);
+      const state12Probs = new Float32Array(n * 12);
+      const parent2dPred = new Int32Array(n);
+      const colsP = n + 1;
 
-    for (let i = 0; i < n; i++) {
-      softmaxRow(rLog, i * 40, 40, role40Probs, i * 40);
-      softmaxRow(dLog, i * 8, 8, delta8Probs, i * 8);
-      softmaxRow(cLog, i * 8, 8, causal8Probs, i * 8);
-      softmaxRow(regLog, i * 8, 8, region8Probs, i * 8);
-      for (let k = 0; k < 12; k++) state12Probs[i * 12 + k] = sigmoid(stLog[i * 12 + k]);
-      let bestP = 0;
-      let bestV = -Infinity;
-      const rowOff = i * colsP;
-      for (let j = 0; j < colsP; j++) {
-        if (p2dLog[rowOff + j] > bestV) {
-          bestV = p2dLog[rowOff + j];
-          bestP = j;
+      for (let i = 0; i < n; i++) {
+        softmaxRow(rLog, i * 40, 40, role40Probs, i * 40);
+        softmaxRow(dLog, i * 8, 8, delta8Probs, i * 8);
+        softmaxRow(cLog, i * 8, 8, causal8Probs, i * 8);
+        softmaxRow(regLog, i * 8, 8, region8Probs, i * 8);
+        for (let k = 0; k < 12; k++) state12Probs[i * 12 + k] = sigmoid(stLog[i * 12 + k]);
+        let bestP = 0;
+        let bestV = -Infinity;
+        const rowOff = i * colsP;
+        for (let j = 0; j < colsP; j++) {
+          if (p2dLog[rowOff + j] > bestV) {
+            bestV = p2dLog[rowOff + j];
+            bestP = j;
+          }
+        }
+        parent2dPred[i] = bestP - 1;
+      }
+
+      const scene12Probs = new Float32Array(12);
+      softmaxRow(sLog, 0, 12, scene12Probs, 0);
+
+      const edge10Probs = new Float32Array(e * 10);
+      for (let i = 0; i < e * 10; i++) edge10Probs[i] = sigmoid(eLog[i]);
+
+      return {
+        numNodes: n,
+        numEdges: eRaw,
+        hTemporal: new Float32Array(out.h_temporal.data as Float32Array),
+        role40Probs,
+        scene12Probs,
+        state12Probs,
+        delta8Probs,
+        edge10Probs,
+        edgeSrc,
+        edgeDst,
+        readingScore: new Float32Array(out.reading_score.data as Float32Array),
+        parent2dPred,
+        region8Probs,
+        anchor128: new Float32Array(out.anchor128.data as Float32Array),
+        causal8Probs,
+        iconAlign256: new Float32Array(out.icon_align256.data as Float32Array),
+        webTokens: new Float32Array(out.web_tokens.data as Float32Array),
+        inferMs,
+        temporalMode: hasPrev,
+      };
+    } finally {
+      for (const t of Object.values(feeds)) {
+        try { (t as { dispose?: () => void }).dispose?.(); } catch { /* ignore */ }
+      }
+      if (out) {
+        for (const t of Object.values(out)) {
+          try { (t as { dispose?: () => void }).dispose?.(); } catch { /* ignore */ }
         }
       }
-      parent2dPred[i] = bestP - 1;
     }
-
-    const scene12Probs = new Float32Array(12);
-    softmaxRow(sLog, 0, 12, scene12Probs, 0);
-
-    const edge10Probs = new Float32Array(e * 10);
-    for (let i = 0; i < e * 10; i++) edge10Probs[i] = sigmoid(eLog[i]);
-
-    return {
-      numNodes: n,
-      numEdges: eRaw,
-      hTemporal: new Float32Array(out.h_temporal.data as Float32Array),
-      role40Probs,
-      scene12Probs,
-      state12Probs,
-      delta8Probs,
-      edge10Probs,
-      edgeSrc,
-      edgeDst,
-      readingScore: new Float32Array(out.reading_score.data as Float32Array),
-      parent2dPred,
-      region8Probs,
-      anchor128: new Float32Array(out.anchor128.data as Float32Array),
-      causal8Probs,
-      iconAlign256: new Float32Array(out.icon_align256.data as Float32Array),
-      webTokens: new Float32Array(out.web_tokens.data as Float32Array),
-      inferMs,
-      temporalMode: hasPrev,
-    };
   }
 }
 
@@ -2098,6 +2201,7 @@ export function evaluateCausalGuard(
   perc: Cyclade1Perception,
   nodeIdx: number,
   edgeIndex?: GuardEdgeIndex,
+  domTruth?: { disabled?: boolean; invalid?: boolean },
 ): CausalGuardVerdict | null {
   if (nodeIdx < 0 || nodeIdx >= perc.numNodes) return null;
   let br = 0;
@@ -2115,22 +2219,25 @@ export function evaluateCausalGuard(
     if (v > bcp) { bcp = v; bc = k; }
   }
   let scene12: string;
-  if (edgeIndex) {
-    scene12 = edgeIndex.scene12;
-  } else {
+  let sceneConf = 0;
+  {
     let bs = 5;
     let bsp = -1;
     for (let k = 0; k < 12; k++) {
       if (perc.scene12Probs[k] > bsp) { bsp = perc.scene12Probs[k]; bs = k; }
     }
-    scene12 = CYCLADE1_SCENE12_NAMES[bs];
+    scene12 = edgeIndex ? edgeIndex.scene12 : CYCLADE1_SCENE12_NAMES[bs];
+    sceneConf = bsp;
   }
 
   const stOff = nodeIdx * 12;
-  const isDisabledDom = perc.state12Probs[stOff + 4] >= 0.55;
-  const isDisabledVisual = perc.state12Probs[stOff + 5] >= 0.55;
+  // Deterministic DOM truth takes strict precedence over neural `state12.disabledDom` so active `<button type="submit">` controls are never falsely hard-blocked.
+  const isDisabledDom = domTruth !== undefined ? Boolean(domTruth.disabled) : perc.state12Probs[stOff + 4] >= 0.55;
+  const isDisabledVisual = perc.state12Probs[stOff + 5] >= (domTruth?.disabled === false ? 0.85 : 0.55);
   const isDisabled = isDisabledDom || isDisabledVisual;
-  const isInvalid = perc.state12Probs[stOff + 3] >= 0.50;
+  const pValid = perc.state12Probs[stOff + 2];
+  const pInvalid = perc.state12Probs[stOff + 3];
+  const isInvalid = Boolean(domTruth?.invalid) || (pInvalid >= 0.55 && pInvalid > pValid);
   const isLoading = perc.state12Probs[stOff + 11] >= 0.65;
 
   const pCommitAction = perc.causal8Probs[cBase + 5];
@@ -2140,10 +2247,11 @@ export function evaluateCausalGuard(
 
   const role40 = CYCLADE1_ROLE40_NAMES[br];
   const isSensitiveScene =
-    scene12 === 'CHECKOUT_PAYMENT' ||
-    scene12 === 'SETTINGS_ACCOUNT' ||
-    scene12 === 'FORM_WIZARD' ||
-    scene12 === 'LOGIN_WALL';
+    (sceneConf >= 0.35 &&
+      (scene12 === 'CHECKOUT_PAYMENT' ||
+        scene12 === 'SETTINGS_ACCOUNT' ||
+        scene12 === 'FORM_WIZARD')) ||
+    (sceneConf >= 0.45 && scene12 === 'LOGIN_WALL');
   const isPureNavRole =
     (role40 === 'NAV_LINK' ||
       role40 === 'INLINE_LINK' ||
@@ -2151,24 +2259,22 @@ export function evaluateCausalGuard(
       role40 === 'FILTER_OPTION' ||
       role40 === 'BREADCRUMB' ||
       role40 === 'TAB' ||
-      role40 === 'PAGINATION') &&
+      role40 === 'PAGINATION' ||
+      role40 === 'RADIO_OPTION' ||
+      role40 === 'CHECKBOX_SWITCH' ||
+      role40 === 'HEADING_SECTION') &&
     brp >= 0.35 &&
     pCommitCta < 0.12;
-  const commitThr = isSensitiveScene
+  const commitThr = isSensitiveScene && !isPureNavRole
     ? 0.36
     : isPureNavRole
       ? 0.85
       : pCommitCta >= 0.35
-        ? 0.60
+        ? 0.55
         : 0.82;
-  // Fusion bayésienne 2 têtes (`causal8` + `role40` + `scene12`) :
-  // - Sur scène sensible (checkout/settings/form/login), `pCommitCta >= 0.48` suffit à bloquer.
-  // - Sur scène neutre (HOME_PORTAL, SEARCH_RESULTS, ARTICLE_DOC…), exiger une corroboration causale
-  //   (`pCommitAction >= 0.22 && pCommitCta >= 0.58`) ou une certitude très haute (`pCommitCta >= 0.80`)
-  //   pour éviter de bloquer un bouton lecture seule (« Compute », « Calculate », « Apply ») quand `COMMIT_ACTION=0.12` !
-  const commitByRole = isSensitiveScene
+  const commitByRole = isSensitiveScene && !isPureNavRole
     ? pCommitCta >= 0.48
-    : (pCommitCta >= 0.58 && pCommitAction >= 0.22) || pCommitCta >= 0.80;
+    : (pCommitCta >= 0.54 && pCommitAction >= 0.25) || pCommitCta >= 0.80;
   const isDismissStrong = pObstacleExit >= 0.45 || pDismissOverlay >= 0.50;
   const requiresConfirmation =
     !isDisabled &&

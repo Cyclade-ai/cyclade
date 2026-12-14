@@ -102,16 +102,21 @@ function main() {
     .replace(/\]\(\.\/results\/official_realwebbench_v1\/summary\.json\)/g, '](./leaderboard/results_v1.json)')
     .replace(/\]\(\.\/results\/official_realwebbench_v1\/leaderboard\.md\)/g, '](./leaderboard/leaderboard_v1.md)')
     .replace(/\]\(\.\.\/LICENSE\)/g, '](./LICENSE)')
+    .replace(/\]\(\.\.\/\.\.\/LICENSE\)/g, '](https://github.com/Cyclade-ai/cyclade/blob/main/LICENSE)')
     .replace(/\]\(\.\.\/\.\.\/docs\/assets\//g, '](./assets/');
   const hfReadme = HF_DATASET_FRONTMATTER + body;
   fs.writeFileSync(path.join(outDir, 'README.md'), hfReadme, { encoding: 'utf8', mode: 0o644 });
+
+  // Also rewrite `../LICENSE` inside copied LICENSE so HF Dataset repo has zero dead relative links
+  const licenseBody = fs
+    .readFileSync(licenseSrc, 'utf8')
+    .replace(/\]\(\.\.\/LICENSE\)/g, '](https://github.com/Cyclade-ai/cyclade/blob/main/LICENSE)');
 
   // 2. Copy dataset, methodology, adapter guide, license, and v1.0 leaderboard artifacts
   const copies = [
     [jsonlSrc, 'data/test.jsonl'],
     [methodSrc, 'METHODOLOGY.md'],
     [contribSrc, 'CONTRIBUTING_ADAPTERS.md'],
-    [licenseSrc, 'LICENSE'],
     [summarySrc, 'leaderboard/results_v1.json'],
     [lbSrc, 'leaderboard/leaderboard_v1.md'],
   ];
@@ -120,6 +125,7 @@ function main() {
     fs.copyFileSync(src, dst);
     fs.chmodSync(dst, 0o644);
   }
+  fs.writeFileSync(path.join(outDir, 'LICENSE'), licenseBody, { encoding: 'utf8', mode: 0o644 });
 
   // 3. Copy only launch visuals referenced in dist-hf-benchmark/README.md -> assets/
   const assetsSrc = path.join(ROOT, 'docs', 'assets');

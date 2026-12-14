@@ -340,6 +340,7 @@ export class WebSocketCdpTransport implements CdpTransport {
     this.attached = false;
     this.destroyed = true;
     this.rejectAllPending(new Error('CDP transport detached'));
+    this.notifyDetach('detached');
     this.msgListeners.clear();
     this.detachListeners.clear();
     try {

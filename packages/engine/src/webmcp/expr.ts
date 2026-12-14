@@ -90,8 +90,43 @@ function parseLambda(argSrc: string): { param: string; body: string } | null {
   return { param: m[1], body: rhs };
 }
 
+function splitBinaryArith(src: string, ops: readonly [string, string]): { op: string; lhs: string; rhs: string } | null {
+  let depthParen = 0;
+  let depthBrack = 0;
+  let depthBrace = 0;
+  let quote: string | null = null;
+  let lastHit: { idx: number; op: string } | null = null;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(') depthParen++;
+    else if (ch === ')') depthParen--;
+    else if (ch === '[') depthBrack++;
+    else if (ch === ']') depthBrack--;
+    else if (ch === '{') depthBrace++;
+    else if (ch === '}') depthBrace--;
+    if (depthParen !== 0 || depthBrack !== 0 || depthBrace !== 0) continue;
+    if (ch === ops[0] || ch === ops[1]) {
+      // Skip unary +/- (at start or right after another operator / open bracket)
+      const prevNonSpace = src.slice(0, i).trimEnd();
+      if (!prevNonSpace || /[+\-*/(<>=!&|,]/.test(prevNonSpace[prevNonSpace.length - 1])) continue;
+      lastHit = { idx: i, op: ch };
+    }
+  }
+  if (!lastHit) return null;
+  const lhs = src.slice(0, lastHit.idx).trim();
+  const rhs = src.slice(lastHit.idx + 1).trim();
+  if (!lhs || !rhs) return null;
+  return { op: lastHit.op, lhs, rhs };
+}
+
 function evalScalarExpr(raw: string, scope: ExprScope, depth: number): unknown {
-  if (depth > 32) throw new Error('CycladeExpr : profondeur maximale dépassée');
+  if (depth > 32) throw new Error('CycladeExpr: maximum expression depth exceeded');
   const s = raw.trim();
   if (!s) return undefined;
 
@@ -163,32 +198,23 @@ function evalScalarExpr(raw: string, scope: ExprScope, depth: number): unknown {
     return String(b ?? '').includes(String(a ?? ''));
   }
 
-  // Addition / soustraction / multiplication / division
-  for (const op of [' + ', ' - '] as const) {
-    const parts = splitTopLevel(s, op);
-    if (parts.length > 1) {
-      let acc = evalScalarExpr(parts[0], scope, depth + 1);
-      for (let i = 1; i < parts.length; i++) {
-        const rhs = evalScalarExpr(parts[i], scope, depth + 1);
-        if (op === ' + ') {
-          acc = typeof acc === 'string' || typeof rhs === 'string' ? String(acc ?? '') + String(rhs ?? '') : Number(acc) + Number(rhs);
-        } else {
-          acc = Number(acc) - Number(rhs);
-        }
-      }
-      return acc;
+  // Addition / subtraction / multiplication / division (supports both `a + b` and space-free `a+b`)
+  const addSub = splitBinaryArith(s, ['+', '-']);
+  if (addSub) {
+    const lhs = evalScalarExpr(addSub.lhs, scope, depth + 1);
+    const rhs = evalScalarExpr(addSub.rhs, scope, depth + 1);
+    if (addSub.op === '+') {
+      return typeof lhs === 'string' || typeof rhs === 'string'
+        ? String(lhs ?? '') + String(rhs ?? '')
+        : Number(lhs) + Number(rhs);
     }
+    return Number(lhs) - Number(rhs);
   }
-  for (const op of [' * ', ' / '] as const) {
-    const parts = splitTopLevel(s, op);
-    if (parts.length > 1) {
-      let acc = Number(evalScalarExpr(parts[0], scope, depth + 1));
-      for (let i = 1; i < parts.length; i++) {
-        const rhs = Number(evalScalarExpr(parts[i], scope, depth + 1));
-        acc = op === ' * ' ? acc * rhs : rhs === 0 ? 0 : acc / rhs;
-      }
-      return acc;
-    }
+  const mulDiv = splitBinaryArith(s, ['*', '/']);
+  if (mulDiv) {
+    const lhs = Number(evalScalarExpr(mulDiv.lhs, scope, depth + 1));
+    const rhs = Number(evalScalarExpr(mulDiv.rhs, scope, depth + 1));
+    return mulDiv.op === '*' ? lhs * rhs : rhs === 0 ? 0 : lhs / rhs;
   }
 
   // Négation unaire `!expr`
@@ -247,7 +273,7 @@ function evalScalarExpr(raw: string, scope: ExprScope, depth: number): unknown {
     return cur;
   }
 
-  throw new Error(`CycladeExpr : expression non supportée "${s.slice(0, 80)}"`);
+  throw new Error(`CycladeExpr: unsupported expression "${s.slice(0, 80)}"`);
 }
 
 function callPureBuiltin(name: string, args: unknown[]): unknown {
@@ -282,30 +308,30 @@ function callPureBuiltin(name: string, args: unknown[]): unknown {
     case 'trim':
       return String(args[0] ?? '').trim();
     default:
-      throw new Error(`CycladeExpr : fonction inconnue "${name}"`);
+      throw new Error(`CycladeExpr: unknown builtin function "${name}"`);
   }
 }
 
 function applyPipeStage(input: unknown, stageRaw: string, scope: ExprScope, depth: number): unknown {
   const m = /^([a-zA-Z_][a-zA-Z0-9_]*)\(([\s\S]*)\)$/.exec(stageRaw.trim());
-  if (!m) throw new Error(`CycladeExpr : étape pipeline invalide "${stageRaw}"`);
+  if (!m) throw new Error(`CycladeExpr: invalid pipeline stage "${stageRaw}"`);
   const op = m[1];
   const argSrc = m[2].trim();
   const arr = Array.isArray(input) ? input : input == null ? [] : [input];
 
   if (op === 'filter') {
     const lam = parseLambda(argSrc);
-    if (!lam) throw new Error(`CycladeExpr : filter() attend une lambda (x => ...)`);
+    if (!lam) throw new Error(`CycladeExpr: filter() expects a lambda (x => ...)`);
     return arr.filter((el) => Boolean(evalExprInternal(lam.body, { ...scope, [lam.param]: el }, depth + 1)));
   }
   if (op === 'map') {
     const lam = parseLambda(argSrc);
-    if (!lam) throw new Error(`CycladeExpr : map() attend une lambda (x => ...)`);
+    if (!lam) throw new Error(`CycladeExpr: map() expects a lambda (x => ...)`);
     return arr.map((el) => evalExprInternal(lam.body, { ...scope, [lam.param]: el }, depth + 1));
   }
   if (op === 'sortBy') {
     const lam = parseLambda(argSrc);
-    if (!lam) throw new Error(`CycladeExpr : sortBy() attend une lambda (x => ...)`);
+    if (!lam) throw new Error(`CycladeExpr: sortBy() expects a lambda (x => ...)`);
     return [...arr].sort((a, b) => {
       const va = evalExprInternal(lam.body, { ...scope, [lam.param]: a }, depth + 1);
       const vb = evalExprInternal(lam.body, { ...scope, [lam.param]: b }, depth + 1);
@@ -337,7 +363,7 @@ function applyPipeStage(input: unknown, stageRaw: string, scope: ExprScope, dept
     const extra = argSrc ? [evalScalarExpr(argSrc, scope, depth + 1)] : [];
     return callPureBuiltin(op, [arr, ...extra]);
   }
-  throw new Error(`CycladeExpr : opérateur pipeline inconnu "${op}"`);
+  throw new Error(`CycladeExpr: unknown pipeline operator "${op}"`);
 }
 
 function evalExprInternal(expr: string, scope: ExprScope, depth: number): unknown {

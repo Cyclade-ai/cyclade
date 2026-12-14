@@ -129,8 +129,23 @@ const CANDIDATE_BINARIES: Record<string, string[]> = {
 };
 
 export function findChromiumBinary(explicitPath?: string): string {
-  const envPath = explicitPath || process.env.CYCLADE_CHROMIUM_PATH || process.env.CHROME_PATH;
-  if (envPath && fs.existsSync(envPath)) return envPath;
+  const configuredSource = explicitPath
+    ? { label: 'executablePath', value: explicitPath }
+    : process.env.CYCLADE_CHROMIUM_PATH
+      ? { label: 'CYCLADE_CHROMIUM_PATH', value: process.env.CYCLADE_CHROMIUM_PATH }
+      : process.env.CYCLADE_CHROME_PATH
+        ? { label: 'CYCLADE_CHROME_PATH', value: process.env.CYCLADE_CHROME_PATH }
+        : process.env.CHROME_PATH
+          ? { label: 'CHROME_PATH', value: process.env.CHROME_PATH }
+          : null;
+  if (configuredSource) {
+    if (!fs.existsSync(configuredSource.value)) {
+      throw new Error(
+        `Configured Chromium binary (${configuredSource.label}="${configuredSource.value}") does not exist.`,
+      );
+    }
+    return configuredSource.value;
+  }
   const list = CANDIDATE_BINARIES[process.platform] ?? [];
   for (const candidate of list) {
     if (fs.existsSync(candidate)) return candidate;
@@ -252,6 +267,12 @@ export class HeadlessBrowser {
       const wasOpen = !this.closed;
       this.closed = true;
       ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
+      // Always clean up temporary profile/download directories even on unexpected SIGKILL/OOM exit
+      for (const d of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
+        if (!d) continue;
+        try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+      }
+      this.tempContextDownloadDirs.clear();
       if (wasOpen) {
         for (const fn of [...this.disconnectListeners]) {
           try { fn(); } catch { /* ignore */ }
@@ -471,11 +492,31 @@ export class HeadlessBrowser {
     }
   }
 
+  /** Grants browser permissions (e.g. `['geolocation']`) for the default or isolated BrowserContext. */
+  async grantPermissions(
+    permissions: string[],
+    opts?: { origin?: string; browserContextId?: string },
+  ): Promise<void> {
+    if (this.closed || !Array.isArray(permissions) || permissions.length === 0) return;
+    await this.browserTransport
+      .sendCommand('Browser.grantPermissions', {
+        permissions,
+        ...(opts?.origin ? { origin: opts.origin } : {}),
+        ...(opts?.browserContextId ? { browserContextId: opts.browserContextId } : {}),
+      })
+      .catch(() => {});
+  }
+
+  /** Returns the browser-level default viewport dimensions configured at launch. */
+  getDefaultViewport(): { width: number; height: number } {
+    return { ...this.defaultViewport };
+  }
+
   /** Applies default/per-page locale, timezone, geolocation, and proxy-only Fetch auth to a page session. */
   private async applyPageEmulation(
     transport: WebSocketCdpTransport,
     cdp: CdpSession,
-    opts: Pick<HeadlessPageOptions, 'userAgent' | 'locale' | 'timezoneId' | 'geolocation'> = {},
+    opts: Pick<HeadlessPageOptions, 'userAgent' | 'locale' | 'timezoneId' | 'geolocation' | 'browserContextId'> = {},
   ): Promise<void> {
     const locale = opts.locale ?? this.defaultLocale;
     const timezoneId = opts.timezoneId ?? this.defaultTimezoneId;
@@ -489,7 +530,10 @@ export class HeadlessBrowser {
     if (uaToApply) await cdp.setUserAgent(uaToApply, { acceptLanguage }).catch(() => {});
     if (locale) await cdp.setLocale(locale).catch(() => {});
     if (timezoneId) await cdp.setTimezone(timezoneId).catch(() => {});
-    if (geolocation) await cdp.setGeolocation(geolocation).catch(() => {});
+    if (geolocation) {
+      await this.grantPermissions(['geolocation'], { browserContextId: opts.browserContextId });
+      await cdp.setGeolocation(geolocation).catch(() => {});
+    }
     if (this.proxyAuth) {
       const { username, password } = this.proxyAuth;
       transport.onMessage((method, params, sid) => {
@@ -507,7 +551,7 @@ export class HeadlessBrowser {
           : cdp.send('Fetch.continueWithAuth', { requestId: reqId, authChallengeResponse });
         sendAuth.catch(() => {});
       });
-      await cdp.send('Fetch.enable', { handleAuthRequests: true, patterns: [] }).catch(() => {});
+      await cdp.setHandleProxyAuth(true);
     }
   }
 
@@ -536,7 +580,7 @@ export class HeadlessBrowser {
       cdp.attach();
       this.pagesByTarget.set(targetId, { cdp, browserContextId });
       await cdp.enableDomains();
-      await this.applyPageEmulation(transport, cdp);
+      await this.applyPageEmulation(transport, cdp, { browserContextId });
     } catch (err) {
       this.pagesByTarget.delete(targetId);
       if (transport) {

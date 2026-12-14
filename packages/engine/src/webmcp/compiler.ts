@@ -186,14 +186,28 @@ function parameterizeValue(
       return `{{input.${k}}}`;
     }
   }
-  // 2. Purge absolue des secrets littéraux
+  // 2. Purge absolue des secrets littéraux et des placeholders déjà souillés (`[REDACTED]`, `{{secret:*}}`)
   if (typeof raw === 'string') {
+    if (rawStr === '[REDACTED]') {
+      const alias = slugifyParamKey(fieldHint, 'secret');
+      return `{{secret:${alias}}}`;
+    }
+    if (/^\{\{\s*secret[.:]/.test(rawStr)) {
+      return rawStr;
+    }
     const sanitized = sanitizeSecretValue(raw, fieldHint);
     if (sanitized !== raw) return sanitized;
   }
   // 3. Auto-paramétrage intelligent (lorsqu'aucun `sampleInputs` explicite n'a été passé) :
   //    expose automatiquement chaque champ rempli/cherché en `{{input.<slug>}}` avec sa valeur par défaut !
-  if (autoParams && Object.keys(sampleInputs).length === 0 && !isSensitiveFieldLabel(fieldHint) && rawStr.length > 0) {
+  if (
+    autoParams &&
+    Object.keys(sampleInputs).length === 0 &&
+    !isSensitiveFieldLabel(fieldHint) &&
+    rawStr.length > 0 &&
+    rawStr !== '[REDACTED]' &&
+    !rawStr.startsWith('{{')
+  ) {
     let key = slugifyParamKey(fieldHint, 'input_value');
     if (autoParams.has(key)) {
       let n = 2;
@@ -254,12 +268,24 @@ export function compileTraceToWebMcp(
   }
 
   if (validEntries.length === 0) {
-    throw new Error('Impossible de compiler un .webmcp : aucune action vérifiée réussie dans la trace.');
+    throw new Error('Cannot compile .webmcp: no verified successful actions found in trace.');
   }
 
-  // Origines uniques traversées
+  // Scope trace to the primary origin unless explicitly merging multi-origin into an existing site
+  const primaryOrigin =
+    validEntries.find((e) => e.kind === 'goto' && e.origin && /^https?:\/\//i.test(e.origin))?.origin ||
+    validEntries.find((e) => e.origin && /^https?:\/\//i.test(e.origin))?.origin ||
+    '';
+  const originScopedEntries =
+    primaryOrigin && !opts.allowOriginMerge
+      ? validEntries.filter((e) => !e.origin || e.origin.toLowerCase() === primaryOrigin.toLowerCase())
+      : validEntries;
+  const effectiveEntries = originScopedEntries.length > 0 ? originScopedEntries : validEntries;
+  prunedSteps += validEntries.length - effectiveEntries.length;
+
+  // Unique origins traversed
   const traceOrigins = new Set<string>();
-  for (const e of validEntries) {
+  for (const e of effectiveEntries) {
     if (e.origin && /^https?:\/\//i.test(e.origin)) traceOrigins.add(e.origin);
   }
   const originsSet = new Set<string>(traceOrigins);
@@ -283,20 +309,20 @@ export function compileTraceToWebMcp(
   }
   const origins = [...originsSet];
   if (origins.length === 0) {
-    throw new Error('Impossible de compiler un .webmcp : aucune origine http(s) valide trouvée.');
+    throw new Error('Cannot compile .webmcp: no valid http(s) origin found.');
   }
 
-  // URL d'entrée = premier `goto` réussi (ou première URL observée)
-  const firstGoto = validEntries.find((e) => e.kind === 'goto' && e.url);
-  const entryUrl = firstGoto?.url || validEntries[0].url;
+  // Entry URL = first successful `goto` (or first observed URL)
+  const firstGoto = effectiveEntries.find((e) => e.kind === 'goto' && e.url);
+  const entryUrl = firstGoto?.url || effectiveEntries[0].url;
 
-  // 2. Construire les étapes déclaratives `.webmcp` + détecter `fastPaths` + `commit`
+  // 2. Build declarative `.webmcp` steps + detect `fastPaths` + `commit`
   const steps: WebMcpStep[] = [];
   const fastPaths: WebMcpToolFastPaths = { nativeWebMcp: null, amontApi: null };
   let hasCommitGate = false;
   let stepCounter = 1;
 
-  for (const e of validEntries) {
+  for (const e of effectiveEntries) {
     if (e.kind === 'goto') {
       // Le premier goto est le point d'entrée `entry.url` ; on ignore les goto redondants identiques
       if (e.url === entryUrl && steps.length === 0) continue;
@@ -378,12 +404,23 @@ export function compileTraceToWebMcp(
       const keys = opts.outputKeys?.length ? opts.outputKeys : (e.extractKeys?.length ? e.extractKeys : ['items']);
       const fields: WebMcpExtractStep['fields'] = {};
       for (const k of keys) {
+        const sampleVal = e.extractSample?.[k];
+        const inferredParseAs: 'string' | 'number' | 'boolean' | 'array' | 'object' =
+          k === 'items' || Array.isArray(sampleVal)
+            ? 'array'
+            : typeof sampleVal === 'number'
+              ? 'number'
+              : typeof sampleVal === 'boolean'
+                ? 'boolean'
+                : sampleVal && typeof sampleVal === 'object'
+                  ? 'object'
+                  : 'string';
         fields[k] = {
           sources: [
             { kind: 'amont', amontField: k },
             { kind: 'semantic', label: k },
           ],
-          parseAs: k === 'items' ? 'array' : 'string',
+          parseAs: inferredParseAs,
         };
       }
       steps.push({
@@ -392,6 +429,26 @@ export function compileTraceToWebMcp(
         fields,
       });
     }
+  }
+
+  // If `opts.outputKeys` was explicitly requested but no manual `extract` trace entry existed,
+  // synthesize a declarative `extract` step so compiled tools actually populate `outputs` on replay!
+  if (opts.outputKeys && opts.outputKeys.length > 0 && !steps.some((s) => s.kind === 'extract')) {
+    const synthFields: WebMcpExtractStep['fields'] = {};
+    for (const k of opts.outputKeys) {
+      synthFields[k] = {
+        sources: [
+          { kind: 'amont', amontField: k },
+          { kind: 'semantic', label: k },
+        ],
+        parseAs: k === 'items' ? 'array' : 'string',
+      };
+    }
+    steps.push({
+      id: `step_${stepCounter++}_extract`,
+      kind: 'extract',
+      fields: synthFields,
+    });
   }
 
   // 3. Générer `inputSchema` et `outputSchema` JSON Schema 2026
@@ -420,7 +477,7 @@ export function compileTraceToWebMcp(
     ...(requiredInputs.length > 0 ? { required: requiredInputs } : {}),
   };
 
-  const extractWithSample = validEntries.find((e) => e.kind === 'extract' && e.extractSample);
+  const extractWithSample = effectiveEntries.find((e) => e.kind === 'extract' && e.extractSample);
   const outputKeys = opts.outputKeys ?? (extractWithSample ? ['items'] : []);
   const outputSchema: Record<string, unknown> | undefined =
     outputKeys.length > 0
@@ -446,10 +503,19 @@ export function compileTraceToWebMcp(
   const tool: WebMcpToolDefinition = {
     name: toolName,
     ...(opts.title ? { title: opts.title } : {}),
-    description: opts.description.trim() || `Outil compilé ${toolName}`,
+    description: opts.description.trim() || `Compiled tool ${toolName}`,
     requiresAuth: Boolean(opts.requiresAuth),
     annotations: {
-      readOnlyHint: !hasCommitGate && steps.every((s) => s.kind === 'extract' || s.kind === 'wait' || (s.kind === 'act' && !s.commit)),
+      readOnlyHint:
+        !hasCommitGate &&
+        steps.every(
+          (s) =>
+            s.kind === 'extract' ||
+            s.kind === 'wait' ||
+            s.kind === 'dismiss_obstacles' ||
+            (s.kind === 'act' && !s.commit) ||
+            (s.kind === 'fill_form' && !s.commit && !s.submit),
+        ),
       destructiveHint: hasCommitGate,
       consequentialHint: hasCommitGate,
       idempotentHint: !hasCommitGate,
@@ -503,7 +569,7 @@ export function compileTraceToWebMcp(
       origins,
       obstacles: {
         autoDismiss: true,
-        prefer: sawObstacle ? 'reject' : 'reject',
+        prefer: 'reject',
       },
       tools: [tool],
       compilation: {
@@ -518,8 +584,9 @@ export function compileTraceToWebMcp(
   doc.integrity = computeWebMcpIntegrity(doc);
   const check = validateWebMcpDocument(doc);
   if (!check.valid) {
-    throw new Error(`Compilation .webmcp rejetée par le validateur Zero-Trust : ${check.errors.join(' ; ')}`);
+    throw new Error(`Zero-Trust validator rejected compiled .webmcp document: ${check.errors.join('; ')}`);
   }
+  void sawObstacle;
 
   return {
     doc,

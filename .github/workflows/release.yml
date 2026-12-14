@@ -1,0 +1,54 @@
+name: Publish npm Packages (with Provenance)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run npm pack --dry-run without publishing'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Build, Verify & Publish @cyclade/*
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+
+      - name: Install, Build, Typecheck & Test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm clean
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Publish packages in dependency order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for pkg in shared-types cdp-core engine mcp-server; do
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              (cd "packages/$pkg" && pnpm publish --dry-run --no-git-checks)
+            else
+              (cd "packages/$pkg" && pnpm publish --access public --provenance --no-git-checks)
+            fi
+          done

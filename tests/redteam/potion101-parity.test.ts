@@ -18,8 +18,10 @@ import { execFileSync } from 'node:child_process';
 import { Cyclade1OnnxEngine, Potion101JsTokenizer } from '@cyclade/engine';
 
 const ROOT = process.cwd();
-const HOME_PACK = path.join(os.homedir(), '.cyclade', 'models', 'potion101_32k');
+const CYCLADE_HOME = process.env.CYCLADE_HOME || path.join(os.homedir(), '.cyclade');
+const HOME_PACK = path.join(CYCLADE_HOME, 'models', 'potion101_32k');
 const REPO_PACK = path.join(ROOT, 'ml', 'train', 'artifacts', 'potion101_32k');
+const HAS_PYTHON_ML = fs.existsSync(path.join(ROOT, 'ml', 'train', 'tokenizer.py')) && fs.existsSync(REPO_PACK);
 
 export const MULTILINGUAL_100_STRINGS: readonly string[] = [
   // English UI & Commit actions (20)
@@ -219,7 +221,11 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     assert.ok(vec && vec.length === 256, 'Default Cyclade1OnnxEngine.load({ onnxPath }) MUST load Potion-101 pack (encodeText256 returned null)');
   });
 
-  it('Potion101JsTokenizer matches Python potion101_32k token-for-token on all 100 multilingual strings', () => {
+  it('Potion101JsTokenizer matches Python potion101_32k token-for-token on all 100 multilingual strings', (t) => {
+    if (!HAS_PYTHON_ML) {
+      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by parity_fixture_100.json)');
+      return;
+    }
     assert.equal(MULTILINGUAL_100_STRINGS.length, 100);
     const packDir = fs.existsSync(HOME_PACK) ? HOME_PACK : REPO_PACK;
     const pyRef = getPythonReference(REPO_PACK);
@@ -292,7 +298,11 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     );
   });
 
-  it('Potion101JsTokenizer.encodeUrlPath() matches Python encode_url_path() on all 15 multilingual URLs', () => {
+  it('Potion101JsTokenizer.encodeUrlPath() matches Python encode_url_path() on all 15 multilingual URLs', (t) => {
+    if (!HAS_PYTHON_ML) {
+      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by parity_fixture_100.json)');
+      return;
+    }
     const packDir = fs.existsSync(HOME_PACK) ? HOME_PACK : REPO_PACK;
     const pyRef = getPythonReference(REPO_PACK);
     const jsTok = new Potion101JsTokenizer(packDir);
@@ -312,7 +322,11 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     );
   });
 
-  it('Wave 2D Metaspace-Factored Viterbi + LRU Cache + Early-Exit: 100% Python parity on long/edge strings, zero mutation, bounded LRU', () => {
+  it('Wave 2D Metaspace-Factored Viterbi + LRU Cache + Early-Exit: 100% Python parity on long/edge strings, zero mutation, bounded LRU', (t) => {
+    if (!HAS_PYTHON_ML) {
+      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by parity_fixture_100.json)');
+      return;
+    }
     const packDir = fs.existsSync(HOME_PACK) ? HOME_PACK : REPO_PACK;
     const longYaml = Array.from(
       { length: 14 },

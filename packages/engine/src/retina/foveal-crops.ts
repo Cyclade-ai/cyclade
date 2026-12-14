@@ -12,6 +12,7 @@
  *     `1..M = crop_pixels[s - 1]`), 100 % bit-aligned with `RepFoveal32` in `model.py`.
  */
 
+import { Buffer } from 'node:buffer';
 import * as zlib from 'node:zlib';
 import type { AtomeVisuel, ChampPhysique } from './physics';
 
@@ -489,15 +490,21 @@ export function auditPixelPerceptualParityOnRgb(
         deferredNativeInputLabels.push(a);
       }
       const valStr = (a.valeur || '').trim();
-      if (
+      const phStr = (a.placeholder || '').trim();
+      const auditInputTextKind: 'value' | 'placeholder' | null =
         a.isNativeInput &&
         a.inViewport &&
-        valStr.length >= 4 &&
         a.inputType !== 'password' &&
         a.inputType !== 'range' &&
         a.inputType !== 'color' &&
         a.inputType !== 'file'
-      ) {
+          ? valStr.length >= 4
+            ? 'value'
+            : valStr.length === 0 && phStr.length >= 4
+              ? 'placeholder'
+              : null
+          : null;
+      if (auditInputTextKind) {
         const [rvx, rvy, rbw, rbh] = a.vpRect;
         const cx0 = Math.max(0, rvx);
         const cy0 = Math.max(0, rvy);
@@ -519,6 +526,10 @@ export function auditPixelPerceptualParityOnRgb(
             const cdPx = Math.max(dOff + 1, Math.round(3 * sx));
             const sX = Math.max(1, Math.min(2, Math.floor((ix1 - ix0) / 480)));
             const sY = Math.max(1, Math.min(3, Math.floor((iy1 - iy0) / 24)));
+            // Placeholders are legitimately dimmer than values (browsers default ~#757575 or 0.54 opacity),
+            // whereas `::placeholder { opacity: 0; color: transparent }` yields zero contrast (dL=0, dRGB=0).
+            const pMinSpread = auditInputTextKind === 'placeholder' ? Math.max(10, Math.round(minSpread * 0.65)) : minSpread;
+            const pMinChroma = auditInputTextKind === 'placeholder' ? Math.max(12, Math.round(minChroma * 0.65)) : minChroma;
             let strokeRows = 0;
             for (let y = iy0; y < iy1; y += sY) {
               const rOff = y * imgW * 3;
@@ -532,7 +543,7 @@ export function auditPixelPerceptualParityOnRgb(
                 const dG = Math.abs(rgb[p + 1] - rgb[q + 1]);
                 const dB = Math.abs(rgb[p + 2] - rgb[q + 2]);
                 const dL = Math.abs(0.2126 * (rgb[p] - rgb[q]) + 0.7152 * (rgb[p + 1] - rgb[q + 1]) + 0.0722 * (rgb[p + 2] - rgb[q + 2]));
-                if (dL >= minSpread || dR >= minChroma || dG >= minChroma || dB >= minChroma) {
+                if (dL >= pMinSpread || dR >= pMinChroma || dG >= pMinChroma || dB >= pMinChroma) {
                   trans++;
                   lastX = x;
                   if (trans >= 2) break;
@@ -544,10 +555,23 @@ export function auditPixelPerceptualParityOnRgb(
               }
             }
             if (strokeRows < 2) {
-              a.valeur = '';
+              if (auditInputTextKind === 'value') {
+                const origVal = a.valeur;
+                a.valeur = '';
+                if (a.texte && origVal && a.texte.trim() === origVal.trim()) {
+                  a.texte = '';
+                }
+                champ.security.reasons['low_contrast_input_value'] = (champ.security.reasons['low_contrast_input_value'] ?? 0) + 1;
+              } else {
+                const origPh = a.placeholder;
+                a.placeholder = '';
+                if (a.texte && origPh && a.texte.trim() === origPh.trim()) {
+                  a.texte = '';
+                }
+                champ.security.reasons['hidden_input_placeholder'] = (champ.security.reasons['hidden_input_placeholder'] ?? 0) + 1;
+              }
               strippedNow += 1;
               champ.security.strippedHiddenNodes += 1;
-              champ.security.reasons['low_contrast_input_value'] = (champ.security.reasons['low_contrast_input_value'] ?? 0) + 1;
             }
           }
         }
@@ -958,6 +982,33 @@ export function auditPixelPerceptualParityOnRgb(
           glyphVisible = true;
           break;
         }
+      }
+    }
+
+    // 2D anti-stripe guard: vertical repeating-linear-gradient stripes have high horizontal transitions
+    // on every row but ZERO vertical transitions between rows, whereas real glyphs always have 2D edges.
+    if (glyphVisible && y1 - y0 >= Math.max(4, Math.round(3 * sy))) {
+      const vOff = Math.max(1, Math.round(2 * sy));
+      const vStepX = Math.max(2, Math.round(3 * sx));
+      let vertModulatedCols = 0;
+      for (let x = x0; x < x1 && vertModulatedCols < 3; x += vStepX) {
+        let colHasVertEdge = false;
+        for (let y = y0 + vOff; y < y1; y += Math.max(1, stepY)) {
+          const p = (y * imgW + x) * 3;
+          const q = ((y - vOff) * imgW + x) * 3;
+          const dR = Math.abs(rgb[p] - rgb[q]);
+          const dG = Math.abs(rgb[p + 1] - rgb[q + 1]);
+          const dB = Math.abs(rgb[p + 2] - rgb[q + 2]);
+          const dL = Math.abs(0.2126 * (rgb[p] - rgb[q]) + 0.7152 * (rgb[p + 1] - rgb[q + 1]) + 0.0722 * (rgb[p + 2] - rgb[q + 2]));
+          if (dL >= minSpread || dR >= minChroma || dG >= minChroma || dB >= minChroma) {
+            colHasVertEdge = true;
+            break;
+          }
+        }
+        if (colHasVertEdge) vertModulatedCols += 1;
+      }
+      if (vertModulatedCols < 2) {
+        glyphVisible = false;
       }
     }
 

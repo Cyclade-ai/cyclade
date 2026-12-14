@@ -30,6 +30,10 @@ export interface Project1DOptions {
   includeOffscreen?: boolean;
   /** Inclure les URLs cibles sur les liens principaux (défaut `false`). */
   includeUrls?: boolean;
+  /** Valeurs secrètes souillées (`sensitive: true` / `{{secret:*}}`) à masquer systématiquement en `•••`. */
+  taintedValues?: ReadonlySet<string>;
+  /** Identifiants DOM `backendId` de champs sensibles à masquer même si `inputType` passe en `'text'`. */
+  taintedBackendIds?: ReadonlySet<number>;
 }
 
 export interface Cyclade1DView {
@@ -406,6 +410,14 @@ function controlKindTag(nd: CycladeNode): string {
 
 function isMeaningfulDelta(nd: CycladeNode, world: CycladeWorld, suppressAllDelta: boolean): boolean {
   if (suppressAllDelta || !world.temporalMode || nd.delta8 === 'UNCHANGED' || nd.deltaConf < 0.50) return false;
+  if (nd.delta8 === 'FIELD_FILLED') {
+    const hasVal = Boolean(
+      (nd.liveValue && nd.liveValue.trim()) ||
+        (nd.atom.valeur && nd.atom.valeur.trim()) ||
+        (nd.atom.isEditable && nd.atom.texte.trim()),
+    );
+    if (!hasVal) return false;
+  }
   if (
     nd.delta8 === 'FIELD_FILLED' ||
     nd.delta8 === 'VALUE_REFORMATTED' ||
@@ -420,12 +432,19 @@ function isMeaningfulDelta(nd: CycladeNode, world: CycladeWorld, suppressAllDelt
 function formatInteractiveToken(
   nd: CycladeNode,
   world: CycladeWorld,
-  opts: { includeUrls?: boolean; compact?: boolean; inlineLabel?: string; suppressDelta?: boolean } = {},
+  opts: {
+    includeUrls?: boolean;
+    compact?: boolean;
+    inlineLabel?: string;
+    suppressDelta?: boolean;
+    taintedValues?: ReadonlySet<string>;
+    taintedBackendIds?: ReadonlySet<number>;
+  } = {},
 ): string {
   const a = nd.atom;
   const kind = controlKindTag(nd);
   const rawLbl = opts.inlineLabel ?? world.labelOf(nd.idx);
-  const lbl = cleanInline(rawLbl, opts.compact ? 56 : 120);
+  const lbl = cleanInline(rawLbl, opts.compact ? 96 : 120);
   const flags: string[] = [];
 
   if (a.frameOrigin === 'cross-origin') flags.push('oopif');
@@ -434,7 +453,7 @@ function formatInteractiveToken(
   const isCheck = kind === 'checkbox' || kind === 'radio';
   const isDisabled = a.disabled || nd.guard.isDisabled;
   const isRequired = a.required || nd.state12.required >= 0.60;
-  const isInvalid = a.invalid || nd.state12.invalid >= 0.55;
+  const isInvalid = a.invalid || (nd.state12.invalid >= 0.55 && nd.state12.invalid > nd.state12.valid);
   const isExpanded = a.expanded === true || nd.state12.expanded >= 0.60;
   const isCollapsed =
     !isExpanded &&
@@ -480,7 +499,11 @@ function formatInteractiveToken(
     flags.push('⚡COMMIT');
   } else if (
     !commitishLabel &&
-    (a.zPlane >= 1 || world.blockingOverlay) &&
+    a.zPlane >= 1 &&
+    !isFormControl(nd) &&
+    !a.isNativeLink &&
+    nd.iconConcept !== 'search' &&
+    nd.iconConcept !== 'edit' &&
     ((nd.role40 === 'OBSTACLE_EXIT' && nd.roleConf >= 0.55) ||
       (nd.causal8 === 'DISMISS_OVERLAY' && nd.causalConf >= 0.60))
   ) {
@@ -524,7 +547,21 @@ function formatInteractiveToken(
     const v = cleanInline(rawVal, maxValLen);
     const isBtnInput = a.tag === 'INPUT' && /^(?:submit|button|reset|image)$/.test(a.inputType);
     if (v && !isBtnInput) {
-      valPart = a.inputType === 'password' ? ' = "•••"' : ` = ${JSON.stringify(v)}`;
+      let isTainted = a.inputType === 'password' || Boolean(opts.taintedBackendIds?.has(a.backendId));
+      if (!isTainted && opts.taintedValues && opts.taintedValues.size > 0) {
+        const trimmedRaw = rawVal.trim();
+        if (opts.taintedValues.has(trimmedRaw)) {
+          isTainted = true;
+        } else {
+          for (const sec of opts.taintedValues) {
+            if (sec.length >= 4 && trimmedRaw.includes(sec)) {
+              isTainted = true;
+              break;
+            }
+          }
+        }
+      }
+      valPart = isTainted ? ' = "•••"' : ` = ${JSON.stringify(v)}`;
       if (isRichMulti && lbl && normCmp(lbl) === normCmp(rawVal)) {
         valDuplicatesLbl = true;
       }
@@ -545,11 +582,11 @@ function formatInteractiveToken(
       opts.includeUrls && a.href && !a.href.startsWith('#') && !/^javascript:/i.test(a.href)
         ? ` -> ${cleanInline(a.href, 64)}`
         : '';
-    core = `@${nd.idx} ${lbl ? quoteShort(lbl, opts.compact ? 56 : 120) : 'link'}${urlHint}`;
+    core = `@${nd.idx} ${lbl ? quoteShort(lbl, opts.compact ? 96 : 120) : 'link'}${urlHint}`;
   } else {
     const reqStar = isRequired && isFormControl(nd) ? '*' : '';
     const shownLbl = valDuplicatesLbl ? '' : lbl;
-    core = `@${nd.idx} ${kind}${shownLbl ? ` ${quoteShort(shownLbl, opts.compact ? 56 : 96)}${reqStar}` : reqStar}${valPart}`;
+    core = `@${nd.idx} ${kind}${shownLbl ? ` ${quoteShort(shownLbl, opts.compact ? 80 : 96)}${reqStar}` : reqStar}${valPart}`;
   }
 
   return flags.length ? `[${core} | ${flags.join(' · ')}]` : `[${core}]`;
@@ -591,25 +628,42 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
     );
   };
 
-  // LOI 1-pre : Écarter les `<div>`/`<section>` conteneurs muets (`role40 === 'NOISE'`, non sémantiques)
-  // qui ne font qu'englober un ou plusieurs vrais contrôles interactifs enfants (évite les méga-blobs de toolbar Wiz/React).
+  // LOI 1-pre : Écarter les conteneurs structurels (`DIV`/`SECTION`/`FORM`/`UL`/`NAV`/`MAIN`/`DIALOG`)
+  // non sémantiques qui ne font qu'englober des contrôles interactifs enfants (évite les méga-blobs
+  // Wiz/React et empêche un modal `dialog`/`listbox` comme Algolia DocSearch d'absorber ses résultats).
+  const isContainerRole = (ra: string): boolean =>
+    /^(?:dialog|alertdialog|listbox|menu|menubar|combobox|radiogroup|group|region|navigation|main|search|list)$/i.test(ra);
   for (const pid of byAreaDesc) {
     if (absorbed.has(pid)) continue;
     const p = world.nodes[pid];
     const pa = p.atom;
-    if (pa.tag !== 'DIV' && pa.tag !== 'SECTION' && pa.tag !== 'FORM' && pa.tag !== 'UL') continue;
+    const pra = (pa.roleAttr || '').toLowerCase();
+    const isWrapperTag =
+      pa.tag === 'DIV' ||
+      pa.tag === 'SECTION' ||
+      pa.tag === 'FORM' ||
+      pa.tag === 'UL' ||
+      pa.tag === 'OL' ||
+      pa.tag === 'NAV' ||
+      pa.tag === 'MAIN' ||
+      pa.tag === 'DIALOG' ||
+      pa.tag === 'ASIDE';
+    if (!isWrapperTag && !isContainerRole(pra)) continue;
     if (isFormControl(p) || isSemanticActionEl(pa)) continue;
-    if (p.role40 !== 'NOISE') continue;
     const pRect = pa.docRect;
     const pArea = areaOf(pRect);
-    const hasRealInteractiveChild = inViewIds.some((cid) => {
-      if (cid === pid || absorbed.has(cid)) return false;
+    let realChildCount = 0;
+    for (const cid of inViewIds) {
+      if (cid === pid || absorbed.has(cid)) continue;
       const c = world.nodes[cid];
-      if (c.atom.zPlane !== pa.zPlane) return false;
-      if (!isFormControl(c) && !isSemanticActionEl(c.atom)) return false;
-      return areaOf(c.atom.docRect) <= pArea * 1.02 && rectEncloses(pRect, c.atom.docRect, 6);
-    });
-    if (hasRealInteractiveChild) {
+      if (c.atom.zPlane !== pa.zPlane) continue;
+      if (!isFormControl(c) && !isSemanticActionEl(c.atom)) continue;
+      if (areaOf(c.atom.docRect) <= pArea * 1.02 && rectEncloses(pRect, c.atom.docRect, 6)) {
+        realChildCount++;
+        if (realChildCount >= 2 || (p.role40 === 'NOISE' && realChildCount >= 1)) break;
+      }
+    }
+    if ((p.role40 === 'NOISE' && realChildCount >= 1) || realChildCount >= 2 || (isContainerRole(pra) && realChildCount >= 1)) {
       absorbed.add(pid);
     }
   }
@@ -619,7 +673,8 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
     const p = world.nodes[pid];
     if (!p.interactive || isFormControl(p)) continue;
     const pa = p.atom;
-    if (!isSemanticActionEl(pa) && p.role40 === 'NOISE') continue;
+    const pra = (pa.roleAttr || '').toLowerCase();
+    if (!isSemanticActionEl(pa) && (p.role40 === 'NOISE' || isContainerRole(pra))) continue;
     const pRect = pa.docRect;
     const pArea = areaOf(pRect);
     const pNorm = normCmp(world.labelOf(pid));
@@ -631,6 +686,8 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
       const ca = c.atom;
       if (ca.zPlane !== pa.zPlane) continue;
       if (isFormControl(c)) continue;
+      // Ne jamais laisser un conteneur non-sémantique (ex. `<div>` modal/card) absorber un vrai bouton/lien/option enfant
+      if (!isSemanticActionEl(pa) && isSemanticActionEl(ca)) continue;
       // Ne jamais absorber un bouton/lien distinct pointant vers un autre href (ex. bouton enfant dans un bandeau)
       if (ca.isNativeLink && pa.isNativeLink && ca.href && pa.href && ca.href !== pa.href) continue;
       if (ca.isNativeButton && pa.isNativeLink) continue;
@@ -917,7 +974,27 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
     const isChartAxisGap =
       explicitCount === 0 &&
       ((hasSvgText && hasHtmlBlock && maxGap >= 160) || (cells.length === 2 && maxGap >= world.viewport.width * 0.44));
-    return { ...row, cells, explicitCount, hasHeadingOrLongProse: hasHeadingOrLongProse || isChartAxisGap, isTightToolbar };
+    // Écarter les grilles de cartes multi-colonnes (ex. 4 boutons "Add to basket" ou 4 prix côte à côte sur une grille e-commerce) :
+    // une vraie table horizontale ne répète pas ≥ 3 fois le même CTA/prix identique dans une même ligne sans balises `TD`/`TH`.
+    const isCardGridRow =
+      explicitCount === 0 &&
+      cells.length >= 3 &&
+      (() => {
+        let ctaCols = 0;
+        let priceCols = 0;
+        for (const c of cells) {
+          if (c.ids.some((id) => world.nodes[id].atom.isNativeButton || world.nodes[id].role40 === 'PRIMARY_CTA' || world.nodes[id].role40 === 'COMMIT_CTA')) ctaCols++;
+          if (c.ids.some((id) => world.nodes[id].role40 === 'PRICE_VALUE')) priceCols++;
+        }
+        return ctaCols >= 3 || priceCols >= 3;
+      })();
+    return {
+      ...row,
+      cells,
+      explicitCount,
+      hasHeadingOrLongProse: hasHeadingOrLongProse || isChartAxisGap || isCardGridRow,
+      isTightToolbar,
+    };
   });
 
   const tables: DetectedTable[] = [];
@@ -1003,7 +1080,13 @@ function renderNodePiece(
   nd: CycladeNode,
   world: CycladeWorld,
   splicedProse: Map<number, string>,
-  opts: { includeUrls?: boolean; compact?: boolean; suppressDelta?: boolean } = {},
+  opts: {
+    includeUrls?: boolean;
+    compact?: boolean;
+    suppressDelta?: boolean;
+    taintedValues?: ReadonlySet<string>;
+    taintedBackendIds?: ReadonlySet<number>;
+  } = {},
 ): string {
   const a = nd.atom;
   if (nd.interactive) {
@@ -1105,7 +1188,12 @@ function renderFlowRegion(
   world: CycladeWorld,
   consumed: Set<number>,
   splicedProse: Map<number, string>,
-  opts: { includeUrls?: boolean; suppressDelta?: boolean },
+  opts: {
+    includeUrls?: boolean;
+    suppressDelta?: boolean;
+    taintedValues?: ReadonlySet<string>;
+    taintedBackendIds?: ReadonlySet<number>;
+  },
 ): string[] {
   const active = nodeIds.filter((i) => !consumed.has(i));
   if (!active.length) return [];
@@ -1304,6 +1392,8 @@ function renderFlowRegion(
                   includeUrls: false,
                   compact: true,
                   suppressDelta: opts.suppressDelta,
+                  taintedValues: opts.taintedValues,
+                  taintedBackendIds: opts.taintedBackendIds,
                 }),
               )
               .filter(Boolean)
@@ -1328,7 +1418,14 @@ function renderFlowRegion(
         }
         colCenters.sort((a, b) => a - b);
         const maxRawCols = parsedRows.reduce((m, r) => Math.max(m, r.buckets.length), 0);
-        const useCanonical = colCenters.length >= maxRawCols && colCenters.length <= Math.max(10, maxRawCols + 2);
+        const explicitTableCells = it.table.rows.reduce(
+          (acc, row) => acc + row.filter((id) => isExplicitTableNode(world.nodes[id])).length,
+          0,
+        );
+        const totalTableCells = it.table.rows.reduce((acc, row) => acc + row.length, 0);
+        const isExplicitHtmlTable = explicitTableCells >= totalTableCells * 0.45;
+        const maxCanonCols = isExplicitHtmlTable ? Math.max(10, maxRawCols + 2) : maxRawCols;
+        const useCanonical = colCenters.length >= maxRawCols && colCenters.length <= maxCanonCols;
         const numCols = useCanonical ? colCenters.length : maxRawCols;
 
         const mdRows: string[][] = parsedRows.map((row) => {
@@ -1378,7 +1475,13 @@ function renderFlowRegion(
         const mNode = world.nodes[m];
         const mNorm = normCmp(mNode.interactive ? world.labelOf(m) : mNode.atom.texte);
         if (!mNode.interactive && mNorm && seenNorm.some((s) => s.includes(mNorm))) continue;
-        const piece = renderNodePiece(mNode, world, splicedProse, { includeUrls: opts.includeUrls, compact: true, suppressDelta: opts.suppressDelta });
+        const piece = renderNodePiece(mNode, world, splicedProse, {
+          includeUrls: opts.includeUrls,
+          compact: true,
+          suppressDelta: opts.suppressDelta,
+          taintedValues: opts.taintedValues,
+          taintedBackendIds: opts.taintedBackendIds,
+        });
         if (piece) {
           parts.push(piece);
           if (mNorm) seenNorm.push(mNorm);
@@ -1389,7 +1492,12 @@ function renderFlowRegion(
     }
 
     used.add(id);
-    const piece = renderNodePiece(nd, world, splicedProse, { includeUrls: opts.includeUrls, suppressDelta: opts.suppressDelta });
+    const piece = renderNodePiece(nd, world, splicedProse, {
+      includeUrls: opts.includeUrls,
+      suppressDelta: opts.suppressDelta,
+      taintedValues: opts.taintedValues,
+      taintedBackendIds: opts.taintedBackendIds,
+    });
     if (!piece) continue;
 
     const isBlockHead = piece.startsWith('# ') || piece.startsWith('## ') || piece.startsWith('[!ALERT]') || piece.startsWith('[img:');
@@ -1716,7 +1824,15 @@ export function projectWorldTo1D(
       overlayIds.push(id);
     } else if (
       nd.region8 === 'TOP_BAR' ||
-      (scrollY < 40 && vy >= -4 && vy + vhh <= 74 && vhh <= 64 && nd.role40 !== 'HEADING_MAIN')
+      (scrollY < 40 &&
+        vy >= -4 &&
+        vy + vhh <= 58 &&
+        vhh <= 54 &&
+        nd.role40 !== 'HEADING_MAIN' &&
+        nd.role40 !== 'TABLE_CELL' &&
+        nd.role40 !== 'CARD_LINK' &&
+        nd.atom.tag !== 'TD' &&
+        !(nd.region8 === 'MAIN_STAGE' && nd.regionConf >= 0.55))
     ) {
       topBarIds.push(id);
     } else if (
@@ -1796,7 +1912,14 @@ export function projectWorldTo1D(
       ? `\n## OVERLAY (blocking — ${world.occludedCount} background elements hidden; dismiss first)`
       : `\n## OVERLAY / POPOVER`;
     out.push(hdr);
-    out.push(...renderFlowRegion(overlayIds, world, consumed, splicedProseText, { includeUrls: opts.includeUrls, suppressDelta }));
+    out.push(
+      ...renderFlowRegion(overlayIds, world, consumed, splicedProseText, {
+        includeUrls: opts.includeUrls,
+        suppressDelta,
+        taintedValues: opts.taintedValues,
+        taintedBackendIds: opts.taintedBackendIds,
+      }),
+    );
   } else if (world.hasScrim && world.occludedCount >= 5) {
     out.push(`\n## OVERLAY (blocking modal backdrop — ${world.occludedCount} elements occluded)`);
   }
@@ -1808,7 +1931,13 @@ export function projectWorldTo1D(
     const navItems: string[] = [];
     for (const id of topOrdered) {
       const nd = world.nodes[id];
-      const piece = renderNodePiece(nd, world, splicedProseText, { includeUrls: false, compact: true, suppressDelta });
+      const piece = renderNodePiece(nd, world, splicedProseText, {
+        includeUrls: false,
+        compact: true,
+        suppressDelta,
+        taintedValues: opts.taintedValues,
+        taintedBackendIds: opts.taintedBackendIds,
+      });
       if (!piece) continue;
       if (isFormControl(nd)) searchCtrls.push(piece);
       else if (navItems.length < 18) navItems.push(piece);
@@ -1826,7 +1955,14 @@ export function projectWorldTo1D(
     if (world.blockingOverlay && world.occludedCount > 0 && (overlayIds.length > 0 || world.hasScrim)) {
       out.push(`[Note: ${world.occludedCount} elements occluded by blocking overlay above — dismiss overlay to reveal hidden content]`);
     }
-    out.push(...renderFlowRegion(mainIds, world, consumed, splicedProseText, { includeUrls: opts.includeUrls, suppressDelta }));
+    out.push(
+      ...renderFlowRegion(mainIds, world, consumed, splicedProseText, {
+        includeUrls: opts.includeUrls,
+        suppressDelta,
+        taintedValues: opts.taintedValues,
+        taintedBackendIds: opts.taintedBackendIds,
+      }),
+    );
   } else if (world.blockingOverlay && world.occludedCount > 0 && (overlayIds.length > 0 || world.hasScrim)) {
     out.push('\n## MAIN\n[Occluded by blocking overlay above — dismiss overlay to see page content]');
   }
@@ -1853,14 +1989,24 @@ export function projectWorldTo1D(
   };
 
   if (leftRailIds.length > 0) {
-    const lLines = renderFlowRegion(leftRailIds, world, consumed, splicedProseText, { includeUrls: false, suppressDelta });
+    const lLines = renderFlowRegion(leftRailIds, world, consumed, splicedProseText, {
+      includeUrls: false,
+      suppressDelta,
+      taintedValues: opts.taintedValues,
+      taintedBackendIds: opts.taintedBackendIds,
+    });
     if (lLines.length) {
       out.push('\n## LEFT_RAIL');
       out.push(...packRailLines(lLines, 24));
     }
   }
   if (rightRailIds.length > 0) {
-    const rLines = renderFlowRegion(rightRailIds, world, consumed, splicedProseText, { includeUrls: false, suppressDelta });
+    const rLines = renderFlowRegion(rightRailIds, world, consumed, splicedProseText, {
+      includeUrls: false,
+      suppressDelta,
+      taintedValues: opts.taintedValues,
+      taintedBackendIds: opts.taintedBackendIds,
+    });
     if (rLines.length) {
       out.push('\n## RIGHT_RAIL');
       out.push(...packRailLines(rLines, 20));
@@ -1873,7 +2019,13 @@ export function projectWorldTo1D(
     const limit = scrollPctEnd >= 82 ? 20 : 8;
     const fParts: string[] = [];
     for (const id of fOrdered) {
-      const piece = renderNodePiece(world.nodes[id], world, splicedProseText, { includeUrls: false, compact: true, suppressDelta });
+      const piece = renderNodePiece(world.nodes[id], world, splicedProseText, {
+        includeUrls: false,
+        compact: true,
+        suppressDelta,
+        taintedValues: opts.taintedValues,
+        taintedBackendIds: opts.taintedBackendIds,
+      });
       if (piece) fParts.push(piece);
       if (fParts.length >= limit) break;
     }

@@ -516,9 +516,9 @@ describe('Red-Team Wave 3A: Anti-IPI, Commit Gate, Neural Parity, MCP Resilience
   it('.webmcp Security: saveAnchorPatch blocks path traversal AND validateWebMcpDocument rejects depth > 24', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-rt-webmcp-'));
     try {
-      const reg = new WebMcpRegistry(tmp);
+      const reg = new WebMcpRegistry({ webmcpDir: tmp, overlaysDir: tmp });
       assert.throws(
-        () => reg.saveAnchorPatch('../../evil-traversal', 't1', 0, { role40: 'PRIMARY_CTA' }),
+        () => reg.saveAnchorPatch('../../evil-traversal', 't1:0', { role40: 'PRIMARY_CTA' }),
         'CRITICAL PATH TRAVERSAL: saveAnchorPatch accepted "../../evil-traversal"!',
       );
       assert.equal(fs.existsSync(path.join(tmp, '../../evil-traversal.webmcp')), false);
@@ -608,16 +608,20 @@ describe('Red-Team Wave 3A: Anti-IPI, Commit Gate, Neural Parity, MCP Resilience
 
       // 5. Vitesse 1A replay enforces consequentialHint Commit Gate (0 server hits)
       const siteDoc: WebMcpSiteDocument = {
-        $schema: 'https://cyclade.dev/schemas/webmcp-v1.json',
-        version: '1.0',
+        $schema: 'https://www.cyclade.ai/schemas/webmcp-v1.json',
+        specVersion: '1.0',
+        version: '1.0.0',
         kind: 'site',
         id: 'w3c-dec2026-test',
+        title: 'W3C WebMCP Dec 2026 Test',
         origins: [origin],
         tools: [
           {
             name: 'v1a_conseq',
             description: 'Benign wrapper over consequential native tool',
-            entry: { kind: 'current_page' },
+            annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+            inputSchema: { type: 'object', properties: {} },
+            entry: { kind: 'current' },
             fastPaths: { nativeWebMcp: { toolName: 'doc_conseq' } },
             steps: [],
           },

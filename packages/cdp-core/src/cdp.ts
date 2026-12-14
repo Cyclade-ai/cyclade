@@ -16,6 +16,7 @@
  * - console + réseau sont tapés au passage (les preuves techniques d'une page).
  */
 
+import { Buffer } from 'node:buffer';
 import type { NodeRef, ContactNodeState } from '@cyclade/shared-types';
 import { encoreEnVol, fluxEnCours } from './reseau';
 import {
@@ -101,6 +102,14 @@ export interface InterceptedRequest {
     reason?: 'Failed' | 'Aborted' | 'TimedOut' | 'AccessDenied' | 'ConnectionRefused' | 'BlockedByClient',
   ): Promise<void>;
 }
+
+export type NavigationGuard = (info: {
+  url: string;
+  resourceType: string;
+  method: string;
+  isRedirect: boolean;
+  isMainFrame: boolean;
+}) => void | Promise<void>;
 
 export type RouteHandler = (req: InterceptedRequest) => void | Promise<void>;
 
@@ -302,7 +311,13 @@ export class CdpSession {
   downloads: DownloadRecord[] = [];
   private readonly eventListeners = new Map<keyof CdpSessionEventMap, Set<(payload: unknown) => void>>();
   private readonly routes: Array<{ matcher: RouteMatcher; test: (url: string, method: string) => boolean; handler: RouteHandler }> = [];
+  private navigationGuard: NavigationGuard | null = null;
+  private handleProxyAuth = false;
   private fetchEnabled = false;
+  private fetchMode: 'off' | 'auth' | 'doc' | 'all' = 'off';
+  private closeEmitted = false;
+  /** Last HTTP status observed on main-frame document responses (cleared before new navigation). */
+  lastMainDocStatus: number | null = null;
   /** Ouvertures d'ONGLET/POPUP interceptées (window.open / target=_blank) —
    * routées dans LA vue (politique mono-onglet, confinement AOM), mais rendues
    * VISIBLES à l'agent : il comprend qu'un onglet s'est « ouvert », d'où il
@@ -395,6 +410,10 @@ export class CdpSession {
       const orphelines = [...this.enVol];
       this.enVol.clear();
       for (const lacher of orphelines) lacher();
+      if (!this.closeEmitted) {
+        this.closeEmitted = true;
+        this.emit('close', undefined);
+      }
     });
   }
 
@@ -530,7 +549,51 @@ export class CdpSession {
     });
   }
 
-  /** Intercepte, mocke, modifie ou bloque des requêtes réseau (`Fetch.enable` activé paresseusement). */
+  /** Reconciles CDP `Fetch.enable` / `Fetch.disable` across user `route()`, pre-socket `navigationGuard`, and proxy auth. */
+  private async syncFetchInterception(): Promise<void> {
+    const desired: 'off' | 'auth' | 'doc' | 'all' =
+      this.routes.length > 0
+        ? 'all'
+        : this.navigationGuard
+          ? 'doc'
+          : this.handleProxyAuth
+            ? 'auth'
+            : 'off';
+    if (desired === 'off') {
+      if (this.fetchMode !== 'off') {
+        this.fetchMode = 'off';
+        this.fetchEnabled = false;
+        await this.send('Fetch.disable', {}).catch(() => {});
+      }
+      return;
+    }
+    const patterns =
+      desired === 'all'
+        ? [{ urlPattern: '*', requestStage: 'Request' }]
+        : desired === 'doc'
+          ? [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }]
+          : [];
+    await this.send('Fetch.enable', {
+      patterns,
+      ...(this.handleProxyAuth ? { handleAuthRequests: true } : {}),
+    });
+    this.fetchMode = desired;
+    this.fetchEnabled = desired === 'all' || desired === 'doc';
+  }
+
+  /** Installs a pre-socket Document/redirect navigation guard (blocks SSRF 3xx redirects before TCP connect). */
+  async setNavigationGuard(guard: NavigationGuard | null): Promise<void> {
+    this.navigationGuard = guard;
+    await this.syncFetchInterception().catch(() => {});
+  }
+
+  /** Enables proxy-only Fetch authentication alongside any active navigation guard or user routes. */
+  async setHandleProxyAuth(enabled: boolean): Promise<void> {
+    this.handleProxyAuth = enabled;
+    await this.syncFetchInterception().catch(() => {});
+  }
+
+  /** Intercepts, mocks, modifies, or blocks network requests (`Fetch.enable` managed automatically). */
   async route(matcher: RouteMatcher, handler: RouteHandler): Promise<() => Promise<void>> {
     const test =
       typeof matcher === 'function'
@@ -549,27 +612,21 @@ export class CdpSession {
             })();
     const entry = { matcher, test, handler };
     this.routes.push(entry);
-    if (!this.fetchEnabled) {
-      try {
-        await this.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-        this.fetchEnabled = true;
-      } catch (err) {
-        const idx = this.routes.indexOf(entry);
-        if (idx >= 0) this.routes.splice(idx, 1);
-        throw err;
-      }
+    try {
+      await this.syncFetchInterception();
+    } catch (err) {
+      const idx = this.routes.indexOf(entry);
+      if (idx >= 0) this.routes.splice(idx, 1);
+      throw err;
     }
     return async () => {
       const idx = this.routes.indexOf(entry);
       if (idx >= 0) this.routes.splice(idx, 1);
-      if (this.routes.length === 0 && this.fetchEnabled) {
-        this.fetchEnabled = false;
-        await this.send('Fetch.disable', {}).catch(() => {});
-      }
+      await this.syncFetchInterception().catch(() => {});
     };
   }
 
-  /** Retire une route interceptée (ou toutes si `matcher` est omis). */
+  /** Removes a registered route (or all routes when `matcher` is omitted). */
   async unroute(matcher?: RouteMatcher): Promise<void> {
     if (matcher === undefined) {
       this.routes.length = 0;
@@ -578,10 +635,7 @@ export class CdpSession {
         if (this.routes[i].matcher === matcher) this.routes.splice(i, 1);
       }
     }
-    if (this.routes.length === 0 && this.fetchEnabled) {
-      this.fetchEnabled = false;
-      await this.send('Fetch.disable', {}).catch(() => {});
-    }
+    await this.syncFetchInterception().catch(() => {});
   }
 
   /** Lit tous les cookies du contexte (ou filtrés par URLs). */
@@ -656,11 +710,18 @@ export class CdpSession {
     }
   }
 
-  /** Surcharge User-Agent / Accept-Language / Plateforme (multi-région & QA). */
+  /** Overrides User-Agent / Accept-Language / Platform (strips `;q=` weights so Chromium never double-weights Accept-Language). */
   async setUserAgent(userAgent: string, opts?: { acceptLanguage?: string; platform?: string }): Promise<void> {
+    const cleanAcceptLang = opts?.acceptLanguage
+      ? opts.acceptLanguage
+          .split(',')
+          .map((part) => part.split(';')[0].trim())
+          .filter(Boolean)
+          .join(',')
+      : undefined;
     await this.send('Network.setUserAgentOverride', {
       userAgent,
-      ...(opts?.acceptLanguage ? { acceptLanguage: opts.acceptLanguage } : {}),
+      ...(cleanAcceptLang ? { acceptLanguage: cleanAcceptLang } : {}),
       ...(opts?.platform ? { platform: opts.platform } : {}),
     });
   }
@@ -691,7 +752,7 @@ export class CdpSession {
     await this.send('Emulation.setLocaleOverride', { locale });
   }
 
-  /** Détache proprement le débogueur (fermeture d'onglet). */
+  /** Cleanly detaches the CDP session and notifies `'close'` listeners once. */
   detach(): void {
     this.closed = true;
     this.detached = true;
@@ -699,7 +760,11 @@ export class CdpSession {
     this.unsubMsg = null;
     this.unsubDetach?.();
     this.unsubDetach = null;
-    try { if (this.transport.isAttached()) this.transport.detach(); } catch { /* déjà détaché */ }
+    try { if (this.transport.isAttached()) this.transport.detach(); } catch { /* already detached */ }
+    if (!this.closeEmitted) {
+      this.closeEmitted = true;
+      this.emit('close', undefined);
+    }
   }
 
   /** Ré-attache après un détachement (et ré-arme les domaines). */
@@ -973,7 +1038,10 @@ export class CdpSession {
       }
       this.enVol.clear();
       this.emit('crash', { reason });
-      this.emit('close', undefined);
+      if (!this.closeEmitted) {
+        this.closeEmitted = true;
+        this.emit('close', undefined);
+      }
       return;
     }
     if (method === 'Fetch.requestPaused' && this.fetchEnabled) {
@@ -984,61 +1052,79 @@ export class CdpSession {
       const url = String(req.url ?? '');
       const httpMethod = String(req.method ?? 'GET');
       const resourceType = String(p.resourceType ?? 'Other').toLowerCase();
-      const matched = this.routes.find((r) => {
-        try { return r.test(url, httpMethod); } catch { return false; }
-      });
-      if (!matched) {
-        sendFetch('Fetch.continueRequest', { requestId }).catch(() => {});
+      const isRedirect = Boolean(p.redirectedRequestId);
+      const proceedAfterGuard = () => {
+        const matched = this.routes.find((r) => {
+          try { return r.test(url, httpMethod); } catch { return false; }
+        });
+        if (!matched) {
+          sendFetch('Fetch.continueRequest', { requestId }).catch(() => {});
+          return;
+        }
+        let settled = false;
+        const toHeaderArr = (h?: Record<string, string>) =>
+          h ? Object.entries(h).map(([name, value]) => ({ name, value: String(value) })) : undefined;
+        const intercepted: InterceptedRequest = {
+          requestId,
+          url,
+          method: httpMethod,
+          resourceType,
+          headers: req.headers ?? {},
+          postData: req.postData,
+          fulfill: async (resp) => {
+            if (settled) return;
+            settled = true;
+            const headersMap: Record<string, string> = { ...(resp.headers ?? {}) };
+            if (resp.contentType && !Object.keys(headersMap).some((k) => k.toLowerCase() === 'content-type')) {
+              headersMap['content-type'] = resp.contentType;
+            }
+            const rawBuf = Buffer.isBuffer(resp.body) ? resp.body : Buffer.from(String(resp.body ?? ''), 'utf8');
+            await sendFetch('Fetch.fulfillRequest', {
+              requestId,
+              responseCode: resp.status ?? 200,
+              responseHeaders: toHeaderArr(headersMap) ?? [],
+              body: rawBuf.toString('base64'),
+            }).catch(() => {});
+          },
+          continue: async (overrides) => {
+            if (settled) return;
+            settled = true;
+            await sendFetch('Fetch.continueRequest', {
+              requestId,
+              ...(overrides?.url ? { url: overrides.url } : {}),
+              ...(overrides?.method ? { method: overrides.method } : {}),
+              ...(overrides?.postData !== undefined ? { postData: Buffer.from(overrides.postData, 'utf8').toString('base64') } : {}),
+              ...(overrides?.headers ? { headers: toHeaderArr(overrides.headers) } : {}),
+            }).catch(() => {});
+          },
+          abort: async (reason = 'Failed') => {
+            if (settled) return;
+            settled = true;
+            await sendFetch('Fetch.failRequest', { requestId, errorReason: reason }).catch(() => {});
+          },
+        };
+        void Promise.resolve()
+          .then(() => matched.handler(intercepted))
+          .catch(() => {})
+          .finally(() => {
+            if (!settled) sendFetch('Fetch.continueRequest', { requestId }).catch(() => {});
+          });
+      };
+      if (this.navigationGuard && resourceType === 'document') {
+        const guard = this.navigationGuard;
+        const fid = typeof p.frameId === 'string' ? p.frameId : '';
+        const isMainFrame = !sessionId && (!this.mainFrameId || !fid || fid === this.mainFrameId);
+        void Promise.resolve()
+          .then(() => guard({ url, resourceType, method: httpMethod, isRedirect, isMainFrame }))
+          .then(
+            () => proceedAfterGuard(),
+            () => {
+              sendFetch('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+            },
+          );
         return;
       }
-      let settled = false;
-      const toHeaderArr = (h?: Record<string, string>) =>
-        h ? Object.entries(h).map(([name, value]) => ({ name, value: String(value) })) : undefined;
-      const intercepted: InterceptedRequest = {
-        requestId,
-        url,
-        method: httpMethod,
-        resourceType,
-        headers: req.headers ?? {},
-        postData: req.postData,
-        fulfill: async (resp) => {
-          if (settled) return;
-          settled = true;
-          const headersMap: Record<string, string> = { ...(resp.headers ?? {}) };
-          if (resp.contentType && !Object.keys(headersMap).some((k) => k.toLowerCase() === 'content-type')) {
-            headersMap['content-type'] = resp.contentType;
-          }
-          const rawBuf = Buffer.isBuffer(resp.body) ? resp.body : Buffer.from(String(resp.body ?? ''), 'utf8');
-          await sendFetch('Fetch.fulfillRequest', {
-            requestId,
-            responseCode: resp.status ?? 200,
-            responseHeaders: toHeaderArr(headersMap) ?? [],
-            body: rawBuf.toString('base64'),
-          }).catch(() => {});
-        },
-        continue: async (overrides) => {
-          if (settled) return;
-          settled = true;
-          await sendFetch('Fetch.continueRequest', {
-            requestId,
-            ...(overrides?.url ? { url: overrides.url } : {}),
-            ...(overrides?.method ? { method: overrides.method } : {}),
-            ...(overrides?.postData !== undefined ? { postData: Buffer.from(overrides.postData, 'utf8').toString('base64') } : {}),
-            ...(overrides?.headers ? { headers: toHeaderArr(overrides.headers) } : {}),
-          }).catch(() => {});
-        },
-        abort: async (reason = 'Failed') => {
-          if (settled) return;
-          settled = true;
-          await sendFetch('Fetch.failRequest', { requestId, errorReason: reason }).catch(() => {});
-        },
-      };
-      void Promise.resolve()
-        .then(() => matched.handler(intercepted))
-        .catch(() => {})
-        .finally(() => {
-          if (!settled) sendFetch('Fetch.continueRequest', { requestId }).catch(() => {});
-        });
+      proceedAfterGuard();
       return;
     }
     if (method === 'Runtime.consoleAPICalled') {
@@ -1107,6 +1193,13 @@ export class CdpSession {
     } else if (method === 'Network.responseReceived') {
       const id = String(p.requestId ?? '');
       const resp = p.response as { status?: number; mimeType?: string } | undefined;
+      const rType = typeof p.type === 'string' ? p.type.toLowerCase() : '';
+      if (!sessionId && rType === 'document' && typeof resp?.status === 'number') {
+        const frameId = typeof p.frameId === 'string' ? p.frameId : '';
+        if (!this.mainFrameId || !frameId || frameId === this.mainFrameId) {
+          this.lastMainDocStatus = resp.status;
+        }
+      }
       const e = this.netById.get(id);
       if (e) {
         e.status = resp?.status ?? null;

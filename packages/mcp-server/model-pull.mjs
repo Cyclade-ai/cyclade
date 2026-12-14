@@ -21,7 +21,7 @@ import { pipeline } from 'node:stream/promises';
 
 export const DEFAULT_HF_REPO = 'cyclade-ai/cyclade-1';
 export const DEFAULT_HF_ENDPOINT = 'https://huggingface.co';
-export const DEFAULT_HF_REVISION = 'main';
+export const DEFAULT_HF_REVISION = 'v1.0.0';
 
 export const DEFAULT_MODEL_ARTIFACTS = [
   { relPath: 'cyclade-1-int8.onnx', required: true },
@@ -395,12 +395,25 @@ export async function pullCycladeModels(opts = {}) {
     results.push({ relPath: item.relPath, required: item.required, ...res });
   }
 
-  // Persist verified manifest locally so `cyclade pull --verify` works offline without re-passing --manifest
+  // Persist verified manifest locally so `cyclade pull --verify` works offline without re-passing --manifest.
+  // Skip rewriting when all files were already cached and manifest.json is already identical (supports read-only CYCLADE_HOME mounts).
   if (loadedManifest?.raw) {
-    fs.mkdirSync(modelsDir, { recursive: true });
     const cachedManifest = path.join(modelsDir, 'manifest.json');
-    fs.writeFileSync(cachedManifest, JSON.stringify(loadedManifest.raw, null, 2) + '\n', { encoding: 'utf8', mode: 0o644 });
-    fs.chmodSync(cachedManifest, 0o644);
+    const serialized = JSON.stringify(loadedManifest.raw, null, 2) + '\n';
+    const allCached = results.every((r) => r.status === 'cached');
+    let alreadyIdentical = false;
+    if (allCached && fs.existsSync(cachedManifest)) {
+      try {
+        alreadyIdentical = fs.readFileSync(cachedManifest, 'utf8') === serialized;
+      } catch {
+        alreadyIdentical = false;
+      }
+    }
+    if (!alreadyIdentical) {
+      fs.mkdirSync(modelsDir, { recursive: true });
+      fs.writeFileSync(cachedManifest, serialized, { encoding: 'utf8', mode: 0o644 });
+      fs.chmodSync(cachedManifest, 0o644);
+    }
   }
 
   return { ok: true, dryRun: false, endpoint, repo, revision, modelsDir, files: results };

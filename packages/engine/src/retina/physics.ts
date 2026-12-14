@@ -1138,7 +1138,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
   const dpr = (opts.dpr && opts.dpr > 0) ? opts.dpr : 1;
   const scrollX = opts.scrollX ?? 0;
   const scrollY = opts.scrollY ?? 0;
-  const maxAtomes = opts.maxAtomes ?? 1000;
+  const maxAtomes = opts.maxAtomes ?? 512;
   const listeners = opts.listenerBackendIds;
 
   const s = snap as { strings?: unknown[]; documents?: unknown[] };
@@ -1661,13 +1661,13 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     const vis = styleAt(ni, 1);
     if (disp === 'none' || vis === 'hidden' || vis === 'collapse') return 'css_hidden';
     const opLocal = effOpacity(ni);
-    if (opLocal < 0.08) return 'low_opacity';
+    if (opLocal < 0.14) return 'low_opacity';
     const ancReason = ancestorVisualHideReason(ni);
     if (ancReason) return ancReason;
     const rawFs = styleAt(ni, 6);
     if (rawFs) {
       const fs = pxNum(rawFs);
-      if (fs < 4) return 'micro_font';
+      if (fs < 6) return 'micro_font';
     }
     if (isTextIndentOffscreen(styleAt(ni, 29))) return 'text_indent_offscreen';
     const rLocal = niRect.get(ni);
@@ -1690,7 +1690,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     if (rawFill) {
       const fgR = parseCssColorOrNull(rawFill);
       if (fgR !== null) {
-        if (fgR[3] < 0.08) return 'transparent_color';
+        if (fgR[3] < 0.14) return 'transparent_color';
         const bgC = effBg(ni);
         const blend = (styleAt(ni, 32) || '').trim().toLowerCase();
         if (blend && blend !== 'normal') {
@@ -2160,7 +2160,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
 
     if (ctx.depth === 0) {
       if (docRect[0] + docRect[2] > docWidth && docRect[0] + docRect[2] < 8000) docWidth = Math.ceil(docRect[0] + docRect[2]);
-      if (docRect[1] + docRect[3] > docHeight && docRect[1] + docRect[3] < 40000) docHeight = Math.ceil(docRect[1] + docRect[3]);
+      if (docRect[1] + docRect[3] > docHeight && docRect[1] + docRect[3] < 250000) docHeight = Math.ceil(docRect[1] + docRect[3]);
     }
 
     const fixedOrSticky = fixedRootId > 0 || position === 'fixed' || position === 'sticky';
@@ -2371,7 +2371,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
         Boolean(attrs['aria-label'] || attrs.title || attrs['data-placeholder']) &&
         (sanHint.clean.length > 64 || /[.!?]\s+\S/.test(sanHint.clean)));
     if (isAriaProseAbuse) recordHidden(docKey, ni, 'hidden_aria_prose');
-    const nameHintLimit = tag === 'IMG' ? (docRect[2] >= 48 && docRect[3] >= 48 ? 160 : 40) : isValidVideoMedia ? 400 : 160;
+    const nameHintLimit = tag === 'IMG' ? (docRect[2] >= 48 && docRect[3] >= 48 ? 400 : 40) : 400;
     const cleanedHint = tag === 'IMG' ? sanHint.clean.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim() : sanHint.clean;
     const nameHint = isAriaProseAbuse ? '' : cleanedHint.slice(0, nameHintLimit);
     const hrefRaw = (attrs.href || '').trim();
@@ -3553,6 +3553,8 @@ function calculerOcclusion2D(
     let bestRatio = 0;
     let bestOcc: BoiteVisuelle | null = null;
     for (const occ of occluders) {
+      // A scrim wrapper must never occlude its own descendant dialog rendered after it in the same fixed root
+      if (occ.isScrim && a.fixedRootId > 0 && a.fixedRootId === occ.fixedRootId && a.paintOrder >= occ.paintOrder) continue;
       // Un occulteur ne recouvre que ce qui est DESSOUS (plan Z strictement inférieur, ou même plan avec paintOrder strictement inférieur et autre calque fixe)
       if (occ.zPlane < a.zPlane) continue;
       if (occ.zPlane === a.zPlane) {
