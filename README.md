@@ -195,7 +195,7 @@ Full scorecard, tracked screenshot-backed exclusion proofs (`28/28` PNGs in [`be
 
 ### 3. `Magnitude-WebVoyager` (150 Stratified Tasks · All 15 Live Websites · Blind Multimodal `claude-sonnet-5-5` Judge)
 
-![Magnitude-WebVoyager (150 Tasks) — Higher Success, Half the Tokens, Half the Bill](./docs/assets/06-webvoyager-150-cost.png)
+![Magnitude-WebVoyager (150 Tasks) — Same Tasks, 39% Fewer Tokens, 1.56× Cheaper per Success](./docs/assets/06-webvoyager-150-cost.png)
 
 | System & Runner Backend | Agent LLM | Raw All-Tasks `[95% CI]` | Accessible-Web *(Excl. Verified Anti-Bot)* | Avg Tokens | **Cost-of-Pass (Raw / Acc.)** | P50 / P90 Latency |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
