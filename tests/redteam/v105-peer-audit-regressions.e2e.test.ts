@@ -411,12 +411,13 @@ test('Step 6 E2E: .webmcp fail-closed integrity, Ed25519 overlay & CLI/MCP pinni
   const server = http.createServer((req, res) => {
     const p = (req.url || '/').split('?')[0];
     if (p === '/slow-a' || p === '/slow-b') {
+      const branchLabel = p === '/slow-a' ? 'BranchA' : 'BranchB';
       inflightSlow += 1;
       peakInflightSlow = Math.max(peakInflightSlow, inflightSlow);
       setTimeout(() => {
         inflightSlow -= 1;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(`<!doctype html><html><head><title>${p === '/slow-a' ? 'BranchA' : 'BranchB'}</title></head><body><h1>${p}</h1></body></html>`);
+        res.end(`<!doctype html><html><head><title>${branchLabel}</title></head><body><h1>${branchLabel}</h1></body></html>`);
       }, 350);
       return;
     }

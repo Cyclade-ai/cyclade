@@ -240,7 +240,7 @@ function loadTrustedPublicKeysFromSpec(spec) {
   const keys = [];
   for (const part of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
     if (!fs.existsSync(part)) {
-      throw new Error(`--trusted-webmcp-keys path not found: "${part}"`);
+      throw new Error('--trusted-webmcp-keys path not found.');
     }
     const st = fs.statSync(part);
     if (st.isDirectory()) {

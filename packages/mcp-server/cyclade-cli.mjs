@@ -65,7 +65,7 @@ function loadTrustedPublicKeysFromSpec(spec, contextLabel) {
   const keys = [];
   for (const part of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
     if (!fs.existsSync(part)) {
-      console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys path not found: "${part}"`);
+      console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys path not found.`);
       process.exit(1);
     }
     const st = fs.statSync(part);
@@ -79,7 +79,7 @@ function loadTrustedPublicKeysFromSpec(spec, contextLabel) {
     }
   }
   if (keys.length === 0) {
-    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys contained no .pem/.pub files: "${raw}"`);
+    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys contained no .pem/.pub files.`);
     process.exit(1);
   }
   return keys;
