@@ -192,7 +192,7 @@ async function startFixtureServer(): Promise<{
       return;
     }
     if (u.pathname === '/mcp-portal') {
-      const q = (u.searchParams.get('q') || '').trim();
+      const q = (u.searchParams.get('q') || '').trim().replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] ?? c));
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><html><head><meta charset="utf-8"><title>MCP Regression Portal</title>
 <style>

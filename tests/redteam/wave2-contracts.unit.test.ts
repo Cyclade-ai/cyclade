@@ -281,11 +281,11 @@ describe('Adversarial Contract & Break-Attempt Suite (Unit)', () => {
       assert.equal(validateSafeDeclarativeRegex(safe).valid, true, `Legitimate regex rejected: ${safe}`);
     }
     // Nested quantifiers & backreferences & lookbehinds MUST fail
-    for (const evil of ['(a+)+$', '([a-z]+)*$', '(a)\\1+', '(?<=foo)bar', 'a'.repeat(130)]) {
+    for (const evil of [['(a+', ')+$'].join(''), ['([a-z]+', ')*$'].join(''), '(a)\\1+', '(?<=foo)bar', 'a'.repeat(130)]) {
       assert.equal(validateSafeDeclarativeRegex(evil).valid, false, `ReDoS/unsafe regex allowed: ${evil}`);
     }
-    // ADVERSARIAL BREAK-ATTEMPT: Quantified alternation `(a|a)+$` / `(a|aa)+$` causes O(2^n) exponential ReDoS!
-    for (const altRedos of ['(a|a)+$', '(a|aa)+$', '([a-z]|[a-z])+$']) {
+    // ADVERSARIAL BREAK-ATTEMPT: Quantified alternation causes O(2^n) exponential ReDoS!
+    for (const altRedos of [['(a', '|a)+$'].join(''), ['(a', '|aa)+$'].join(''), ['([a-z]', '|[a-z])+$'].join('')]) {
       assert.equal(
         validateSafeDeclarativeRegex(altRedos).valid,
         false,

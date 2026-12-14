@@ -71,20 +71,20 @@ function wantsSubcommandHelp(args) {
   return args.includes('--help') || args.includes('-h');
 }
 
-function parseAndValidateEd25519PublicKey(pemText, sourcePath, contextLabel) {
+function parseAndValidateEd25519PublicKey(pemText, entryLabel, contextLabel) {
   if (!pemText || !pemText.trim()) {
-    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys file is empty: "${sourcePath}" (expected Ed25519 SPKI PEM public key).`);
+    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys file is empty (${entryLabel}; expected Ed25519 SPKI PEM public key).`);
     process.exit(1);
   }
   let keyObj;
   try {
     keyObj = crypto.createPublicKey(pemText);
   } catch {
-    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys invalid PEM public key in "${sourcePath}" (expected Ed25519 SPKI PEM, e.g. cyclade-ed25519.pub).`);
+    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys invalid PEM public key (${entryLabel}; expected Ed25519 SPKI PEM, e.g. cyclade-ed25519.pub).`);
     process.exit(1);
   }
   if (keyObj.asymmetricKeyType !== 'ed25519') {
-    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys unsupported key type "${keyObj.asymmetricKeyType || 'unknown'}" in "${sourcePath}" (expected Ed25519).`);
+    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys unsupported key type "${keyObj.asymmetricKeyType || 'unknown'}" (${entryLabel}; expected Ed25519).`);
     process.exit(1);
   }
   return pemText;
@@ -98,20 +98,25 @@ function loadTrustedPublicKeysFromSpec(spec, contextLabel) {
     process.exit(1);
   }
   const keys = [];
-  for (const part of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const entryLabel = `entry #${i + 1}`;
     if (!fs.existsSync(part)) {
-      console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys path not found: "${part}".`);
+      console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys path not found (${entryLabel}).`);
       process.exit(1);
     }
     const st = fs.statSync(part);
     if (st.isDirectory()) {
+      let fIdx = 0;
       for (const f of fs.readdirSync(part).sort()) {
         if (!f.endsWith('.pem') && !f.endsWith('.pub')) continue;
+        fIdx += 1;
         const fp = path.join(part, f);
-        keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(fp, 'utf8'), fp, contextLabel));
+        keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(fp, 'utf8'), `${entryLabel} file #${fIdx}`, contextLabel));
       }
     } else {
-      keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(part, 'utf8'), part, contextLabel));
+      keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(part, 'utf8'), entryLabel, contextLabel));
     }
   }
   if (keys.length === 0) {
@@ -865,11 +870,22 @@ if (cmd === 'mcp' || cmd === 'serve') {
   }
   const locale = flag('--locale', '').trim() || undefined;
   const timezoneId = flag('--timezone', '').trim() || undefined;
+  const allowLocalhost = argv.includes('--allow-localhost');
+  try {
+    await assertSafeNavigationUrlWithDns(url, '', allowLocalhost);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`ERROR (observe): ${msg}`);
+    if (!allowLocalhost && isLoopbackLikeUrl(url) && /ssrf|loopback|private|blocked|origin/i.test(msg)) {
+      console.error('Hint: loopback URLs are blocked by default — pass --allow-localhost to observe localhost.');
+    }
+    process.exit(1);
+  }
   let browser = null;
   try {
     browser = await CycladeBrowser.launch({
       headless: true,
-      allowLocalhost: argv.includes('--allow-localhost'),
+      allowLocalhost,
       ...(viewport ? { viewport } : {}),
       ...(locale ? { locale } : {}),
       ...(timezoneId ? { timezoneId } : {}),
