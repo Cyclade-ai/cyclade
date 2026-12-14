@@ -11,10 +11,11 @@ import { enjeuDuGeste } from '@cyclade/shared-types';
 import type { CycladePage } from '../browser/browser';
 import type { CycladeWorld } from '../brain/world';
 import { CommitGateError, evaluateEffectiveCommitGuard, evaluateFormSubmitCommitGuard } from '../hands/hands';
-import { resolveSemanticAnchor, type HealRequest } from './anchor-resolver';
+import { matchesRoleGroup, resolveSemanticAnchor, type HealRequest } from './anchor-resolver';
 import {
   computeWebMcpIntegrity,
   isUrlConfinedToOrigins,
+  verifyWebMcpPatchOverlay,
   verifyWebMcpSignature,
   type SemanticAnchor,
   type WebMcpExtractStep,
@@ -28,7 +29,7 @@ export interface WebMcpReplayContext {
   page: CycladePage;
   confirmCommit?: boolean;
   allowLocalhost?: boolean;
-  /** When `true`, fail closed unless `doc.integrity` is present and matches SHA-256 of canonical doc. */
+  /** Verify SHA-256 `doc.integrity` fail-closed (default `true`; pass `false` explicitly for unsigned in-memory fixtures). */
   verifyIntegrity?: boolean;
   /** Optional trusted Ed25519 publisher public keys (PEM); when non-empty, require a valid signature. */
   trustedPublicKeys?: string[];
@@ -188,6 +189,7 @@ function runExtractStep(step: WebMcpExtractStep, world: CycladeWorld, page: Cycl
             const t = nd.atom.texte.trim();
             if (!t) return false;
             if (src.role40 && nd.role40 !== src.role40) return false;
+            if (src.roleGroup && !matchesRoleGroup(nd.role40, src.roleGroup)) return false;
             if (wantLbl && !t.toLowerCase().includes(wantLbl) && !world.labelOf(nd.idx).toLowerCase().includes(wantLbl)) {
               return false;
             }
@@ -279,8 +281,8 @@ export async function executeWebMcpTool(
     };
   }
 
-  // Optional fail-closed SHA-256 integrity & Ed25519 signature verification (always enabled by CLI/MCP/Registry)
-  if (ctx.verifyIntegrity) {
+  // Fail-closed SHA-256 integrity & Ed25519 signature verification (default ON unless verifyIntegrity: false)
+  if (ctx.verifyIntegrity !== false) {
     if (!doc.integrity || doc.integrity !== computeWebMcpIntegrity(doc)) {
       return {
         ok: false,
@@ -314,6 +316,48 @@ export async function executeWebMcpTool(
         error: `Refused to execute "${doc.id}/${toolName}": missing or untrusted Ed25519 signature`,
       };
     }
+  }
+
+  // Validate Vitesse 3 `.patch.json` overlay binding (`targetId` + `targetIntegrity === doc.integrity`)
+  // and require a valid Ed25519 overlay signature whenever pinned `trustedPublicKeys` are configured.
+  let activeOverlay: WebMcpPatchOverlay | null = null;
+  if (ctx.patchOverlay) {
+    const ov = ctx.patchOverlay;
+    const integrityMatches = Boolean(doc.integrity && ov.targetIntegrity && ov.targetIntegrity === doc.integrity);
+    if (ov.targetId !== doc.id || !integrityMatches) {
+      return {
+        ok: false,
+        status: 'error',
+        speed: 2,
+        siteId: doc.id,
+        toolName,
+        outputs: {},
+        steps: [],
+        elapsedMs: Date.now() - t0,
+        llmTokens: 0,
+        url: '',
+        error: `Refused to apply patch overlay for "${doc.id}/${toolName}": targetId or targetIntegrity mismatch`,
+      };
+    }
+    if (ctx.trustedPublicKeys && ctx.trustedPublicKeys.length > 0) {
+      const ovSigOk = ctx.trustedPublicKeys.some((pk) => verifyWebMcpPatchOverlay(ov, pk).valid);
+      if (!ovSigOk) {
+        return {
+          ok: false,
+          status: 'error',
+          speed: 2,
+          siteId: doc.id,
+          toolName,
+          outputs: {},
+          steps: [],
+          elapsedMs: Date.now() - t0,
+          llmTokens: 0,
+          url: '',
+          error: `Refused to apply unsigned or untrusted patch overlay for "${doc.id}/${toolName}" under pinned trustedPublicKeys`,
+        };
+      }
+    }
+    activeOverlay = ov;
   }
 
   const args: Record<string, unknown> = { ...(rawArgs || {}) };
@@ -520,7 +564,7 @@ export async function executeWebMcpTool(
     // 2) Exécution des étapes déclaratives Vitesse 2 (0 LLM)
     for (const step of tool.steps) {
       const tStep = Date.now();
-      const patch = ctx.patchOverlay?.anchorPatches?.[`${toolName}:${step.id}`];
+      const patch = activeOverlay?.anchorPatches?.[`${toolName}:${step.id}`];
 
       if (step.kind === 'wait') {
         obs = await page.wait(step.ms);
@@ -704,7 +748,7 @@ export async function executeWebMcpTool(
         for (let fi = 0; fi < step.fields.length; fi++) {
           const f = step.fields[fi];
           const fieldPatch =
-            ctx.patchOverlay?.anchorPatches?.[`${toolName}:${step.id}:${fi}`] ??
+            activeOverlay?.anchorPatches?.[`${toolName}:${step.id}:${fi}`] ??
             (step.fields.length === 1 ? patch : undefined);
           const anchor = mergeAnchorPatch(f.anchor, fieldPatch, args, secrets);
           const r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor));

@@ -260,6 +260,8 @@ export interface WebMcpPatchOverlay {
   updatedAt: string;
   /** Remplacements d'ancres sémantiques indexés par `<toolName>:<stepId>` (ou `<toolName>:<stepId>:<fieldIdx>`). */
   anchorPatches: Record<string, Partial<SemanticAnchor>>;
+  /** Optional Ed25519 signature required when executing under pinned `trustedPublicKeys`. */
+  signature?: WebMcpPublisherSignature;
 }
 
 // ── Validateur Zero-Trust & Sanitizer de secrets ───────────────────────────
@@ -293,9 +295,15 @@ const FORBIDDEN_CODE_PATTERNS: RegExp[] = [
 
 const SECRET_PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'openai/anthropic_api_key', re: /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/ },
+  { name: 'stripe_secret_key', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/ },
+  { name: 'stripe_webhook_secret', re: /\bwhsec_[A-Za-z0-9]{20,}\b/ },
   { name: 'github_token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
+  { name: 'gitlab_token', re: /\bglpat-[A-Za-z0-9_-]{20,}\b/ },
+  { name: 'npm_token', re: /\bnpm_[A-Za-z0-9]{30,}\b/ },
   { name: 'slack_token', re: /\bxox[baprs]-[A-Za-z0-9-]{14,}\b/ },
   { name: 'aws_access_key', re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: 'google_api_key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: 'sendgrid_api_key', re: /\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\b/ },
   { name: 'bearer_jwt', re: /\bBearer\s+[A-Za-z0-9._-]{24,}\b/i },
   { name: 'jwt_raw', re: /\beyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/ },
   { name: 'private_key_pem', re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
@@ -419,6 +427,64 @@ export function verifyWebMcpSignature(
       signatureOk: false,
       reason: err instanceof Error ? err.message : 'verify_error',
     };
+  }
+}
+
+/** Signs a Vitesse 3 `.patch.json` overlay with Ed25519 so pinned-key hosts can safely accept audited overlays. */
+export function signWebMcpPatchOverlay(
+  overlay: WebMcpPatchOverlay,
+  privateKeyPem: string,
+  meta?: string | { publisher?: string; keyId?: string },
+): WebMcpPatchOverlay {
+  const normMeta = typeof meta === 'string' ? { publisher: meta } : meta;
+  const signedAt = new Date().toISOString();
+  const payload = stableStringify({
+    targetId: overlay.targetId,
+    targetIntegrity: overlay.targetIntegrity ?? '',
+    anchorPatches: overlay.anchorPatches,
+    publisher: normMeta?.publisher ?? '',
+    keyId: normMeta?.keyId ?? '',
+    signedAt,
+  });
+  const sig = crypto.sign(null, Buffer.from(payload, 'utf8'), privateKeyPem).toString('base64');
+  return {
+    ...overlay,
+    signature: {
+      alg: 'Ed25519',
+      ...(normMeta?.publisher ? { publisher: normMeta.publisher } : {}),
+      ...(normMeta?.keyId ? { keyId: normMeta.keyId } : {}),
+      signedAt,
+      sig,
+    },
+  };
+}
+
+/** Verifies an Ed25519 signature on a Vitesse 3 `.patch.json` overlay. */
+export function verifyWebMcpPatchOverlay(
+  overlay: WebMcpPatchOverlay,
+  publicKeyPem: string,
+): { valid: boolean; publisher?: string; reason?: string } {
+  const s = overlay?.signature;
+  if (!s || s.alg !== 'Ed25519' || !s.sig) {
+    return { valid: false, reason: 'missing_overlay_signature' };
+  }
+  try {
+    const payload = stableStringify({
+      targetId: overlay.targetId,
+      targetIntegrity: overlay.targetIntegrity ?? '',
+      anchorPatches: overlay.anchorPatches,
+      publisher: s.publisher ?? '',
+      keyId: s.keyId ?? '',
+      signedAt: s.signedAt,
+    });
+    const ok = crypto.verify(null, Buffer.from(payload, 'utf8'), publicKeyPem, Buffer.from(s.sig, 'base64'));
+    return {
+      valid: ok,
+      ...(s.publisher ? { publisher: s.publisher } : {}),
+      ...(!ok ? { reason: 'invalid_overlay_signature' } : {}),
+    };
+  } catch (err) {
+    return { valid: false, reason: err instanceof Error ? err.message : 'verify_overlay_error' };
   }
 }
 
@@ -627,10 +693,11 @@ export function validateWebMcpDocument(raw: unknown, opts?: ValidationOptions): 
             if (typeof st.maxItems === 'number' && st.maxItems > 50) {
               errors.push(`${trail}[${i}] forEach maxItems (${st.maxItems}) exceeds limit 50`);
             }
-            if (!Array.isArray(st.do)) {
-              errors.push(`${trail}[${i}] forEach step requires a "do" steps array`);
+            const bodyArr = Array.isArray(st.steps) ? st.steps : Array.isArray(st.do) ? st.do : null;
+            if (!bodyArr) {
+              errors.push(`${trail}[${i}] forEach step requires a "steps" (or legacy "do") steps array`);
             } else {
-              checkFlowSteps(st.do, `${trail}[${i}].do`);
+              checkFlowSteps(bodyArr, `${trail}[${i}].${Array.isArray(st.steps) ? 'steps' : 'do'}`);
             }
           }
         }
@@ -711,6 +778,7 @@ export class WebMcpRegistry {
   private readonly allowUnsigned: boolean;
   private readonly trustedPublicKeys?: string[];
   private readonly sites = new Map<string, { filePath: string; doc: WebMcpSiteDocument }>();
+  private readonly flows = new Map<string, { filePath: string; doc: WebMcpFlowDocument }>();
   private readonly patches = new Map<string, WebMcpPatchOverlay>();
 
   constructor(opts?: {
@@ -737,8 +805,9 @@ export class WebMcpRegistry {
   reload(opts?: {
     allowUnsigned?: boolean;
     trustedPublicKeys?: string[];
-  }): { loadedSites: number; loadedTools: number; errors: Array<{ file: string; errors: string[] }> } {
+  }): { loadedSites: number; loadedTools: number; loadedFlows: number; errors: Array<{ file: string; errors: string[] }> } {
     this.sites.clear();
+    this.flows.clear();
     this.patches.clear();
     const errors: Array<{ file: string; errors: string[] }> = [];
     const allowUnsigned = opts?.allowUnsigned ?? this.allowUnsigned;
@@ -768,6 +837,16 @@ export class WebMcpRegistry {
               continue;
             }
             this.sites.set(parsed.id, { filePath: fp, doc: parsed as WebMcpSiteDocument });
+          } else if (parsed.kind === 'flow') {
+            const existingFlow = this.flows.get(parsed.id);
+            if (existingFlow) {
+              errors.push({
+                file: fp,
+                errors: [`Duplicate flow id "${parsed.id}" (already loaded from ${path.basename(existingFlow.filePath)})`],
+              });
+              continue;
+            }
+            this.flows.set(parsed.id, { filePath: fp, doc: parsed as WebMcpFlowDocument });
           }
         } catch (err) {
           errors.push({ file: fp, errors: [String(err)] });
@@ -793,12 +872,57 @@ export class WebMcpRegistry {
     return {
       loadedSites: this.sites.size,
       loadedTools: this.listTools().length,
+      loadedFlows: this.flows.size,
       errors,
     };
   }
 
   getSite(siteId: string): WebMcpSiteDocument | null {
     return this.sites.get(siteId)?.doc ?? null;
+  }
+
+  getFlow(flowIdOrName: string): WebMcpFlowDocument | null {
+    const direct = this.flows.get(flowIdOrName);
+    if (direct) return direct.doc;
+    const needle = flowIdOrName.trim().toLowerCase();
+    for (const { doc } of this.flows.values()) {
+      if (doc.id.toLowerCase() === needle || (doc.name && doc.name.toLowerCase() === needle)) return doc;
+    }
+    return null;
+  }
+
+  listFlows(opts?: { query?: string; limit?: number }): Array<{
+    id: string;
+    name: string;
+    title?: string;
+    description: string;
+    filePath: string;
+    doc: WebMcpFlowDocument;
+  }> {
+    const q = (opts?.query || '').trim().toLowerCase();
+    const out: Array<{
+      id: string;
+      name: string;
+      title?: string;
+      description: string;
+      filePath: string;
+      doc: WebMcpFlowDocument;
+    }> = [];
+    for (const { filePath, doc } of this.flows.values()) {
+      if (q) {
+        const hay = `${doc.id} ${doc.name || ''} ${doc.title || ''} ${doc.description || ''}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      out.push({
+        id: doc.id,
+        name: doc.name || doc.id,
+        ...(doc.title ? { title: doc.title } : {}),
+        description: doc.description || '',
+        filePath,
+        doc,
+      });
+    }
+    return opts?.limit ? out.slice(0, opts.limit) : out;
   }
 
   findSiteByOrigin(urlOrOrigin: string): WebMcpSiteDocument | null {

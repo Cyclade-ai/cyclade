@@ -458,7 +458,7 @@ export function compileTraceToWebMcp(
     if (isSensitiveFieldLabel(k)) continue; // Les secrets passent par {{secret:alias}}, jamais par inputSchema en clair
     inputProperties[k] = {
       type: inferJsonSchemaType(v),
-      description: `Paramètre "${k}"`,
+      description: `Parameter "${k}"`,
     };
     if (matchedInputKeys.has(k)) requiredInputs.push(k);
   }

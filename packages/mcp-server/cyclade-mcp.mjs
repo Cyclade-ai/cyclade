@@ -37,6 +37,7 @@ const {
   executeWebMcpFlow,
   validateWebMcpDocument,
   assertSafeNavigationUrl,
+  redactTaintedText,
 } = require('@cyclade/engine');
 const { findChromiumBinary } = require('@cyclade/cdp-core');
 
@@ -54,22 +55,22 @@ function parseFlag(argv, name, fallback = '') {
 export const TOOLS = [
   {
     name: 'observe',
-    description: 'Read viewport as Cyclade-1D.',
+    description: 'Read viewport (1D).',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'goto',
-    description: 'Navigate to http(s) URL.',
+    description: 'Go to http(s) URL.',
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
   },
   {
     name: 'click',
-    description: 'Click @id or label/icon (host-gated).',
+    description: 'Click @id or label/icon.',
     inputSchema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] },
   },
   {
     name: 'type',
-    description: 'Type into @id or slider (submit=Enter).',
+    description: 'Type into @id/slider.',
     inputSchema: {
       type: 'object',
       properties: { target: { type: 'string' }, text: { type: 'string' }, submit: { type: 'boolean' } },
@@ -78,7 +79,7 @@ export const TOOLS = [
   },
   {
     name: 'select',
-    description: 'Select option in <select>/combobox @id.',
+    description: 'Select option in @id.',
     inputSchema: {
       type: 'object',
       properties: { target: { type: 'string' }, option: { type: 'string' } },
@@ -87,7 +88,7 @@ export const TOOLS = [
   },
   {
     name: 'toggle',
-    description: 'Toggle checkbox/radio/switch @id.',
+    description: 'Toggle check/radio/switch.',
     inputSchema: {
       type: 'object',
       properties: { target: { type: 'string' }, checked: { type: 'boolean' } },
@@ -96,12 +97,12 @@ export const TOOLS = [
   },
   {
     name: 'press',
-    description: 'Press key (Enter, Escape, Tab).',
+    description: 'Press key (Enter/Esc/Tab).',
     inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
   },
   {
     name: 'scroll',
-    description: 'Scroll (direction, pages 1-3, or to_y).',
+    description: 'Scroll dir, pages, or to_y.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -113,7 +114,7 @@ export const TOOLS = [
   },
   {
     name: 'find',
-    description: 'Find visible text, jump to #occurrence.',
+    description: 'Find text, jump #occ.',
     inputSchema: {
       type: 'object',
       properties: { query: { type: 'string' }, occurrence: { type: 'number' } },
@@ -122,7 +123,7 @@ export const TOOLS = [
   },
   {
     name: 'set_viewport',
-    description: 'Resize viewport (width, height, mobile).',
+    description: 'Resize viewport.',
     inputSchema: {
       type: 'object',
       properties: { width: { type: 'number' }, height: { type: 'number' }, mobile: { type: 'boolean' } },
@@ -136,7 +137,7 @@ export const TOOLS = [
   },
   {
     name: 'wait',
-    description: 'Wait 500-6000ms if LOADING.',
+    description: 'Wait 500-6000ms.',
     inputSchema: { type: 'object', properties: { ms: { type: 'number' } } },
   },
   {
@@ -152,7 +153,12 @@ export const TOOLS = [
     description: 'Read JSON API responses.',
     inputSchema: {
       type: 'object',
-      properties: { limit: { type: 'number' }, errors_only: { type: 'boolean' } },
+      properties: {
+        limit: { type: 'number' },
+        errors_only: { type: 'boolean' },
+        url_contains: { type: 'string' },
+        max_body_chars: { type: 'number' },
+      },
     },
   },
   {
@@ -211,8 +217,11 @@ function extractWorldMeta(world, engine) {
   };
 }
 
-function verifyDocumentIntegrity(doc, requireIntegrity = true) {
-  const check = validateWebMcpDocument(doc, { requireIntegrity });
+function verifyDocumentIntegrity(doc, requireIntegrity = true, trustedPublicKeys = undefined) {
+  const check = validateWebMcpDocument(doc, {
+    requireIntegrity,
+    ...(trustedPublicKeys && trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
+  });
   if (!check.valid) {
     return { ok: false, error: `Invalid .webmcp document: ${check.errors.join('; ')}` };
   }
@@ -225,6 +234,27 @@ function verifyDocumentIntegrity(doc, requireIntegrity = true) {
   return { ok: true };
 }
 
+function loadTrustedPublicKeysFromSpec(spec) {
+  const raw = String(spec || '').trim();
+  if (!raw) return undefined;
+  const keys = [];
+  for (const part of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    if (!fs.existsSync(part)) {
+      throw new Error(`--trusted-webmcp-keys path not found: "${part}"`);
+    }
+    const st = fs.statSync(part);
+    if (st.isDirectory()) {
+      for (const f of fs.readdirSync(part).sort()) {
+        if (!f.endsWith('.pem') && !f.endsWith('.pub')) continue;
+        keys.push(fs.readFileSync(path.join(part, f), 'utf8'));
+      }
+    } else {
+      keys.push(fs.readFileSync(part, 'utf8'));
+    }
+  }
+  return keys.length > 0 ? keys : undefined;
+}
+
 function isLoopbackUrl(urlStr) {
   try {
     const h = new URL(String(urlStr || '')).hostname.toLowerCase();
@@ -234,9 +264,13 @@ function isLoopbackUrl(urlStr) {
   }
 }
 
-function loadRegisteredFlow(registry, nameOrId) {
+function loadRegisteredFlow(registry, nameOrId, requireIntegrity = true, trustedPublicKeys = undefined) {
   const safeId = String(nameOrId || '').trim();
   if (!safeId || safeId.includes('/') || safeId.includes('\\') || safeId.includes('..') || safeId.includes('\0')) return null;
+  if (typeof registry.getFlow === 'function') {
+    const fromReg = registry.getFlow(safeId);
+    if (fromReg && verifyDocumentIntegrity(fromReg, requireIntegrity, trustedPublicKeys).ok) return fromReg;
+  }
   if (!fs.existsSync(registry.webmcpDir)) return null;
   const candidates = [
     path.join(registry.webmcpDir, `${safeId}.webmcp`),
@@ -248,7 +282,7 @@ function loadRegisteredFlow(registry, nameOrId) {
     try {
       const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
       if (parsed?.kind === 'flow') {
-        const check = verifyDocumentIntegrity(parsed);
+        const check = verifyDocumentIntegrity(parsed, requireIntegrity, trustedPublicKeys);
         if (check.ok) return parsed;
       }
     } catch {}
@@ -287,6 +321,9 @@ export function createCycladeMcpController(options = {}) {
   const allowCommit = Boolean(options.allowCommit);
   const allowCommitLocalhost = Boolean(options.allowCommitLocalhost);
   const allowUnsignedWebMcp = Boolean(options.allowUnsignedWebMcp);
+  const trustedPublicKeys = Array.isArray(options.trustedPublicKeys) && options.trustedPublicKeys.length > 0
+    ? options.trustedPublicKeys
+    : undefined;
   const commitGateUi = Boolean(options.commitGateUi);
   const allowWebMcpWrite = Boolean(options.allowWebMcpWrite);
   const locale = typeof options.locale === 'string' && options.locale.trim() ? options.locale.trim() : undefined;
@@ -301,6 +338,7 @@ export function createCycladeMcpController(options = {}) {
     ...(options.webmcpDir ? { webmcpDir: options.webmcpDir } : {}),
     ...(options.overlaysDir ? { overlaysDir: options.overlaysDir } : {}),
     allowUnsigned: allowUnsignedWebMcp,
+    ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
   });
 
   let browser = null;
@@ -502,11 +540,19 @@ export function createCycladeMcpController(options = {}) {
             query: typeof args.query === 'string' && args.query.trim() ? args.query.trim() : undefined,
             limit,
           })
-          .filter((t) => verifyDocumentIntegrity(t.doc).ok);
+          .filter((t) => verifyDocumentIntegrity(t.doc, !allowUnsignedWebMcp, trustedPublicKeys).ok);
+        const flows = (typeof registry.listFlows === 'function'
+          ? registry.listFlows({
+              query: typeof args.query === 'string' && args.query.trim() ? args.query.trim() : undefined,
+              limit,
+            })
+          : []
+        ).filter((f) => verifyDocumentIntegrity(f.doc, !allowUnsignedWebMcp, trustedPublicKeys).ok);
         const payload = {
           webmcpDir: registry.webmcpDir,
           loadedSites: loaded.loadedSites,
           loadedTools: items.length,
+          loadedFlows: flows.length,
           tools: items.map((t) => ({
             ref: t.ref,
             mcpName: t.mcpName,
@@ -518,6 +564,12 @@ export function createCycladeMcpController(options = {}) {
             readOnlyHint: Boolean(t.tool.annotations?.readOnlyHint),
             destructiveHint: Boolean(t.tool.annotations?.destructiveHint),
             inputSchema: t.tool.inputSchema,
+          })),
+          flows: flows.map((f) => ({
+            id: f.id,
+            name: f.name,
+            description: f.description,
+            inputSchema: f.doc.inputSchema,
           })),
         };
         return { isError: false, content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
@@ -752,17 +804,66 @@ export function createCycladeMcpController(options = {}) {
           if (wantLevel) {
             entries = entries.filter((e) => String(e.level || '').toLowerCase() === wantLevel);
           }
+          const tainted = typeof pg.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
+          let outText = JSON.stringify(entries.slice(-limit), null, 2);
+          if (tainted && tainted.size > 0 && typeof redactTaintedText === 'function') {
+            outText = redactTaintedText(outText, tainted);
+          }
           return {
             isError: false,
-            content: [{ type: 'text', text: JSON.stringify(entries.slice(-limit), null, 2) }],
+            content: [{ type: 'text', text: outText }],
           };
         } else if (name === 'network') {
           const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.min(100, Math.max(1, Math.round(args.limit))) : 20;
           const onlyErrors = Boolean(args.errors_only);
-          const entries = pg.networkJson(limit, { onlyErrors });
+          const urlFilter = typeof args.url_contains === 'string' ? args.url_contains.trim().toLowerCase() : '';
+          const maxBodyChars =
+            typeof args.max_body_chars === 'number' && Number.isFinite(args.max_body_chars)
+              ? Math.min(16_384, Math.max(256, Math.round(args.max_body_chars)))
+              : 4_096;
+          const MAX_TOTAL_CHARS = 24_000;
+          let entries = pg.networkJson(urlFilter ? 100 : limit, { onlyErrors });
+          if (urlFilter) {
+            entries = entries.filter((e) => String(e.url || '').toLowerCase().includes(urlFilter)).slice(-limit);
+          }
+          const tainted = typeof pg.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
+          const bounded = entries.map((e) => {
+            let rawData = '';
+            try {
+              rawData = JSON.stringify(e.data);
+            } catch {
+              rawData = String(e.data ?? '');
+            }
+            if (tainted && tainted.size > 0 && typeof redactTaintedText === 'function') {
+              rawData = redactTaintedText(rawData, tainted);
+            }
+            if (rawData.length > maxBodyChars) {
+              return {
+                ...e,
+                data: {
+                  _truncated: true,
+                  originalBytes: Buffer.byteLength(rawData, 'utf8'),
+                  preview: rawData.slice(0, maxBodyChars),
+                },
+              };
+            }
+            if (tainted && tainted.size > 0) {
+              try {
+                return { ...e, data: JSON.parse(rawData) };
+              } catch {
+                return { ...e, data: rawData };
+              }
+            }
+            return e;
+          });
+          let outText = JSON.stringify(bounded, null, 2);
+          if (outText.length > MAX_TOTAL_CHARS) {
+            const totalBytes = Buffer.byteLength(outText, 'utf8');
+            outText = outText.slice(0, MAX_TOTAL_CHARS - 120) + `\n... [truncated at ${MAX_TOTAL_CHARS} chars (original ${totalBytes} bytes) — narrow with url_contains or lower limit/max_body_chars]`;
+          }
           return {
             isError: false,
-            content: [{ type: 'text', text: JSON.stringify(entries, null, 2) }],
+            content: [{ type: 'text', text: outText }],
           };
         } else if (name === 'webmcp_run') {
           const ref = String(args.tool || '').trim();
@@ -774,7 +875,7 @@ export function createCycladeMcpController(options = {}) {
           const registered = registry.findTool(ref);
           let runRes;
           if (registered) {
-            const integ = verifyDocumentIntegrity(registered.doc, !allowUnsignedWebMcp);
+            const integ = verifyDocumentIntegrity(registered.doc, !allowUnsignedWebMcp, trustedPublicKeys);
             if (!integ.ok) {
               return { isError: true, content: [{ type: 'text', text: `ERROR (webmcp_run): ${integ.error}` }] };
             }
@@ -783,20 +884,30 @@ export function createCycladeMcpController(options = {}) {
               allowLocalhost,
               confirmCommit: allowCommit,
               verifyIntegrity: !allowUnsignedWebMcp,
+              ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
               patchOverlay: registry.getPatch(registered.siteId),
             });
           } else {
-            const flowDoc = loadRegisteredFlow(registry, ref);
+            const flowDoc = loadRegisteredFlow(registry, ref, !allowUnsignedWebMcp, trustedPublicKeys);
             if (!flowDoc) {
               return {
                 isError: true,
-                content: [{ type: 'text', text: `ERROR (webmcp_run): skill "${ref}" not found or failed integrity check in ${registry.webmcpDir}. Call webmcp_list to inspect available skills.` }],
+                content: [{ type: 'text', text: `ERROR (webmcp_run): skill "${ref}" not found or failed integrity/signature check in ${registry.webmcpDir}. Call webmcp_list to inspect available skills.` }],
               };
             }
             runRes = await executeWebMcpFlow(flowDoc, input, {
               registry,
               confirmCommit: allowCommit,
-              replayCtx: { page: pg, allowLocalhost, confirmCommit: allowCommit, verifyIntegrity: !allowUnsignedWebMcp },
+              verifyIntegrity: !allowUnsignedWebMcp,
+              ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
+              ...(browser && typeof browser.newPage === 'function' ? { createPage: () => browser.newPage(pageOptions()) } : {}),
+              replayCtx: {
+                page: pg,
+                allowLocalhost,
+                confirmCommit: allowCommit,
+                verifyIntegrity: !allowUnsignedWebMcp,
+                ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
+              },
             });
           }
           const meta = extractWorldMeta(pg.world, browser?.engine);
@@ -899,6 +1010,8 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   const allowCommit = argv.includes('--allow-commit');
   const allowCommitLocalhost = argv.includes('--allow-commit-localhost');
   const allowUnsignedWebMcp = argv.includes('--allow-unsigned');
+  const trustedKeysSpec = parseFlag(argv, '--trusted-webmcp-keys', process.env.CYCLADE_TRUSTED_WEBMCP_KEYS || '');
+  const trustedPublicKeys = loadTrustedPublicKeysFromSpec(trustedKeysSpec);
   const commitGateUi = argv.includes('--commit-gate-ui');
   const allowWebMcpWrite = argv.includes('--allow-webmcp-write');
   const locale = parseFlag(argv, '--locale', process.env.CYCLADE_LOCALE || '');
@@ -918,6 +1031,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
     allowCommit,
     allowCommitLocalhost,
     allowUnsignedWebMcp,
+    ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
     commitGateUi,
     allowWebMcpWrite,
     ...(locale ? { locale } : {}),

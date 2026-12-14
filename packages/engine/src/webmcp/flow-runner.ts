@@ -13,7 +13,12 @@
 import type { CycladePage } from '../browser/browser';
 import { evaluateCycladeExpr, interpolateCycladeExpr, type ExprScope } from './expr';
 import { executeWebMcpTool, type WebMcpExecutionResult, type WebMcpReplayContext } from './replay';
-import type { WebMcpFlowDocument, WebMcpRegistry, WebMcpSiteDocument } from './schema';
+import {
+  validateWebMcpDocument,
+  type WebMcpFlowDocument,
+  type WebMcpRegistry,
+  type WebMcpSiteDocument,
+} from './schema';
 
 export interface FlowExecutionContext {
   /** Site tool executor (defaults to `executeWebMcpTool`, injectable for tests). */
@@ -27,6 +32,10 @@ export interface FlowExecutionContext {
   /** Optional isolated page factory for true concurrent `fanout` execution (never shares 1 `CycladePage` across `Promise.all`). */
   createPage?: () => Promise<CycladePage>;
   registry?: WebMcpRegistry;
+  /** Require SHA-256 `integrity` on the flow document (defaults to `replayCtx.verifyIntegrity ?? true` for browser execution). */
+  verifyIntegrity?: boolean;
+  /** Optional pinned Ed25519 publisher public keys (PEM) enforced on the flow AND every executed site document. */
+  trustedPublicKeys?: string[];
   confirmCommit?: boolean;
   onCommitGate?: (req: { stepId: string; summary: string; preview?: unknown }) => Promise<boolean> | boolean;
 }
@@ -66,67 +75,181 @@ function resolveArgsObject(rawArgs: Record<string, unknown> | undefined, scope: 
   return out;
 }
 
-/** Collects all source site aliases tainted by an expression or raw args object (including `steps.*` AND bound `forEach` variables). */
-function collectReferencedOrigins(
-  exprOrObj: unknown,
-  stepOrigins: Map<string, Set<string>>,
-  varOrigins: Map<string, Set<string>>,
-): Set<string> {
-  const txt = typeof exprOrObj === 'string' ? exprOrObj : JSON.stringify(exprOrObj ?? '');
-  const out = new Set<string>();
-  for (const [stepId, aliases] of stepOrigins.entries()) {
-    if (txt.includes(`steps.${stepId}`)) {
-      for (const a of aliases) out.add(a);
-    }
-  }
-  for (const [varName, aliases] of varOrigins.entries()) {
-    const varRe = new RegExp(`(?:^|[^a-zA-Z0-9_$])${varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-zA-Z0-9_$])`);
-    if (varRe.test(txt)) {
-      for (const a of aliases) out.add(a);
-    }
-  }
-  return out;
+type OriginFieldTaints = Map<string, Set<string>>;
+
+interface FlowTaintState {
+  /** Direct `call` steps: stepId -> source site alias (fields accessed on `steps.<id>.<f>` map directly to `(alias, f)`). */
+  directStepOrigin: Map<string, string>;
+  /** `fanout` steps: stepId -> (branchName -> source site alias). */
+  branchStepOrigins: Map<string, Map<string, string>>;
+  /** Derived (`transform`) steps: whole-step transitive `(origin -> sourceFields)` union. */
+  derivedStepTaints: Map<string, OriginFieldTaints>;
+  /** Derived (`transform`) object-literal steps: per-output-key transitive `(origin -> sourceFields)`. */
+  derivedStepKeyTaints: Map<string, Map<string, OriginFieldTaints>>;
 }
 
-/** Collects accessed field names per source site alias (supporting `steps.<id>.<field>`, `steps.<id>.<branch>.<field>`, and bound `forEach` vars). */
+function mergeFieldTaints(target: OriginFieldTaints, src: OriginFieldTaints | undefined): void {
+  if (!src) return;
+  for (const [alias, fields] of src.entries()) {
+    let dst = target.get(alias);
+    if (!dst) {
+      dst = new Set();
+      target.set(alias, dst);
+    }
+    for (const f of fields) dst.add(f);
+  }
+}
+
+function addOriginField(target: OriginFieldTaints, alias: string, field: string): void {
+  let set = target.get(alias);
+  if (!set) {
+    set = new Set();
+    target.set(alias, set);
+  }
+  set.add(field);
+}
+
+/** Splits a top-level `{ k1: expr1, k2: expr2 }` CycladeExpr object literal into per-key value expressions. */
+function parseTopLevelObjectLiteral(expr: string): Map<string, string> | null {
+  const s = expr.trim();
+  if (!s.startsWith('{') || !s.endsWith('}')) return null;
+  const inner = s.slice(1, -1);
+  const out = new Map<string, string>();
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  const chunks: string[] = [];
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '{' || ch === '[' || ch === '(') depth++;
+    else if (ch === '}' || ch === ']' || ch === ')') {
+      depth--;
+      if (depth < 0) return null;
+    } else if (ch === ',' && depth === 0) {
+      chunks.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (depth !== 0 || quote !== null) return null;
+  chunks.push(inner.slice(start));
+
+  for (const rawChunk of chunks) {
+    const chunk = rawChunk.trim();
+    if (!chunk) continue;
+    let colonIdx = -1;
+    let cDepth = 0;
+    let cQuote: string | null = null;
+    for (let i = 0; i < chunk.length; i++) {
+      const ch = chunk[i];
+      if (cQuote) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === cQuote) cQuote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { cQuote = ch; continue; }
+      if (ch === '{' || ch === '[' || ch === '(') cDepth++;
+      else if (ch === '}' || ch === ']' || ch === ')') cDepth--;
+      else if (ch === ':' && cDepth === 0) { colonIdx = i; break; }
+    }
+    if (colonIdx <= 0) return null;
+    const rawKey = chunk.slice(0, colonIdx).trim().replace(/^["']|["']$/g, '');
+    const valExpr = chunk.slice(colonIdx + 1).trim();
+    if (!rawKey || !valExpr) return null;
+    out.set(rawKey, valExpr);
+  }
+  return out.size > 0 ? out : null;
+}
+
+/**
+ * Sound transitive field-level taint collector.
+ * Preserves true source field names across arbitrary `call -> transform -> forEach -> call` chains
+ * so relabeling `{ orderId: steps.bank.iban }` or `forEach over: [{ orderId: steps.bank.secretBalance }]`
+ * NEVER launders a forbidden field past `permissions.dataFlow.fields[]`!
+ */
 function collectReferencedOriginFields(
   exprOrObj: unknown,
-  stepOrigins: Map<string, Set<string>>,
-  varOrigins: Map<string, Set<string>>,
-): Map<string, Set<string>> {
+  state: FlowTaintState,
+  varTaints: Map<string, OriginFieldTaints>,
+): OriginFieldTaints {
   const txt = typeof exprOrObj === 'string' ? exprOrObj : JSON.stringify(exprOrObj ?? '');
-  const out = new Map<string, Set<string>>();
-  const addField = (alias: string, field: string) => {
-    let set = out.get(alias);
-    if (!set) {
-      set = new Set();
-      out.set(alias, set);
-    }
-    set.add(field);
-  };
-  for (const [stepId, aliases] of stepOrigins.entries()) {
+  const out: OriginFieldTaints = new Map();
+  const knownSteps = new Set<string>([
+    ...state.directStepOrigin.keys(),
+    ...state.branchStepOrigins.keys(),
+    ...state.derivedStepTaints.keys(),
+  ]);
+
+  for (const stepId of knownSteps) {
     const escStep = stepId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`steps\\.${escStep}(?:\\.([a-zA-Z0-9_]+)(?:\\.([a-zA-Z0-9_]+))?)?`, 'g');
+    // Match `steps.<id>`, `steps.<id>.<f1>`, `steps.<id>.<f1>.<f2>`, `steps.<id>['f1']`, or dynamic `steps.<id>[expr]`
+    const re = new RegExp(
+      `steps\\.${escStep}(?:(?:\\.([a-zA-Z0-9_]+)|\\[['"]([a-zA-Z0-9_]+)['"]\\]|\\[([^\\]]+)\\])(?:\\.([a-zA-Z0-9_]+)|\\[['"]([a-zA-Z0-9_]+)['"]\\])?)?`,
+      'g',
+    );
     let m: RegExpExecArray | null;
     while ((m = re.exec(txt)) !== null) {
-      const f1 = m[1];
-      const f2 = m[2];
-      for (const a of aliases) {
-        if (!f1) addField(a, '*');
+      const f1 = m[1] || m[2];
+      const dynamicBracket = m[3];
+      const f2 = m[4] || m[5];
+
+      const directAlias = state.directStepOrigin.get(stepId);
+      if (directAlias) {
+        if (!f1 || dynamicBracket) addOriginField(out, directAlias, '*');
         else {
-          addField(a, f1);
-          if (f2) addField(a, `${f1}.${f2}`);
+          addOriginField(out, directAlias, f1);
+          if (f2) addOriginField(out, directAlias, `${f1}.${f2}`);
         }
+        continue;
+      }
+
+      const branchMap = state.branchStepOrigins.get(stepId);
+      if (branchMap) {
+        if (!f1 || dynamicBracket) {
+          for (const alias of branchMap.values()) addOriginField(out, alias, '*');
+        } else {
+          const bAlias = branchMap.get(f1);
+          if (bAlias) {
+            addOriginField(out, bAlias, f2 || '*');
+          } else {
+            for (const alias of branchMap.values()) addOriginField(out, alias, '*');
+          }
+        }
+        continue;
+      }
+
+      // Derived (`transform`) step: ALWAYS inherit the original source field taints, NOT the relabeled key!
+      const keyMap = state.derivedStepKeyTaints.get(stepId);
+      if (f1 && !dynamicBracket && keyMap && keyMap.has(f1)) {
+        mergeFieldTaints(out, keyMap.get(f1));
+      } else {
+        mergeFieldTaints(out, state.derivedStepTaints.get(stepId));
       }
     }
   }
-  for (const [varName, aliases] of varOrigins.entries()) {
+
+  for (const [varName, inheritedTaints] of varTaints.entries()) {
     const escVar = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(?:^|[^a-zA-Z0-9_$.])${escVar}(?:\\.([a-zA-Z0-9_]+))?(?=$|[^a-zA-Z0-9_$])`, 'g');
+    const re = new RegExp(`(?:^|[^a-zA-Z0-9_$.])${escVar}(?:\\.([a-zA-Z0-9_]+)|\\[['"]([a-zA-Z0-9_]+)['"]\\])?(?=$|[^a-zA-Z0-9_$])`, 'g');
     let m: RegExpExecArray | null;
     while ((m = re.exec(txt)) !== null) {
-      const f1 = m[1] || '*';
-      for (const a of aliases) addField(a, f1);
+      const prop = m[1] || m[2];
+      for (const [alias, srcFields] of inheritedTaints.entries()) {
+        for (const sf of srcFields) {
+          if (sf === '*' && prop) {
+            addOriginField(out, alias, prop);
+          } else {
+            // Preserve the true source field name `sf` so `forEach over: [{ orderId: steps.bank.secretBalance }]`
+            // keeps taint `(bank, 'secretBalance')` when accessed as `row.orderId`!
+            addOriginField(out, alias, sf);
+          }
+        }
+      }
     }
   }
   return out;
@@ -137,13 +260,13 @@ function enforceDataFlowPermission(
   flow: WebMcpFlowDocument,
   targetAlias: string,
   rawArgs: Record<string, unknown> | undefined,
-  stepOrigins: Map<string, Set<string>>,
-  varOrigins: Map<string, Set<string>>,
+  state: FlowTaintState,
+  varTaints: Map<string, OriginFieldTaints>,
 ): void {
   const rules = flow.permissions?.dataFlow;
   if (!rules || !rawArgs) return;
 
-  const referencedMap = collectReferencedOriginFields(rawArgs, stepOrigins, varOrigins);
+  const referencedMap = collectReferencedOriginFields(rawArgs, state, varTaints);
   for (const [srcAlias, fields] of referencedMap.entries()) {
     if (srcAlias === targetAlias) continue;
     const matchingRules = rules.filter((r) => r.from === srcAlias && r.to === targetAlias);
@@ -162,7 +285,6 @@ function enforceDataFlowPermission(
       }
     }
     if (!allowAll) {
-      // For each accessed field path (or `branch.field` for fanout), verify it is whitelisted!
       const rawRefs = [...fields];
       for (const f of rawRefs) {
         if (f === '*') {
@@ -170,7 +292,6 @@ function enforceDataFlowPermission(
             `permissions.dataFlow violation: passing whole object from "${srcAlias}" to "${targetAlias}" is forbidden (allowed fields: [${[...allowedFields].join(', ')}])`,
           );
         }
-        // If `f` is a branch prefix paired with `f.<leaf>` (e.g. `siteA` + `siteA.price`), check the leaf path instead
         if (!f.includes('.') && rawRefs.some((other) => other.startsWith(`${f}.`))) {
           continue;
         }
@@ -191,15 +312,45 @@ export async function executeWebMcpFlow(
   ctx: FlowExecutionContext,
 ): Promise<FlowExecutionResult> {
   const t0 = Date.now();
+  const effectiveTrustedKeys = ctx.trustedPublicKeys ?? ctx.replayCtx?.trustedPublicKeys;
+  const requireIntegrity =
+    ctx.verifyIntegrity !== undefined
+      ? ctx.verifyIntegrity
+      : ctx.replayCtx
+        ? ctx.replayCtx.verifyIntegrity !== false
+        : false;
+  const validation = validateWebMcpDocument(flow, {
+    requireIntegrity,
+    ...(effectiveTrustedKeys && effectiveTrustedKeys.length > 0 ? { trustedPublicKeys: effectiveTrustedKeys } : {}),
+  });
+  if (!validation.valid) {
+    return {
+      ok: false,
+      status: 'error',
+      flowId: String((flow as { id?: string })?.id || 'invalid'),
+      outputs: {},
+      steps: {},
+      trace: [],
+      elapsedMs: Date.now() - t0,
+      llmTokens: 0,
+      error: `Refused to execute invalid .webmcp flow: ${validation.errors.join('; ')}`,
+    };
+  }
+
   const stepsOut: Record<string, unknown> = {};
-  const stepOrigins = new Map<string, Set<string>>();
+  const taintState: FlowTaintState = {
+    directStepOrigin: new Map(),
+    branchStepOrigins: new Map(),
+    derivedStepTaints: new Map(),
+    derivedStepKeyTaints: new Map(),
+  };
   const trace: FlowExecutionResult['trace'] = [];
 
   const invokeCall = async (
     callSpec: string,
     rawArgs: Record<string, unknown> | undefined,
     scope: ExprScope,
-    varOrigins: Map<string, Set<string>>,
+    varTaints: Map<string, OriginFieldTaints>,
     requireReadOnly: boolean,
     isolatedPage?: CycladePage,
   ): Promise<{ alias: string; res: WebMcpExecutionResult }> => {
@@ -211,7 +362,7 @@ export async function executeWebMcpFlow(
     if (requireReadOnly && !toolDef.annotations.readOnlyHint) {
       throw new Error(`fanout forbidden on "${callSpec}": only readOnlyHint=true tools may run in fanout`);
     }
-    enforceDataFlowPermission(flow, alias, rawArgs, stepOrigins, varOrigins);
+    enforceDataFlowPermission(flow, alias, rawArgs, taintState, varTaints);
     const args = resolveArgsObject(rawArgs, scope);
 
     if (ctx.callSiteTool) {
@@ -223,6 +374,7 @@ export async function executeWebMcpFlow(
     }
     const res = await executeWebMcpTool(siteDoc, toolName, args, {
       ...ctx.replayCtx,
+      ...(effectiveTrustedKeys && effectiveTrustedKeys.length > 0 ? { trustedPublicKeys: effectiveTrustedKeys } : {}),
       ...(isolatedPage ? { page: isolatedPage } : {}),
       confirmCommit: Boolean(ctx.confirmCommit && flow.permissions?.allowCommit !== false),
     });
@@ -232,7 +384,7 @@ export async function executeWebMcpFlow(
   const runSteps = async (
     stepList: Array<Record<string, unknown>>,
     extraScope: ExprScope,
-    varOrigins: Map<string, Set<string>>,
+    varTaints: Map<string, OriginFieldTaints>,
   ): Promise<FlowExecutionResult | null> => {
     for (const st of stepList) {
       const id = String(st.id || `step_${trace.length + 1}`);
@@ -249,10 +401,10 @@ export async function executeWebMcpFlow(
           String(st.call || ''),
           st.args as Record<string, unknown> | undefined,
           scope,
-          varOrigins,
+          varTaints,
           false,
         );
-        stepOrigins.set(id, new Set([alias]));
+        taintState.directStepOrigin.set(id, alias);
         stepsOut[id] = res.outputs;
         trace.push({ stepId: id, kind, ok: res.ok, note: `${String(st.call)} -> ${res.status}` });
         if (!res.ok) {
@@ -281,10 +433,7 @@ export async function executeWebMcpFlow(
         const entries = Object.entries(branches).slice(0, 8);
         const maxConcurrency = Math.max(1, Math.min(8, Number(st.maxConcurrency) || entries.length || 1));
         const branchOut: Record<string, unknown> = {};
-        const originSet = new Set<string>();
-        // Concurrency safety: NEVER interleave `Promise.all` on the SAME `CycladePage`!
-        // Run concurrently (bounded by `maxConcurrency`) when custom `callSiteTool` or `createPage()` factory provides isolated pages;
-        // otherwise execute read-only branches sequentially on the shared page to prevent CDP state corruption.
+        const branchAliasMap = new Map<string, string>();
         let results: Array<{ bName: string; res: WebMcpExecutionResult }>;
         if ((ctx.callSiteTool || ctx.createPage) && maxConcurrency > 1) {
           results = new Array(entries.length);
@@ -295,8 +444,8 @@ export async function executeWebMcpFlow(
               const [bName, bSpec] = entries[idx];
               const isolated = !ctx.callSiteTool && ctx.createPage ? await ctx.createPage() : undefined;
               try {
-                const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varOrigins, true, isolated);
-                originSet.add(alias);
+                const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varTaints, true, isolated);
+                branchAliasMap.set(bName, alias);
                 results[idx] = { bName, res };
               } finally {
                 if (isolated) await isolated.close().catch(() => {});
@@ -307,8 +456,8 @@ export async function executeWebMcpFlow(
         } else {
           results = [];
           for (const [bName, bSpec] of entries) {
-            const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varOrigins, true);
-            originSet.add(alias);
+            const { alias, res } = await invokeCall(bSpec.call, bSpec.args, scope, varTaints, true);
+            branchAliasMap.set(bName, alias);
             results.push({ bName, res });
           }
         }
@@ -319,7 +468,7 @@ export async function executeWebMcpFlow(
           if (!item.res.ok) failedBranches.push(item);
         }
         stepsOut[id] = branchOut;
-        stepOrigins.set(id, originSet);
+        taintState.branchStepOrigins.set(id, branchAliasMap);
         if (failedBranches.length > 0 && st.continueOnError !== true) {
           const summary = failedBranches
             .map((f) => `${f.bName}: ${f.res.error || f.res.status}`)
@@ -356,9 +505,17 @@ export async function executeWebMcpFlow(
         const expr = String(st.expr || '');
         const val = evaluateCycladeExpr(expr, scope);
         stepsOut[id] = val;
-        // Propagate origins from BOTH `steps.*` AND bound `forEach` variables into `stepOrigins`!
-        const inherited = collectReferencedOrigins(expr, stepOrigins, varOrigins);
-        stepOrigins.set(id, inherited);
+        // Propagate true source field taints (per-key for object literals + whole-step union)
+        const inherited = collectReferencedOriginFields(expr, taintState, varTaints);
+        taintState.derivedStepTaints.set(id, inherited);
+        const objEntries = parseTopLevelObjectLiteral(expr);
+        if (objEntries) {
+          const keyMap = new Map<string, OriginFieldTaints>();
+          for (const [k, vExpr] of objEntries.entries()) {
+            keyMap.set(k, collectReferencedOriginFields(vExpr, taintState, varTaints));
+          }
+          taintState.derivedStepKeyTaints.set(id, keyMap);
+        }
         trace.push({ stepId: id, kind, ok: true, note: `transform (${Array.isArray(val) ? val.length + ' items' : typeof val})` });
         continue;
       }
@@ -413,14 +570,15 @@ export async function executeWebMcpFlow(
         const list = Array.isArray(rawList) ? rawList : [];
         const maxItems = Math.min(50, Math.max(1, Number(st.maxItems) || 20));
         const asVar = String(st.as || 'item');
-        const body = (Array.isArray(st.do) ? st.do : []) as Array<Record<string, unknown>>;
-        const inherited = collectReferencedOrigins(overExpr, stepOrigins, varOrigins);
-        const innerVarOrigins = new Map<string, Set<string>>(varOrigins);
-        if (inherited.size > 0) innerVarOrigins.set(asVar, inherited);
+        // Support canonical `steps` as well as legacy `do`
+        const body = (Array.isArray(st.steps) ? st.steps : Array.isArray(st.do) ? st.do : []) as Array<Record<string, unknown>>;
+        const inherited = collectReferencedOriginFields(overExpr, taintState, varTaints);
+        const innerVarTaints = new Map<string, OriginFieldTaints>(varTaints);
+        if (inherited.size > 0) innerVarTaints.set(asVar, inherited);
         let ran = 0;
         for (const el of list.slice(0, maxItems)) {
           const innerScope = { ...extraScope, [asVar]: el };
-          const stop = await runSteps(body, innerScope, innerVarOrigins);
+          const stop = await runSteps(body, innerScope, innerVarTaints);
           if (stop) return stop;
           ran++;
         }

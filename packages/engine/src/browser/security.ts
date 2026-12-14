@@ -24,13 +24,38 @@ function isLoopbackHost(hostname: string): boolean {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
+export interface NavigationGuardOptions {
+  /** Explicit loopback origins (e.g. `http://localhost:4001`) allowed for cross-port local OOPIF/subresource dev/QA. */
+  allowedLoopbackOrigins?: ReadonlySet<string>;
+  /** Local TCP ports that must NEVER be reached (defaults include 9222, 9229, plus the live ephemeral CDP debug port). */
+  blockedLoopbackPorts?: ReadonlySet<number>;
+}
+
+const DNS_PUBLIC_SAFE_CACHE = new Map<string, number>();
+const DNS_CACHE_TTL_MS = 60_000;
+const DNS_CACHE_MAX_ENTRIES = 512;
+
+function effectivePort(u: URL): number {
+  if (u.port) {
+    const n = Number(u.port);
+    if (Number.isInteger(n) && n > 0 && n <= 65535) return n;
+  }
+  return u.protocol === 'https:' ? 443 : 80;
+}
+
 /**
- * Synchronously verifies that an HTTP(S) navigation URL satisfies the Anti-SSRF policy.
- * Even when `allowLocalhost` is `true`, cross-port loopback pivots (e.g. `127.0.0.1:3000 -> 127.0.0.1:9222`)
- * and public-to-localhost pivots (`https://evil.com -> http://127.0.0.1:3000`) are blocked unless
- * `currentUrl` is empty/`about:blank`/`data:` (initial load) or shares the exact same origin.
+ * Synchronously verifies that an HTTP(S) navigation or subresource URL satisfies the Anti-SSRF policy.
+ * Even when `allowLocalhost` is `true`, the live CDP debugger port, cross-port loopback pivots
+ * (e.g. `127.0.0.1:3000 -> 127.0.0.1:8080`), and public-to-localhost pivots (`https://evil.com -> http://127.0.0.1:3000`)
+ * are blocked unless `currentUrl` is empty/`about:blank`/`data:` (initial load), shares the exact same origin,
+ * or the target origin is explicitly whitelisted in `opts.allowedLoopbackOrigins` (for loopback-to-loopback dev/QA).
  */
-export function assertSafeNavigationUrl(urlStr: string, currentUrl: string, allowLocalhost = false): void {
+export function assertSafeNavigationUrl(
+  urlStr: string,
+  currentUrl: string,
+  allowLocalhost = false,
+  opts?: NavigationGuardOptions,
+): void {
   let u: URL;
   try {
     u = new URL(urlStr);
@@ -39,6 +64,12 @@ export function assertSafeNavigationUrl(urlStr: string, currentUrl: string, allo
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new SsrfBlockedError(urlStr, `forbidden protocol "${u.protocol}" (only http/https allowed)`);
+  }
+  if (isLoopbackHost(u.hostname)) {
+    const port = effectivePort(u);
+    if (opts?.blockedLoopbackPorts?.has(port)) {
+      throw new SsrfBlockedError(urlStr, `blocked local debugger port :${port}`);
+    }
   }
   if (allowLocalhost && isLoopbackHost(u.hostname)) {
     const cur = (currentUrl || '').trim();
@@ -53,6 +84,9 @@ export function assertSafeNavigationUrl(urlStr: string, currentUrl: string, allo
     }
     if (curUrl && (curUrl.protocol === 'http:' || curUrl.protocol === 'https:')) {
       if (curUrl.origin === u.origin) return;
+      if (isLoopbackHost(curUrl.hostname) && opts?.allowedLoopbackOrigins?.has(u.origin)) {
+        return;
+      }
       throw new SsrfBlockedError(
         urlStr,
         `cross-origin localhost pivot blocked (${curUrl.origin} -> ${u.origin})`,
@@ -75,8 +109,9 @@ export async function assertSafeNavigationUrlWithDns(
   urlStr: string,
   currentUrl: string,
   allowLocalhost = false,
+  opts?: NavigationGuardOptions,
 ): Promise<void> {
-  assertSafeNavigationUrl(urlStr, currentUrl, allowLocalhost);
+  assertSafeNavigationUrl(urlStr, currentUrl, allowLocalhost, opts);
   const u = new URL(urlStr);
   let host = u.hostname.toLowerCase();
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
@@ -85,6 +120,9 @@ export async function assertSafeNavigationUrlWithDns(
   // Skip DNS check for literal IPs (already validated by `assertSafeNavigationUrl`) or same-origin private host
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) return;
   if (isPrivateHost(host)) return;
+  const now = Date.now();
+  const cachedExp = DNS_PUBLIC_SAFE_CACHE.get(host);
+  if (cachedExp !== undefined && cachedExp > now) return;
   try {
     const records = await Promise.race([
       dns.promises.lookup(host, { all: true, verbatim: true }),
@@ -96,9 +134,15 @@ export async function assertSafeNavigationUrlWithDns(
     if (Array.isArray(records) && records.length > 0) {
       for (const rec of records) {
         if (rec?.address && isPrivateIpAddress(rec.address)) {
+          DNS_PUBLIC_SAFE_CACHE.delete(host);
           throw new SsrfBlockedError(urlStr, `DNS resolved "${host}" to private IP ${rec.address}`);
         }
       }
+      if (DNS_PUBLIC_SAFE_CACHE.size >= DNS_CACHE_MAX_ENTRIES) {
+        const firstKey = DNS_PUBLIC_SAFE_CACHE.keys().next().value;
+        if (firstKey !== undefined) DNS_PUBLIC_SAFE_CACHE.delete(firstKey);
+      }
+      DNS_PUBLIC_SAFE_CACHE.set(host, now + DNS_CACHE_TTL_MS);
     }
   } catch (err) {
     if (err instanceof SsrfBlockedError) throw err;

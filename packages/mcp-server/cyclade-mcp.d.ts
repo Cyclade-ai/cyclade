@@ -27,6 +27,7 @@ export interface CycladeMcpControllerOptions {
   allowCommit?: boolean;
   allowCommitLocalhost?: boolean;
   allowUnsignedWebMcp?: boolean;
+  trustedPublicKeys?: string[];
   commitGateUi?: boolean;
   allowWebMcpWrite?: boolean;
   locale?: string;

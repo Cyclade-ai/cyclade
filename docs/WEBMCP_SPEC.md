@@ -89,7 +89,7 @@ Every `.webmcp` document is strictly schema-validated (`validateWebMcpDocument()
 
 ### `kind: "flow"` Primitives
 
-Multi-site workflows support `call`, `fanout` (`branches` keyed by branch name with `maxConcurrency <= 8`, `readOnlyHint: true` required), `transform` (`CycladeExpr` pure expressions — zero `eval`), `forEach` (`maxItems <= 50`), and `gate` (explicit host Commit Gate). Cross-site transfers are enforced by `permissions.dataFlow` (both site edges and `fields[]` whitelists).
+Multi-site workflows support `call`, `fanout` (`branches` keyed by branch name with `maxConcurrency <= 8`, `readOnlyHint: true` required, true parallel execution across isolated tabs in CLI & MCP), `transform` (`CycladeExpr` pure expressions — zero `eval`), `forEach` (`steps` body, `maxItems <= 50`), and `gate` (explicit host Commit Gate). Cross-site transfers enforce transitive **field-level DLP taint tracking** via `permissions.dataFlow` across `call → transform → forEach → call` chains so relabeling sensitive fields (`{ orderId: steps.bank.iban }`) never bypasses `fields[]` whitelists.
 
 ### Security Invariants Enforced on `.webmcp`
 1. **No arbitrary code**: only declarative browser step primitives (`act`: `click`/`fill`/`select`/`toggle`/`press_enter`/`scroll`; `fill_form`; `extract`; `wait`; `dismiss_obstacles`) — zero `eval`, CSS selectors, XPath, or embedded JS.
@@ -98,6 +98,7 @@ Multi-site workflows support `call`, `fanout` (`branches` keyed by branch name w
    - Strict `SAFE_SITE_ID_RE` validation blocks path traversal (`../`) and duplicate `id` collisions.
    - Ed25519-signed `.webmcp` files are **never** overwritten by `webmcp_compile`.
    - Existing unsigned `.webmcp` files cannot be overwritten from MCP without explicit host `--allow-webmcp-write`, and foreign origins cannot be merged into an existing site file.
-   - `WebMcpRegistry.reload()`, `cyclade skills validate`, `cyclade run`, and MCP `webmcp_run` **fail closed** when SHA-256 `integrity` is missing or tampered (seal local hand-authored files with `cyclade skills seal <file.webmcp>` or opt out explicitly via `--allow-unsigned`).
+   - `WebMcpRegistry.reload()`, `executeWebMcpTool()`, `executeWebMcpFlow()`, `cyclade skills validate`, `cyclade run`, and MCP `webmcp_run` **fail closed** when SHA-256 `integrity` is missing or tampered (seal local hand-authored files with `cyclade skills seal <file.webmcp>` or opt out explicitly via `--allow-unsigned` / `verifyIntegrity: false`), and support pinned Ed25519 publisher keys (`--trusted-webmcp-keys <pub.pem|dir>` / `CYCLADE_TRUSTED_WEBMCP_KEYS`).
+   - Vitesse 3 `.patch.json` overlays must strictly bind `targetId` and `targetIntegrity === doc.integrity` and require a valid Ed25519 signature (`signWebMcpPatchOverlay()`) whenever pinned `trustedPublicKeys` are active.
 
 See [`examples/03-webmcp-record-sign-replay.ts`](../examples/03-webmcp-record-sign-replay.ts) for a complete runnable TypeScript walkthrough.

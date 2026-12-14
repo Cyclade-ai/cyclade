@@ -19,6 +19,7 @@ import {
   CausalTraceBuffer,
   CycladeBrowser,
   compileTraceToWebMcp,
+  computeWebMcpIntegrity,
   executeWebMcpFlow,
   executeWebMcpTool,
   generateWebMcpKeyPair,
@@ -240,9 +241,11 @@ describe('Red-Team RT-03: Multi-Site .webmcp Vitesse 2 + setViewport Mobile Self
       // Retarget both docs to their hostilely-refactored `/v2` endpoints
       const docA2 = structuredClone(compA.doc);
       docA2.tools[0].entry = { kind: 'url', url: `${originA}/v2` };
+      docA2.integrity = computeWebMcpIntegrity(docA2);
 
       const docB2 = structuredClone(compB.doc);
       docB2.tools[0].entry = { kind: 'url', url: `${originB}/v2` };
+      docB2.integrity = computeWebMcpIntegrity(docB2);
 
       // 4. Switch pageA to MOBILE viewport (390x844) and verify CSS @media + mobile self-heal!
       const mobileRes = await (pageA as any).setViewport(390, 844, true);
@@ -274,6 +277,7 @@ describe('Red-Team RT-03: Multi-Site .webmcp Vitesse 2 + setViewport Mobile Self
         ],
         outputs: { item: '{{input.item}}' },
       };
+      flowDoc.integrity = computeWebMcpIntegrity(flowDoc);
       const flowRes = await executeWebMcpFlow(flowDoc, { item: 'nvlink-switch' }, {
         confirmCommit: true,
         replayCtx: { page: pageA, allowLocalhost: true, confirmCommit: true },

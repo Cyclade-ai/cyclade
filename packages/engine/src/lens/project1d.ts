@@ -258,9 +258,22 @@ function xyCut2DTo1D(ids: number[], nodes: readonly CycladeNode[], depth = 0): n
       );
 
     // 3) Vérifier si `cutX` sépare de vraies colonnes/cartes multi-lignes homogènes côte à côte (ex. grilles produit Amazon/Shopify, cartes Apple)
+    //    Loi Anti-Découpe de Gouttière : une colonne étroite de rangs (`1. 2. 3.`), cases ou avatars (`spanX < 80 px`
+    //    ou `< 18 %` de la largeur appariée ligne-à-ligne avec `rightX`) n'est JAMAIS une colonne de lecture autonome !
+    const leftW = spanX(leftX);
+    const rightW = spanX(rightX);
+    const leftPairedCount = leftX.filter((l) => {
+      const ly = rectOf(l)[1] + rectOf(l)[3] * 0.5;
+      return rightX.some((r) => Math.abs((rectOf(r)[1] + rectOf(r)[3] * 0.5) - ly) <= 14);
+    }).length;
+    const isLeadingGutterCol =
+      leftW < 80 ||
+      rightW < 80 ||
+      (leftW < Math.min(120, blockW * 0.18) && leftRows >= 3 && leftPairedCount >= Math.ceil(leftX.length * 0.5));
     const isMultiRowColumns =
       !isStackedHorizontalRecords &&
       !isShortPairedRows &&
+      !isLeadingGutterCol &&
       leftX.length >= 2 &&
       rightX.length >= 2 &&
       spanY(leftX) >= 95 &&
@@ -269,10 +282,11 @@ function xyCut2DTo1D(ids: number[], nodes: readonly CycladeNode[], depth = 0): n
     const isTallTwoColumnLayout =
       !isStackedHorizontalRecords &&
       !isShortPairedRows &&
+      !isLeadingGutterCol &&
       spanY(leftX) >= 110 &&
       spanY(rightX) >= 110 &&
-      spanX(leftX) >= 80 &&
-      spanX(rightX) >= 80 &&
+      leftW >= 80 &&
+      rightW >= 80 &&
       cutX.gap >= cutY.gap * 1.25 &&
       cutX.gap >= 24;
 
@@ -453,7 +467,7 @@ function formatInteractiveToken(
   const isCheck = kind === 'checkbox' || kind === 'radio';
   const isDisabled = a.disabled || nd.guard.isDisabled;
   const isRequired = a.required || nd.state12.required >= 0.60;
-  const isInvalid = a.invalid || (nd.state12.invalid >= 0.55 && nd.state12.invalid > nd.state12.valid);
+  const isInvalid = nd.guard.isInvalid;
   const isExpanded = a.expanded === true || nd.state12.expanded >= 0.60;
   const isCollapsed =
     !isExpanded &&
@@ -482,7 +496,7 @@ function formatInteractiveToken(
   }
   if (nd.state12.loading >= 0.65) flags.push('loading');
 
-  const errIds = world.edges.errorsOf.get(nd.idx) ?? [];
+  const errIds = isInvalid ? (world.edges.errorsOf.get(nd.idx) ?? []) : [];
   const errTxt = errIds
     .map((ei) => {
       const en = world.nodes[ei]?.atom;
@@ -628,15 +642,18 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
     );
   };
 
-  // LOI 1-pre : Écarter les conteneurs structurels (`DIV`/`SECTION`/`FORM`/`UL`/`NAV`/`MAIN`/`DIALOG`)
-  // non sémantiques qui ne font qu'englober des contrôles interactifs enfants (évite les méga-blobs
-  // Wiz/React et empêche un modal `dialog`/`listbox` comme Algolia DocSearch d'absorber ses résultats).
+  // LOI 1-pre : Loi d'Atomicité des Contrôles Interactifs & dissolution des conteneurs structurels.
+  // Tout conteneur (`DIV`/`SECTION`/`FORM`/`UL`/`NAV`/`MAIN`/`DIALOG`, y compris un conteneur modal portant
+  // `role="button"` comme Algolia DocSearch) qui englobe un champ de formulaire OU ≥ 2 contrôles interactifs
+  // sémantiques distincts (`<a>`, `<button>`, `option`, `link`, `menuitem`) est par nature un conteneur composite,
+  // JAMAIS un bouton atomique — il est dissous afin que chaque contrôle enfant conserve son propre `@id` !
   const isContainerRole = (ra: string): boolean =>
     /^(?:dialog|alertdialog|listbox|menu|menubar|combobox|radiogroup|group|region|navigation|main|search|list)$/i.test(ra);
   for (const pid of byAreaDesc) {
     if (absorbed.has(pid)) continue;
     const p = world.nodes[pid];
     const pa = p.atom;
+    if (isFormControl(p)) continue;
     const pra = (pa.roleAttr || '').toLowerCase();
     const isWrapperTag =
       pa.tag === 'DIV' ||
@@ -648,22 +665,32 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
       pa.tag === 'MAIN' ||
       pa.tag === 'DIALOG' ||
       pa.tag === 'ASIDE';
-    if (!isWrapperTag && !isContainerRole(pra)) continue;
-    if (isFormControl(p) || isSemanticActionEl(pa)) continue;
+    const isSemanticEl = isSemanticActionEl(pa);
+    if (!isWrapperTag && !isContainerRole(pra) && !isSemanticEl) continue;
     const pRect = pa.docRect;
     const pArea = areaOf(pRect);
+    let formChildCount = 0;
     let realChildCount = 0;
     for (const cid of inViewIds) {
       if (cid === pid || absorbed.has(cid)) continue;
       const c = world.nodes[cid];
       if (c.atom.zPlane !== pa.zPlane) continue;
-      if (!isFormControl(c) && !isSemanticActionEl(c.atom)) continue;
+      const cIsForm = isFormControl(c);
+      const cIsSem = isSemanticActionEl(c.atom);
+      if (!cIsForm && !cIsSem) continue;
       if (areaOf(c.atom.docRect) <= pArea * 1.02 && rectEncloses(pRect, c.atom.docRect, 6)) {
+        if (cIsForm) formChildCount++;
         realChildCount++;
-        if (realChildCount >= 2 || (p.role40 === 'NOISE' && realChildCount >= 1)) break;
+        if (realChildCount >= 2 || formChildCount >= 1) break;
       }
     }
-    if ((p.role40 === 'NOISE' && realChildCount >= 1) || realChildCount >= 2 || (isContainerRole(pra) && realChildCount >= 1)) {
+    if (isSemanticEl) {
+      // Un nœud portant `role="button"` ou `<button>`/`<a>` qui englobe un `<input>`/`<select>` OU ≥ 2 contrôles
+      // interactifs distincts (ex. DocSearch-Container 1280×800 `role="button"`) est un conteneur composite → dissoudre !
+      if (formChildCount >= 1 || realChildCount >= 2) {
+        absorbed.add(pid);
+      }
+    } else if ((p.role40 === 'NOISE' && realChildCount >= 1) || realChildCount >= 2 || (isContainerRole(pra) && realChildCount >= 1)) {
       absorbed.add(pid);
     }
   }
@@ -686,8 +713,9 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
       const ca = c.atom;
       if (ca.zPlane !== pa.zPlane) continue;
       if (isFormControl(c)) continue;
-      // Ne jamais laisser un conteneur non-sémantique (ex. `<div>` modal/card) absorber un vrai bouton/lien/option enfant
+      // Ne jamais laisser un conteneur non-sémantique (ou un `<div>`/`<span>` non natif) absorber un vrai `<button>` ou `<a href>`
       if (!isSemanticActionEl(pa) && isSemanticActionEl(ca)) continue;
+      if (!pa.isNativeButton && !pa.isNativeLink && (ca.isNativeButton || ca.isNativeLink)) continue;
       // Ne jamais absorber un bouton/lien distinct pointant vers un autre href (ex. bouton enfant dans un bandeau)
       if (ca.isNativeLink && pa.isNativeLink && ca.href && pa.href && ca.href !== pa.href) continue;
       if (ca.isNativeButton && pa.isNativeLink) continue;
@@ -1263,10 +1291,55 @@ function renderFlowRegion(
   }
 
   // Cartes sans bordure via `parent2d` + `mediaOf` + `sameEntity` (pour grilles React/Tailwind sans `boiteParente`)
+  // Loi de Non-Franchissement de Frontière de Carte : aucune arête neurale ne peut fusionner deux éléments
+  // séparés verticalement par un autre titre/carte (`CARD_LINK`/`HEADING_*`) dans la même bande horizontale,
+  // ni voler vers le bas les métadonnées de pied de la fiche précédente !
+  const cardBoundaryRoots = orderedNonTable.filter((cid) => {
+    const cn = world.nodes[cid];
+    return cn.role40 === 'CARD_LINK' || cn.role40 === 'HEADING_SECTION' || /^H[2-4]$/.test(cn.atom.tag);
+  });
+  const canJoinBorderlessGroup = (rootId: number, memberId: number): boolean => {
+    if (rootId === memberId) return true;
+    const rNode = world.nodes[rootId];
+    const mNode = world.nodes[memberId];
+    if (rNode.atom.zPlane !== mNode.atom.zPlane) return false;
+    const rr = rNode.atom.docRect;
+    const mr = mNode.atom.docRect;
+    const rCy = rr[1] + rr[3] * 0.5;
+    const mCy = mr[1] + mr[3] * 0.5;
+    const yLo = Math.min(rCy, mCy);
+    const yHi = Math.max(rCy, mCy);
+    const xOverlap = (a: readonly [number, number, number, number], b: readonly [number, number, number, number]) =>
+      Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]) > -24;
+    // 1) Ne jamais franchir une autre carte/titre intermédiaire entre `rootId` et `memberId`
+    for (const otherId of cardBoundaryRoots) {
+      if (otherId === rootId || otherId === memberId) continue;
+      const oNode = world.nodes[otherId];
+      if (oNode.atom.zPlane !== rNode.atom.zPlane) continue;
+      const or = oNode.atom.docRect;
+      const oCy = or[1] + or[3] * 0.5;
+      if (oCy > yLo + 6 && oCy < yHi - 6 && (xOverlap(rr, or) || xOverlap(mr, or))) {
+        return false;
+      }
+    }
+    // 2) Ne jamais voler une métadonnée non-média située strictement au-dessus de `rootId` alors qu'une autre carte la précède directement
+    const rootIsMedia = rNode.role40 === 'MEDIA_HERO_PHOTO' || rNode.atom.tag === 'IMG';
+    const memberIsMedia = mNode.role40 === 'MEDIA_HERO_PHOTO' || mNode.atom.tag === 'IMG';
+    if (!rootIsMedia && !memberIsMedia && mr[1] + mr[3] <= rr[1] - 1) {
+      const hasPrecedingRootAboveMember = cardBoundaryRoots.some((otherId) => {
+        if (otherId === rootId || otherId === memberId) return false;
+        const or = world.nodes[otherId].atom.docRect;
+        return or[1] + or[3] <= mr[1] + 6 && mr[1] - (or[1] + or[3]) <= 48 && xOverlap(rr, or);
+      });
+      if (hasPrecedingRootAboveMember) return false;
+    }
+    return true;
+  };
   const neuralGroups = new Map<number, Set<number>>();
   const addToNeuralGroup = (rootId: number, memberId: number) => {
     if (!nonTableSet.has(rootId) || !nonTableSet.has(memberId)) return;
     if (nodeToCardMembers.has(rootId) || nodeToCardMembers.has(memberId)) return;
+    if (!canJoinBorderlessGroup(rootId, memberId)) return;
     let set = neuralGroups.get(rootId);
     if (!set) {
       set = new Set([rootId]);
@@ -1291,9 +1364,14 @@ function renderFlowRegion(
     }
   }
   for (const [rootId, set] of neuralGroups.entries()) {
-    // Enrichir avec les voisins `SAME_ENTITY` proches du même plan Z
+    // Enrichir avec les voisins `SAME_ENTITY` proches du même plan Z (respectant la loi de non-franchissement !)
     for (const peer of world.edges.sameEntity.get(rootId) ?? []) {
-      if (nonTableSet.has(peer) && !nodeToCardMembers.has(peer) && world.nodes[peer].atom.zPlane === world.nodes[rootId].atom.zPlane) {
+      if (
+        nonTableSet.has(peer) &&
+        !nodeToCardMembers.has(peer) &&
+        world.nodes[peer].atom.zPlane === world.nodes[rootId].atom.zPlane &&
+        canJoinBorderlessGroup(rootId, peer)
+      ) {
         set.add(peer);
       }
     }
@@ -1531,6 +1609,22 @@ function renderFlowRegion(
 }
 
 // ── 6. Projection Complète `CycladeWorld` (2D) → `Cyclade1DView` (1D) ──
+
+/** Scrubs all tainted secret values (raw & URI-encoded) anywhere in rendered text/JSON output. */
+export function redactTaintedText(text: string, taintedValues?: ReadonlySet<string>): string {
+  if (!text || !taintedValues || taintedValues.size === 0) return text;
+  const secrets = [...taintedValues].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
+  if (secrets.length === 0) return text;
+  let out = text;
+  for (const sec of secrets) {
+    if (out.includes(sec)) out = out.split(sec).join('•••');
+    try {
+      const enc = encodeURIComponent(sec);
+      if (enc !== sec && out.includes(enc)) out = out.split(enc).join('•••');
+    } catch { /* ignore */ }
+  }
+  return out;
+}
 
 export function projectWorldTo1D(
   world: CycladeWorld,
@@ -2096,6 +2190,8 @@ export function projectWorldTo1D(
       text = text.slice(0, maxChars - 60).trimEnd() + `\n... [truncated at ${maxChars} chars — scroll to inspect more]`;
     }
   }
+
+  text = redactTaintedText(text, opts.taintedValues);
 
   return {
     text,

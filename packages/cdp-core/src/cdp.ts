@@ -90,7 +90,7 @@ export interface InterceptedRequest {
     status?: number;
     contentType?: string;
     headers?: Record<string, string>;
-    body?: string | Buffer;
+    body?: string | Uint8Array;
   }): Promise<void>;
   continue(overrides?: {
     url?: string;
@@ -153,6 +153,8 @@ export interface NetEntry {
 export interface ConsoleEntry {
   level: string;
   text: string;
+  url?: string;
+  line?: number;
 }
 
 export interface DownloadRecord {
@@ -551,14 +553,12 @@ export class CdpSession {
 
   /** Reconciles CDP `Fetch.enable` / `Fetch.disable` across user `route()`, pre-socket `navigationGuard`, and proxy auth. */
   private async syncFetchInterception(): Promise<void> {
-    const desired: 'off' | 'auth' | 'doc' | 'all' =
-      this.routes.length > 0
+    const desired: 'off' | 'auth' | 'all' =
+      this.routes.length > 0 || this.navigationGuard
         ? 'all'
-        : this.navigationGuard
-          ? 'doc'
-          : this.handleProxyAuth
-            ? 'auth'
-            : 'off';
+        : this.handleProxyAuth
+          ? 'auth'
+          : 'off';
     if (desired === 'off') {
       if (this.fetchMode !== 'off') {
         this.fetchMode = 'off';
@@ -570,15 +570,13 @@ export class CdpSession {
     const patterns =
       desired === 'all'
         ? [{ urlPattern: '*', requestStage: 'Request' }]
-        : desired === 'doc'
-          ? [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }]
-          : [];
+        : [];
     await this.send('Fetch.enable', {
       patterns,
       ...(this.handleProxyAuth ? { handleAuthRequests: true } : {}),
     });
     this.fetchMode = desired;
-    this.fetchEnabled = desired === 'all' || desired === 'doc';
+    this.fetchEnabled = desired === 'all';
   }
 
   /** Installs a pre-socket Document/redirect navigation guard (blocks SSRF 3xx redirects before TCP connect). */
@@ -1078,7 +1076,10 @@ export class CdpSession {
             if (resp.contentType && !Object.keys(headersMap).some((k) => k.toLowerCase() === 'content-type')) {
               headersMap['content-type'] = resp.contentType;
             }
-            const rawBuf = Buffer.isBuffer(resp.body) ? resp.body : Buffer.from(String(resp.body ?? ''), 'utf8');
+            const rawBuf =
+              resp.body instanceof Uint8Array
+                ? Buffer.from(resp.body.buffer, resp.body.byteOffset, resp.body.byteLength)
+                : Buffer.from(String(resp.body ?? ''), 'utf8');
             await sendFetch('Fetch.fulfillRequest', {
               requestId,
               responseCode: resp.status ?? 200,
@@ -1110,10 +1111,11 @@ export class CdpSession {
             if (!settled) sendFetch('Fetch.continueRequest', { requestId }).catch(() => {});
           });
       };
-      if (this.navigationGuard && resourceType === 'document') {
+      const isHttpLike = /^https?:/i.test(url);
+      if (this.navigationGuard && (resourceType === 'document' || isHttpLike)) {
         const guard = this.navigationGuard;
         const fid = typeof p.frameId === 'string' ? p.frameId : '';
-        const isMainFrame = !sessionId && (!this.mainFrameId || !fid || fid === this.mainFrameId);
+        const isMainFrame = resourceType === 'document' && !sessionId && (!this.mainFrameId || !fid || fid === this.mainFrameId);
         void Promise.resolve()
           .then(() => guard({ url, resourceType, method: httpMethod, isRedirect, isMainFrame }))
           .then(
@@ -1135,7 +1137,13 @@ export class CdpSession {
         .filter((a) => 'value' in a)
         .map((a) => (typeof a.value === 'string' ? a.value : JSON.stringify(a.value)))
         .join(' ');
-      const entry: ConsoleEntry = { level, text };
+      const topFrame = (p.stackTrace as { callFrames?: Array<{ url?: string; lineNumber?: number }> } | undefined)?.callFrames?.[0];
+      const entry: ConsoleEntry = {
+        level,
+        text,
+        ...(topFrame?.url ? { url: topFrame.url } : {}),
+        ...(typeof topFrame?.lineNumber === 'number' ? { line: topFrame.lineNumber + 1 } : {}),
+      };
       this.console.push(entry);
       if (this.console.length > 500) this.console.shift();
       this.emit('console', entry);
@@ -1153,7 +1161,12 @@ export class CdpSession {
         'exception';
       const premiere = String(quoi).split('\n')[0];
       const ou = d.url ? ` (${d.url}${typeof d.lineNumber === 'number' ? `:${d.lineNumber + 1}` : ''})` : '';
-      const entry: ConsoleEntry = { level: 'Error', text: `${premiere}${ou}` };
+      const entry: ConsoleEntry = {
+        level: 'Error',
+        text: `${premiere}${ou}`,
+        ...(d.url ? { url: d.url } : {}),
+        ...(typeof d.lineNumber === 'number' ? { line: d.lineNumber + 1 } : {}),
+      };
       this.console.push(entry);
       if (this.console.length > 500) this.console.shift();
       this.emit('console', entry);
@@ -3697,7 +3710,7 @@ export class CdpSession {
 
   // ---------------- capture ----------------
 
-  async screenshotPng(clip?: { x: number; y: number; width: number; height: number }): Promise<Buffer> {
+  async screenshotPng(clip?: { x: number; y: number; width: number; height: number }): Promise<Uint8Array> {
     const params: Record<string, unknown> = { format: 'png' };
     if (clip) {
       // Clip en coordonnées PAGE (nos rects AOM) ; captureBeyondViewport pour
@@ -3716,11 +3729,11 @@ export class CdpSession {
    * une capture ratée OU trop lente ne doit JAMAIS faire échouer ni geler
    * l'étape qu'elle documente (elle tourne sur le même canal CDP que le reste
    * de la boucle agent ; un `captureScreenshot` qui traîne bloquerait tout). */
-  async screenshotThumb(maxWidth = 480, quality = 55, timeoutMs = 1200): Promise<Buffer | null> {
+  async screenshotThumb(maxWidth = 480, quality = 55, timeoutMs = 1200): Promise<Uint8Array | null> {
     // `capture` n'échoue JAMAIS (try/catch interne) : même « perdante » face au
     // timeout, sa promesse finira par se RÉSOUDRE (jamais rejeter) — pas
     // d'avertissement de rejet non-géré une fois la course tranchée.
-    const capture = async (): Promise<Buffer | null> => {
+    const capture = async (): Promise<Uint8Array | null> => {
       try {
         const vp = (await this.evaluate('[innerWidth,innerHeight]').catch(() => null)) as number[] | null;
         const vw = vp?.[0] ?? 0;
@@ -3748,7 +3761,7 @@ export class CdpSession {
 
   /** Consommateur du flux screencast courant (null = inactif). Un SEUL flux à
    * la fois — c'est un outil de PRODUCTION (démos), pas une capacité agent. */
-  private onScreencastFrame: ((buf: Buffer) => void) | null = null;
+  private onScreencastFrame: ((buf: Uint8Array) => void) | null = null;
 
   /** Démarre un flux CONTINU de frames rendues (`Page.startScreencast`) — le
    * pendant vidéo de `screenshotPng` (qui ne prend qu'UN instantané). Chaque
@@ -3756,7 +3769,7 @@ export class CdpSession {
    * la page (animations, réseau) et n'est PAS un fps fixe — `everyNthFrame`
    * ne fait qu'ÉCRÉMER ce flux organique, il ne le cadence pas. */
   async startScreencast(
-    onFrame: (buf: Buffer) => void,
+    onFrame: (buf: Uint8Array) => void,
     opts: { format?: 'jpeg' | 'png'; quality?: number; everyNthFrame?: number } = {},
   ): Promise<void> {
     this.onScreencastFrame = onFrame;

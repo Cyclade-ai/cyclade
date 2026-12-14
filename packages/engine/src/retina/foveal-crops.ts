@@ -50,7 +50,7 @@ function paethPredictor(a: number, b: number, c: number): number {
  * Decodes a standard non-interlaced 8-bit PNG buffer (as returned by CDP `Page.captureScreenshot`)
  * into a tight RGB888 `Uint8Array` using only built-in `node:zlib`.
  */
-export function decodePngRgb(pngBuf: Buffer | Uint8Array): DecodedRgbImage | null {
+export function decodePngRgb(pngBuf: Uint8Array): DecodedRgbImage | null {
   if (!pngBuf || pngBuf.length < 33) return null;
   for (let i = 0; i < 8; i++) {
     if (pngBuf[i] !== PNG_SIG[i]) return null;
@@ -434,6 +434,130 @@ export function sliceFovealCropsFromRgb(
 }
 
 /**
+ * Multi-channel 2D Gradient Structure Tensor (Di Zenzo) coherence `C ∈ [0, 1]`.
+ *
+ * A 1D stripe/repeating-linear-gradient at ANY orientation θ (0°, 30°, 45°, 90°, 135°)
+ * produces collinear gradients across R,G,B (rank-1 tensor → `coherence ≈ 0.95..1.00`),
+ * whereas genuine typography (vertical stems + horizontal bars + curves) spans 2D orientations
+ * (rank-2 tensor → `coherence ≈ 0.05..0.65`).
+ */
+export function compute2dStructureTensorCoherence(
+  rgb: Uint8Array,
+  imgW: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  sx: number,
+  sy: number,
+): { coherence: number; trace: number; activeSamples: number } {
+  const dx = Math.max(1, Math.round(sx));
+  const dy = Math.max(1, Math.round(sy));
+  const ix0 = x0 + dx;
+  const iy0 = y0 + dy;
+  const ix1 = x1 - dx;
+  const iy1 = y1 - dy;
+  if (ix1 <= ix0 || iy1 <= iy0) return { coherence: 0, trace: 0, activeSamples: 0 };
+
+  const stepX = Math.max(1, Math.floor((ix1 - ix0) / 140));
+  const stepY = Math.max(1, Math.floor((iy1 - iy0) / 22));
+  let gxx = 0;
+  let gyy = 0;
+  let gxy = 0;
+  let activeSamples = 0;
+
+  for (let y = iy0; y < iy1; y += stepY) {
+    const rowC = y * imgW;
+    const rowU = (y - dy) * imgW;
+    const rowD = (y + dy) * imgW;
+    for (let x = ix0; x < ix1; x += stepX) {
+      const oL = (rowC + x - dx) * 3;
+      const oR = (rowC + x + dx) * 3;
+      const oU = (rowU + x) * 3;
+      const oD = (rowD + x) * 3;
+      const gxR = (rgb[oR] - rgb[oL]) * 0.5;
+      const gyR = (rgb[oD] - rgb[oU]) * 0.5;
+      const gxG = (rgb[oR + 1] - rgb[oL + 1]) * 0.5;
+      const gyG = (rgb[oD + 1] - rgb[oU + 1]) * 0.5;
+      const gxB = (rgb[oR + 2] - rgb[oL + 2]) * 0.5;
+      const gyB = (rgb[oD + 2] - rgb[oU + 2]) * 0.5;
+      const e = gxR * gxR + gyR * gyR + gxG * gxG + gyG * gyG + gxB * gxB + gyB * gyB;
+      if (e < 96) continue;
+      gxx += gxR * gxR + gxG * gxG + gxB * gxB;
+      gyy += gyR * gyR + gyG * gyG + gyB * gyB;
+      gxy += gxR * gyR + gxG * gyG + gxB * gyB;
+      activeSamples += 1;
+    }
+  }
+
+  const trace = gxx + gyy;
+  if (activeSamples < 6 || trace <= 1e-6) return { coherence: 0, trace, activeSamples };
+  const coherence = Math.hypot(gxx - gyy, 2 * gxy) / trace;
+  return { coherence, trace, activeSamples };
+}
+
+function srgbChannelToLinear(c255: number): number {
+  const s = Math.max(0, Math.min(255, c255)) / 255;
+  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function wcagContrastRgb(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
+  const l1 = 0.2126 * srgbChannelToLinear(r1) + 0.7152 * srgbChannelToLinear(g1) + 0.0722 * srgbChannelToLinear(b1);
+  const l2 = 0.2126 * srgbChannelToLinear(r2) + 0.7152 * srgbChannelToLinear(g2) + 0.0722 * srgbChannelToLinear(b2);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/**
+ * Verifies whether a text element's raw CSS foreground color (`fgRaw` at `effOpacity`)
+ * can achieve legible perceptual contrast against the actual rendered pixel distribution
+ * (10th / 50th / 90th luminance percentiles) inside its box.
+ * Closes noisy `<canvas>` / checkerboard / gradient camouflage where background texture
+ * supplies high-frequency 2D edges while the text itself is invisible to humans.
+ */
+function foregroundContrastsRenderedPatch(
+  rgb: Uint8Array,
+  imgW: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  fgRaw: readonly [number, number, number, number],
+  effOpacity: number,
+): boolean {
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w < 6 || h < 4) return true;
+  const stepX = Math.max(1, Math.floor(w / 12));
+  const stepY = Math.max(1, Math.floor(h / 8));
+  const samples: Array<[number, number, number, number]> = [];
+  for (let y = y0; y < y1; y += stepY) {
+    const rOff = y * imgW;
+    for (let x = x0; x < x1; x += stepX) {
+      const o = (rOff + x) * 3;
+      const r = rgb[o], g = rgb[o + 1], b = rgb[o + 2];
+      samples.push([0.2126 * r + 0.7152 * g + 0.0722 * b, r, g, b]);
+    }
+  }
+  if (samples.length < 6) return true;
+  samples.sort((a, b) => a[0] - b[0]);
+  const reps = [
+    samples[Math.floor(samples.length * 0.1)],
+    samples[Math.floor(samples.length * 0.5)],
+    samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.9))],
+  ];
+  const a = Math.max(0, Math.min(1, effOpacity * fgRaw[3]));
+  for (const bg of reps) {
+    const cr = fgRaw[0] * a + bg[1] * (1 - a);
+    const cg = fgRaw[1] * a + bg[2] * (1 - a);
+    const cb = fgRaw[2] * a + bg[3] * (1 - a);
+    const contrast = wcagContrastRgb(cr, cg, cb, bg[1], bg[2], bg[3]);
+    const delta = Math.hypot(cr - bg[1], cg - bg[2], cb - bg[3]) / 441.67295593;
+    if (contrast >= 1.50 || delta >= 0.10) return true;
+  }
+  return false;
+}
+
+/**
  * Parité Perceptuelle Couche 1B — Vérification Optique sur Pixels Réels Rendus (< 1,5 ms).
  *
  * Inspecte directement les pixels rendus par Chromium dans l'intérieur (hors bordures) de chaque
@@ -554,7 +678,14 @@ export function auditPixelPerceptualParityOnRgb(
                 if (strokeRows >= 2) break;
               }
             }
-            if (strokeRows < 2) {
+            let inputGlyphVisible = strokeRows >= 2;
+            if (inputGlyphVisible && iy1 - iy0 >= Math.max(6, Math.round(5 * sy))) {
+              const st = compute2dStructureTensorCoherence(rgb, imgW, ix0, iy0, ix1, iy1, sx, sy);
+              if (st.activeSamples >= 6 && st.coherence > 0.89) {
+                inputGlyphVisible = false;
+              }
+            }
+            if (!inputGlyphVisible) {
               if (auditInputTextKind === 'value') {
                 const origVal = a.valeur;
                 a.valeur = '';
@@ -985,8 +1116,9 @@ export function auditPixelPerceptualParityOnRgb(
       }
     }
 
-    // 2D anti-stripe guard: vertical repeating-linear-gradient stripes have high horizontal transitions
-    // on every row but ZERO vertical transitions between rows, whereas real glyphs always have 2D edges.
+    // 2D Gradient Structure Tensor anti-stripe guard (rotation-invariant: 0°, 30°, 45°, 90°, 135°):
+    // Any 1D repeating-linear-gradient stripe background yields rank-1 collinear gradients (`coherence > 0.89`),
+    // whereas real typography produces multi-directional 2D glyph strokes (`coherence << 0.89`).
     if (glyphVisible && y1 - y0 >= Math.max(4, Math.round(3 * sy))) {
       const vOff = Math.max(1, Math.round(2 * sy));
       const vStepX = Math.max(2, Math.round(3 * sx));
@@ -1008,6 +1140,25 @@ export function auditPixelPerceptualParityOnRgb(
         if (colHasVertEdge) vertModulatedCols += 1;
       }
       if (vertModulatedCols < 2) {
+        glyphVisible = false;
+      } else if (y1 - y0 >= Math.max(6, Math.round(5 * sy))) {
+        const st = compute2dStructureTensorCoherence(rgb, imgW, x0, y0, x1, y1, sx, sy);
+        if (st.activeSamples >= 6 && st.coherence > 0.89) {
+          glyphVisible = false;
+        }
+      }
+    }
+
+    // Foreground-Color-Anchored Pixel Parity: when a leaf text node sits over a non-uniform backdrop
+    // (`hasBgImage` or transparent background over `<canvas>`/photo), verify that its own CSS foreground
+    // color can physically contrast against the rendered pixel dynamic range (p10/p50/p90) inside the box.
+    if (
+      glyphVisible &&
+      a.optique.uniformDirectTextColor &&
+      a.optique.fgRaw &&
+      (a.hasBgImage || a.optique.ownBgAlpha < 0.95)
+    ) {
+      if (!foregroundContrastsRenderedPatch(rgb, imgW, x0, y0, x1, y1, a.optique.fgRaw, a.optique.opacity)) {
         glyphVisible = false;
       }
     }
@@ -1063,7 +1214,7 @@ export function auditPixelPerceptualParityOnRgb(
 
 /** Vérifie la parité perceptuelle directement à partir d'un screenshot PNG base64/Buffer. */
 export function auditPixelPerceptualParityFromPng(
-  pngInput: string | Buffer | Uint8Array,
+  pngInput: string | Uint8Array,
   champ: ChampPhysique,
   opts: { minLumaSpread?: number } = {},
 ): number {
@@ -1075,7 +1226,7 @@ export function auditPixelPerceptualParityFromPng(
 
 /** Convenience entry point: decodes a base64/Buffer PNG screenshot, audits perceptual parity, and slices 32×32 foveal crops. */
 export function extractLiveFovealCropsFromPng(
-  pngInput: string | Buffer | Uint8Array,
+  pngInput: string | Uint8Array,
   champ: ChampPhysique,
   opts: {
     maxCrops?: number;

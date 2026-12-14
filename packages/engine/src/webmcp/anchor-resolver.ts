@@ -105,6 +105,14 @@ const ROLE_GROUP_COMPAT: Record<string, ReadonlySet<string>> = {
   OBSTACLE_EXIT: new Set(['OBSTACLE_EXIT', 'ACTION_BUTTON', 'ICON_BUTTON']),
 };
 
+/** Checks whether a Cyclade-1 `role40` label belongs to a `.webmcp` semantic `roleGroup`. */
+export function matchesRoleGroup(role40: string, roleGroup: string): boolean {
+  if (!roleGroup) return true;
+  if (role40 === roleGroup) return true;
+  const set = ROLE_GROUP_COMPAT[roleGroup];
+  return set ? set.has(role40) : false;
+}
+
 function matchesRoleHint(atom: AtomeVisuel, roleHint: string): boolean {
   const r = roleHint.toLowerCase();
   const tag = atom.tag.toLowerCase();

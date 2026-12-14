@@ -369,6 +369,15 @@ export class HeadlessBrowser {
     const bin = findChromiumBinary(opts.executablePath);
     const tempDir = opts.userDataDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-chrome-'));
     const profileDir = opts.userDataDir ?? tempDir!;
+    // Disable Chromium's speculative TCP preconnect (`NETWORK_PREDICTION_NEVER = 2`) on fresh profiles so
+    // blocked cross-port/private iframes & subresources NEVER emit speculative TCP SYNs (zero port-scan oracle!).
+    try {
+      const prefPath = path.join(profileDir, 'Default', 'Preferences');
+      if (!fs.existsSync(prefPath)) {
+        fs.mkdirSync(path.dirname(prefPath), { recursive: true });
+        fs.writeFileSync(prefPath, JSON.stringify({ net: { network_prediction_options: 2 } }), 'utf8');
+      }
+    } catch { /* non-fatal on read-only custom userDataDir */ }
     const tempDlDir = opts.downloadDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-dl-'));
     const downloadDir = opts.downloadDir ?? tempDlDir!;
     fs.mkdirSync(downloadDir, { recursive: true });
@@ -510,6 +519,11 @@ export class HeadlessBrowser {
   /** Returns the browser-level default viewport dimensions configured at launch. */
   getDefaultViewport(): { width: number; height: number } {
     return { ...this.defaultViewport };
+  }
+
+  /** Returns the live local TCP port bound by Chromium's `--remote-debugging-port`. */
+  get cdpPort(): number {
+    return this.debugPort;
   }
 
   /** Applies default/per-page locale, timezone, geolocation, and proxy-only Fetch auth to a page session. */

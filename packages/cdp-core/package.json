@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/cdp-core",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "license": "Apache-2.0",
   "description": "Zero-Electron WebSocket CDP transport, CdpSession, HeadlessBrowser, and anti-SSRF net-guard for Cyclade",
   "homepage": "https://cyclade.ai",

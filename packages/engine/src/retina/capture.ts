@@ -155,15 +155,49 @@ export const VIEWPORT_AND_WEBMCP_EXPR = `(async () => {
     }
   } catch {}
   const verifiedLoadedVideos = [];
+  const hiddenPlaceholderRects = [];
   try {
     const sx0 = window.scrollX || 0;
     const sy0 = window.scrollY || 0;
+    const parseCssRgba = (s) => {
+      if (!s || s === 'transparent') return [0, 0, 0, 0];
+      const m = String(s).match(/rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,\\s/]+([\\d.]+%?))?\\s*\\)/i);
+      if (!m) return null;
+      let a = 1;
+      if (m[4] !== undefined) a = m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+      return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 1];
+    };
+    const relLum = (c) => {
+      const lin = (v) => { const n = v / 255; return n <= 0.03928 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4); };
+      return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    };
+    const effElBg = (el) => {
+      const stack = [];
+      let cur = el;
+      for (let d = 0; cur && d < 12; d++) {
+        if (cur.nodeType === 1) {
+          const c = parseCssRgba(getComputedStyle(cur).backgroundColor);
+          if (c && c[3] > 0.01) {
+            stack.push(c);
+            if (c[3] >= 0.99) break;
+          }
+        }
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      let bg = [255, 255, 255, 1];
+      for (let i = stack.length - 1; i >= 0; i--) {
+        const c = stack[i];
+        const a = c[3];
+        bg = [c[0] * a + bg[0] * (1 - a), c[1] * a + bg[1] * (1 - a), c[2] * a + bg[2] * (1 - a), 1];
+      }
+      return bg;
+    };
     const walkRoot = (root, offX, offY, depth) => {
-      if (!root || depth > 6 || verifiedLoadedVideos.length >= 128) return;
+      if (!root || depth > 6) return;
       const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (let i = 0; i < all.length && verifiedLoadedVideos.length < 128; i++) {
+      for (let i = 0; i < all.length; i++) {
         const el = all[i];
-        if (el.tagName === 'VIDEO') {
+        if (el.tagName === 'VIDEO' && verifiedLoadedVideos.length < 128) {
           const lbl = (el.getAttribute('aria-label') || '').trim();
           if (lbl.length >= 2 && el.readyState >= 2 && el.videoWidth >= 64 && el.videoHeight >= 64) {
             const cs = getComputedStyle(el);
@@ -177,6 +211,47 @@ export const VIEWPORT_AND_WEBMCP_EXPR = `(async () => {
               }
             }
           }
+        } else if (
+          (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') &&
+          hiddenPlaceholderRects.length < 128 &&
+          el.hasAttribute('placeholder') &&
+          String(el.getAttribute('placeholder') || '').trim().length > 0
+        ) {
+          try {
+            const ecs = getComputedStyle(el);
+            const pcs = getComputedStyle(el, '::placeholder');
+            const elOp = parseFloat(ecs.opacity || '1');
+            const phOp = parseFloat(pcs.opacity || '1');
+            const phFs = parseFloat(pcs.fontSize || ecs.fontSize || '14');
+            const phCol = parseCssRgba(pcs.webkitTextFillColor && pcs.webkitTextFillColor !== pcs.color ? pcs.webkitTextFillColor : pcs.color);
+            const phAlpha = phCol ? phCol[3] : 1;
+            const effPhAlpha = (Number.isFinite(elOp) ? elOp : 1) * (Number.isFinite(phOp) ? phOp : 1) * phAlpha;
+            let phHidden =
+              pcs.display === 'none' ||
+              pcs.visibility === 'hidden' ||
+              pcs.visibility === 'collapse' ||
+              (Number.isFinite(phFs) && phFs < 6) ||
+              effPhAlpha < 0.20;
+            if (!phHidden && phCol && (!ecs.backgroundImage || ecs.backgroundImage === 'none')) {
+              const bg = effElBg(el);
+              const fgComp = [
+                phCol[0] * effPhAlpha + bg[0] * (1 - effPhAlpha),
+                phCol[1] * effPhAlpha + bg[1] * (1 - effPhAlpha),
+                phCol[2] * effPhAlpha + bg[2] * (1 - effPhAlpha),
+                1,
+              ];
+              const l1 = relLum(fgComp), l2 = relLum(bg);
+              const cr = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+              const cd = Math.hypot(fgComp[0] - bg[0], fgComp[1] - bg[1], fgComp[2] - bg[2]) / 441.673;
+              if (cr < 1.35 && cd < 0.08) phHidden = true;
+            }
+            if (phHidden) {
+              const r = el.getBoundingClientRect();
+              if (r.width >= 1 && r.height >= 1) {
+                hiddenPlaceholderRects.push([Math.round(r.left + offX), Math.round(r.top + offY), Math.round(r.width), Math.round(r.height)]);
+              }
+            }
+          } catch {}
         }
         if (el.shadowRoot) {
           walkRoot(el.shadowRoot, offX, offY, depth + 1);
@@ -212,6 +287,7 @@ export const VIEWPORT_AND_WEBMCP_EXPR = `(async () => {
     nativeTools,
     verifiedLoadedVideos,
     hiddenSlottedRects,
+    hiddenPlaceholderRects,
   };
 })()`;
 
@@ -499,6 +575,7 @@ export async function captureRetinaFrame(
         nativeTools: NativeWebMcpTool[];
         verifiedLoadedVideos?: Array<{ r: [number, number, number, number]; lbl: string }>;
         hiddenSlottedRects?: Array<[number, number, number, number]>;
+        hiddenPlaceholderRects?: Array<[number, number, number, number]>;
       };
     };
   } | null>;
@@ -724,6 +801,32 @@ export async function captureRetinaFrame(
         a.texte = '';
         champ.security.strippedHiddenNodes += 1;
         champ.security.reasons['shadow_slot_hidden'] = (champ.security.reasons['shadow_slot_hidden'] ?? 0) + 1;
+      }
+    }
+  }
+
+  // Anti-IPI Couche 1A `::placeholder` : neutralise tout placeholder CSS masqué (`opacity: 0`, `color: transparent`,
+  // `font-size < 6px`, ou blanc-sur-blanc) AVANT la Couche 1B pixels (résistant aux fonds `<input>` rayés/bruités) !
+  const hiddenPlaceholderRects = Array.isArray(vp?.hiddenPlaceholderRects) ? vp.hiddenPlaceholderRects : [];
+  if (hiddenPlaceholderRects.length > 0) {
+    if (!champ.security) {
+      champ.security = { strippedHiddenNodes: 0, unicodeStrippedNodes: 0, pixelAuditedNodes: 0, reasons: {} };
+    }
+    for (const a of champ.atomes) {
+      if (a.frameSessionId || !a.isNativeInput || !a.placeholder) continue;
+      const [ax, ay, aw, ah] = a.docRect;
+      const matchesHiddenPh = hiddenPlaceholderRects.some(
+        ([hx, hy, hw, hh]) =>
+          Math.abs(ax - hx) <= 6 && Math.abs(ay - hy) <= 6 && Math.abs(aw - hw) <= 6 && Math.abs(ah - hh) <= 6,
+      );
+      if (matchesHiddenPh) {
+        const origPh = a.placeholder;
+        a.placeholder = '';
+        if (a.texte && origPh && a.texte.trim() === origPh.trim()) {
+          a.texte = '';
+        }
+        champ.security.strippedHiddenNodes += 1;
+        champ.security.reasons['hidden_input_placeholder'] = (champ.security.reasons['hidden_input_placeholder'] ?? 0) + 1;
       }
     }
   }

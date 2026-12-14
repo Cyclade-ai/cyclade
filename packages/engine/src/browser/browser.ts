@@ -56,7 +56,7 @@ import {
   type CommitGateRequest,
 } from '../hands/hands';
 import { settleAfterAction, waitForDocumentReady, waitWhileBusy } from '../hands/stabilizer';
-import { assertSafeNavigationUrl, assertSafeNavigationUrlWithDns } from './security';
+import { assertSafeNavigationUrl, assertSafeNavigationUrlWithDns, type NavigationGuardOptions } from './security';
 import {
   AbortError,
   AmbiguousTargetError,
@@ -106,6 +106,8 @@ export interface ActionCompletedEvent {
 
 export interface CycladePageOptions {
   allowLocalhost?: boolean;
+  /** Explicit loopback origins (e.g. `['http://localhost:4001']`) allowed for cross-port local OOPIF/subresource dev & QA. */
+  allowedLoopbackOrigins?: string[];
   captureCrops?: boolean;
   confirmCommit?: boolean;
   trace?: CausalTraceBuffer;
@@ -116,10 +118,18 @@ export interface CycladePageOptions {
 }
 
 export interface CycladeBrowserLaunchOptions extends HeadlessLaunchOptions {
+  /** Optional caller-owned singleton `Cyclade1OnnxEngine` shared across browser instances (not disposed on `browser.close()`). */
+  engine?: Cyclade1OnnxEngine;
   onnxPath?: string;
   potionPackDir?: string;
   threads?: number;
+  /** Verify ONNX SHA-256 fail-closed on load (default `true`). */
+  verifyIntegrity?: boolean;
+  /** Optional explicit SHA-256 digest when loading a custom ONNX model. */
+  expectedSha256?: string;
   allowLocalhost?: boolean;
+  /** Explicit loopback origins allowed for cross-port local OOPIF/subresource dev & QA. */
+  allowedLoopbackOrigins?: string[];
   captureCrops?: boolean;
   confirmCommit?: boolean;
 }
@@ -190,6 +200,7 @@ export class CycladePage {
   private readonly taintedSecrets = new Set<string>();
   private readonly taintedBackendIds = new Set<number>();
   private readonly grantPermissionsFn?: (permissions: string[], origin?: string) => Promise<void>;
+  private readonly navGuardOpts: NavigationGuardOptions;
 
   constructor(
     id: string,
@@ -198,6 +209,7 @@ export class CycladePage {
     closeFn: () => Promise<void>,
     opts: CycladePageOptions = {},
     grantPermissionsFn?: (permissions: string[], origin?: string) => Promise<void>,
+    blockedLocalPorts?: ReadonlySet<number>,
   ) {
     this.id = id;
     this.cdp = cdp;
@@ -205,6 +217,27 @@ export class CycladePage {
     this.closeFn = closeFn;
     this.opts = opts;
     this.grantPermissionsFn = grantPermissionsFn;
+    const allowedSet = new Set<string>();
+    for (const rawOrigin of opts.allowedLoopbackOrigins ?? []) {
+      try {
+        const parsed = new URL(rawOrigin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          allowedSet.add(parsed.origin);
+        }
+      } catch {
+        /* ignore malformed entries */
+      }
+    }
+    const blockedPorts = new Set<number>([9222, 9229]);
+    if (blockedLocalPorts) {
+      for (const p of blockedLocalPorts) {
+        if (Number.isInteger(p) && p > 0) blockedPorts.add(p);
+      }
+    }
+    this.navGuardOpts = {
+      ...(allowedSet.size > 0 ? { allowedLoopbackOrigins: allowedSet } : {}),
+      blockedLoopbackPorts: blockedPorts,
+    };
     this.network = new PassiveNetworkObserver(cdp);
     this.navGuardPromise = this.installPreSocketNavigationGuard();
   }
@@ -216,30 +249,13 @@ export class CycladePage {
         const raw = (url || '').trim();
         if (!raw || raw === 'about:blank' || raw === 'about:srcdoc') return;
         const activeCur = this.guardOriginUrl || this.lastWorld?.url || '';
-        // Allow same-session cross-port localhost OOPIF subframes in `allowLocalhost: true` dev/test mode
-        // (e.g. `127.0.0.1:portA` embedding `<iframe src="http://localhost:portB/oopif">`), while still blocking
-        // public->localhost iframe pivots and CDP debugger ports (`9222`, `9229`).
-        if (!isMainFrame && this.opts.allowLocalhost) {
-          try {
-            const targetU = new URL(raw);
-            const curU = activeCur && activeCur !== 'about:blank' ? new URL(activeCur) : null;
-            const isLoop = (h: string) => h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1';
-            const port = targetU.port || (targetU.protocol === 'https:' ? '443' : '80');
-            if (
-              (targetU.protocol === 'http:' || targetU.protocol === 'https:') &&
-              isLoop(targetU.hostname.toLowerCase()) &&
-              port !== '9222' &&
-              port !== '9229' &&
-              (!curU || isLoop(curU.hostname.toLowerCase()))
-            ) {
-              return;
-            }
-          } catch {
-            /* fall through to strict check */
-          }
-        }
         try {
-          await assertSafeNavigationUrlWithDns(raw, activeCur, Boolean(this.opts.allowLocalhost));
+          await assertSafeNavigationUrlWithDns(
+            raw,
+            activeCur,
+            Boolean(this.opts.allowLocalhost),
+            this.navGuardOpts,
+          );
         } catch (err) {
           if (err instanceof SsrfBlockedError && isMainFrame) {
             this.lastBlockedSsrf = err;
@@ -305,6 +321,11 @@ export class CycladePage {
       controlsTargets: [],
       boundErrorSources: [],
     };
+  }
+
+  /** Returns the set of secret values tainted on this page (for downstream redaction in MCP/SDK logs). */
+  getTaintedSecrets(): ReadonlySet<string> {
+    return this.taintedSecrets;
   }
 
   /** Returns the configured Commit Gate handler adapter for `.webmcp` replay & flow runners. */
@@ -585,7 +606,13 @@ export class CycladePage {
       }
       if (opts?.strict) {
         const topRaw = candidates[0].rawSc;
-        const tied = candidates.filter((c) => c.rawSc >= topRaw - 0.04);
+        const tied = candidates
+          .filter((c) => c.rawSc >= topRaw - 0.04)
+          .sort(
+            (a, b) =>
+              a.nd.atom.docRect[1] - b.nd.atom.docRect[1] ||
+              a.nd.atom.docRect[0] - b.nd.atom.docRect[0],
+          );
         if (tied.length >= 2) {
           throw new AmbiguousTargetError(
             target,
@@ -661,7 +688,12 @@ export class CycladePage {
     const landedUrl = typeof landedUrlRes?.result?.value === 'string' ? landedUrlRes.result.value : '';
     if (landedUrl && landedUrl !== 'about:blank') {
       try {
-        await assertSafeNavigationUrlWithDns(landedUrl, prevUrl, Boolean(this.opts.allowLocalhost));
+        await assertSafeNavigationUrlWithDns(
+          landedUrl,
+          prevUrl,
+          Boolean(this.opts.allowLocalhost),
+          this.navGuardOpts,
+        );
       } catch (err) {
         this.guardOriginUrl = '';
         await this.cdp.send('Page.navigate', { url: 'about:blank' }, 3_000).catch(() => {});
@@ -681,7 +713,7 @@ export class CycladePage {
     await this.guardPolicy('goto', url);
     await this.ensureNavigationGuardReady();
     const prevUrl = gotoOpts?.trustedEntry ? '' : (this.lastWorld?.url || '');
-    await assertSafeNavigationUrlWithDns(url, prevUrl, Boolean(this.opts.allowLocalhost));
+    await assertSafeNavigationUrlWithDns(url, prevUrl, Boolean(this.opts.allowLocalhost), this.navGuardOpts);
     this.lastBlockedSsrf = null;
     this.guardOriginUrl = url;
     this.cdp.lastMainDocStatus = null;
@@ -834,7 +866,12 @@ export class CycladePage {
         resolvedHref = world.url ? new URL(rawHref, world.url).href : rawHref;
       } catch {}
       try {
-        await assertSafeNavigationUrlWithDns(resolvedHref, world.url || '', Boolean(this.opts.allowLocalhost));
+        await assertSafeNavigationUrlWithDns(
+          resolvedHref,
+          world.url || '',
+          Boolean(this.opts.allowLocalhost),
+          this.navGuardOpts,
+        );
       } catch (err) {
         this.notifyDone('click', t0, false, resolvedHref);
         throw err;
@@ -888,24 +925,25 @@ export class CycladePage {
     } & Omit<ResolveNodeOptions, 'fieldsOnly'>,
   ): Promise<PageActionOutcome & { target: string; label: string; value: string; method: string; blocked?: string }> {
     const t0 = Date.now();
-    await this.guardPolicy('type', String(target), typeOpts?.sensitive ? '[REDACTED]' : text);
+    this.checkAborted();
     await this.ensureNavigationGuardReady();
     const world = await this.ensureWorld();
     const node =
       this.resolveNode(target, world, { ...typeOpts, fieldsOnly: true }) ??
       this.resolveNode(target, world, typeOpts);
-    if (!node) {
-      this.notifyDone('type', t0, false, String(target));
-      throw new TargetNotFoundError(target, 'input field not found');
-    }
-    const label = world.labelOf(node.idx) || `@${node.idx}`;
+    const label = node ? (world.labelOf(node.idx) || `@${node.idx}`) : String(target);
     const strText = String(text);
     const isSensitive = Boolean(
       typeOpts?.sensitive ||
         typeOpts?.secretAlias ||
-        node.atom.inputType === 'password' ||
-        node.role40 === 'PASSWORD_INPUT',
+        (node && (node.atom.inputType === 'password' || node.role40 === 'PASSWORD_INPUT')) ||
+        /(?:password|passwd|mot[\s_-]?de[\s_-]?passe|secret|api[\s_-]?key|cvv|cvc)/i.test(label),
     );
+    await this.guardPolicy('type', String(target), isSensitive ? '[REDACTED]' : strText);
+    if (!node) {
+      this.notifyDone('type', t0, false, String(target));
+      throw new TargetNotFoundError(target, 'input field not found');
+    }
     if (isSensitive) {
       this.taintedBackendIds.add(node.atom.backendId);
       const trimmedSecret = strText.trim();
@@ -1355,7 +1393,7 @@ export class CycladePage {
         const afterTop = ${elVar}.getBoundingClientRect().top;
         if (afterTop < ${topStickyObs + 16}) {
           const delta = ${topStickyObs + 24} - afterTop;
-          let sc = ${elVar}.parentElement;
+          let sc = ${elVar}.assignedSlot || ${elVar}.parentElement || (${elVar}.getRootNode && ${elVar}.getRootNode().host) || null;
           let nudged = false;
           while (sc && sc !== document.body && sc !== document.documentElement) {
             const oy = getComputedStyle(sc).overflowY;
@@ -1364,7 +1402,7 @@ export class CycladePage {
               nudged = true;
               break;
             }
-            sc = sc.parentElement;
+            sc = sc.assignedSlot || sc.parentElement || (sc.getRootNode && sc.getRootNode().host) || null;
           }
           if (!nudged && window.scrollY > 0) {
             window.scrollBy({ top: -delta, left: 0, behavior: 'instant' });
@@ -1378,55 +1416,67 @@ export class CycladePage {
       const words = ${JSON.stringify(words)};
       const scrollIdx = ${scrollMatchIdx === null ? 'null' : scrollMatchIdx};
       const out = [];
-      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode()) && out.length < 40) {
-        const raw = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
-        if (raw.length < 2) continue;
-        const low = raw.toLowerCase();
-        const hit = low.includes(q) || (words.length >= 2 && words.every((w) => low.includes(w)));
-        if (!hit) continue;
-        const el = node.parentElement;
-        if (!el) continue;
-        let hidden = false;
-        let sawFixed = false;
-        let cur = el;
-        for (let d = 0; cur && d < 12; d++, cur = cur.parentElement) {
-          const cs = getComputedStyle(cur);
-          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || parseFloat(cs.opacity || '1') < 0.08) { hidden = true; break; }
-          if (cs.clip === 'rect(0px, 0px, 0px, 0px)' || cs.clipPath === 'inset(100%)' || cs.clipPath === 'inset(50%)') { hidden = true; break; }
-          const ti = parseFloat(cs.textIndent || '0');
-          if (Number.isFinite(ti) && ti <= -500) { hidden = true; break; }
-          const isRoot = cur === document.body || cur === document.documentElement;
-          const isFixedBlock = !isRoot && (
-            cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' ||
-            (cs.backdropFilter && cs.backdropFilter !== 'none') ||
-            /\\b(layout|paint|strict|content)\\b/.test(cs.contain || '')
-          );
-          if (!isRoot && (!sawFixed || isFixedBlock)) {
-            const cr = cur.getBoundingClientRect();
-            if ((cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden') && (cr.width <= 2 || cr.height <= 2)) { hidden = true; break; }
+      let scrolledTarget = false;
+      const walkRoot = (root, depth) => {
+        if (!root || depth > 6 || out.length >= 40 || scrolledTarget) return;
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+        let node;
+        while ((node = walker.nextNode()) && out.length < 40 && !scrolledTarget) {
+          if (node.nodeType === 1) {
+            if (node.shadowRoot) walkRoot(node.shadowRoot, depth + 1);
+            continue;
           }
-          if (cs.position === 'fixed') sawFixed = true;
-        }
-        if (hidden) continue;
-        const s = getComputedStyle(el);
-        if (parseFloat(s.fontSize || '12') < 6) continue;
-        if (s.color === 'rgba(0, 0, 0, 0)' || s.color === 'transparent') continue;
-        if (s.color && s.backgroundColor && s.color === s.backgroundColor) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width < 4 || r.height < 4 || r.left + r.width < 0) continue;
-        const x = Math.round(r.left + window.scrollX);
-        const y = Math.round(r.top + window.scrollY);
-        if (!out.some((m) => Math.abs(m.y - y) < 28 && Math.abs(m.x - x) < 260)) {
-          const idxNow = out.length;
-          if (scrollIdx !== null && idxNow === scrollIdx) {
-            try { ${buildStickySafeScrollSnippet('el')} return true; } catch { return false; }
+          const raw = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
+          if (raw.length < 2) continue;
+          const low = raw.toLowerCase();
+          const hit = low.includes(q) || (words.length >= 2 && words.every((w) => low.includes(w)));
+          if (!hit) continue;
+          const el = node.parentElement;
+          if (!el) continue;
+          let hidden = false;
+          let sawFixed = false;
+          let cur = el;
+          for (let d = 0; cur && d < 18; d++) {
+            if (cur.nodeType === 1) {
+              const cs = getComputedStyle(cur);
+              if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || parseFloat(cs.opacity || '1') < 0.08) { hidden = true; break; }
+              if (cs.clip === 'rect(0px, 0px, 0px, 0px)' || cs.clipPath === 'inset(100%)' || cs.clipPath === 'inset(50%)') { hidden = true; break; }
+              const ti = parseFloat(cs.textIndent || '0');
+              if (Number.isFinite(ti) && ti <= -500) { hidden = true; break; }
+              const isRoot = cur === document.body || cur === document.documentElement;
+              const isFixedBlock = !isRoot && (
+                cs.transform !== 'none' || cs.filter !== 'none' || cs.perspective !== 'none' ||
+                (cs.backdropFilter && cs.backdropFilter !== 'none') ||
+                /\\b(layout|paint|strict|content)\\b/.test(cs.contain || '')
+              );
+              if (!isRoot && (!sawFixed || isFixedBlock)) {
+                const cr = cur.getBoundingClientRect();
+                if ((cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden') && (cr.width <= 2 || cr.height <= 2)) { hidden = true; break; }
+              }
+              if (cs.position === 'fixed') sawFixed = true;
+            }
+            cur = cur.assignedSlot || cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
           }
-          out.push({ x, y, text: '', domMatchIdx: idxNow });
+          if (hidden) continue;
+          const s = getComputedStyle(el);
+          if (parseFloat(s.fontSize || '12') < 6) continue;
+          if (s.color === 'rgba(0, 0, 0, 0)' || s.color === 'transparent') continue;
+          if (s.color && s.backgroundColor && s.color === s.backgroundColor) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 4 || r.height < 4 || r.left + r.width < 0) continue;
+          const x = Math.round(r.left + window.scrollX);
+          const y = Math.round(r.top + window.scrollY);
+          if (!out.some((m) => Math.abs(m.y - y) < 28 && Math.abs(m.x - x) < 260)) {
+            const idxNow = out.length;
+            if (scrollIdx !== null && idxNow === scrollIdx) {
+              try { ${buildStickySafeScrollSnippet('el')} scrolledTarget = true; return; } catch { return; }
+            }
+            out.push({ x, y, text: '', domMatchIdx: idxNow });
+          }
         }
-      }
-      if (scrollIdx !== null) return false;
+      };
+      walkRoot(document.body || document.documentElement, 0);
+      if (scrollIdx !== null) return scrolledTarget;
       return out.sort((a, b) => a.y - b.y || a.x - b.x);
     })()`;
 
@@ -1620,7 +1670,7 @@ export class CycladePage {
     return r?.result?.value as T;
   }
 
-  async screenshot(fullPage = false): Promise<Buffer> {
+  async screenshot(fullPage = false): Promise<Uint8Array> {
     this.checkAborted();
     const r = (await this.cdp.send('Page.captureScreenshot', {
       format: 'png',
@@ -1630,7 +1680,7 @@ export class CycladePage {
     return Buffer.from(r?.data || '', 'base64');
   }
 
-  async pdf(): Promise<Buffer> {
+  async pdf(): Promise<Uint8Array> {
     this.checkAborted();
     const r = (await this.cdp.send('Page.printToPDF', { printBackground: true })) as { data?: string };
     return Buffer.from(r?.data || '', 'base64');
@@ -1914,6 +1964,7 @@ export class CycladePage {
  */
 export class CycladeBrowser {
   readonly engine: Cyclade1OnnxEngine;
+  private readonly ownsEngine: boolean;
   private readonly headless: HeadlessBrowser | null;
   private readonly managedPages = new Map<string, CycladePage>();
   private readonly defaultPageOpts: CycladePageOptions;
@@ -1923,24 +1974,39 @@ export class CycladeBrowser {
     engine: Cyclade1OnnxEngine,
     headless: HeadlessBrowser | null,
     defaultPageOpts: CycladePageOptions,
+    ownsEngine = true,
   ) {
     this.engine = engine;
+    this.ownsEngine = ownsEngine;
     this.headless = headless;
     this.defaultPageOpts = defaultPageOpts;
   }
 
   static async launch(opts: CycladeBrowserLaunchOptions = {}): Promise<CycladeBrowser> {
-    const onnxPath = opts.onnxPath || Cyclade1OnnxEngine.resolveDefaultModelPath();
-    if (!onnxPath) {
-      const home = process.env.CYCLADE_HOME?.trim() || '~/.cyclade';
-      throw new CycladeError(
-        'INTERNAL_ERROR',
-        `Cyclade-1 ONNX model not found (${home}/models/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run \`npx @cyclade/mcp pull\`.`,
-      );
+    let enginePromise: Promise<Cyclade1OnnxEngine>;
+    const ownsEngine = !opts.engine;
+    if (opts.engine) {
+      enginePromise = Promise.resolve(opts.engine);
+    } else {
+      const onnxPath = opts.onnxPath || Cyclade1OnnxEngine.resolveDefaultModelPath();
+      if (!onnxPath) {
+        const home = process.env.CYCLADE_HOME?.trim() || '~/.cyclade';
+        throw new CycladeError(
+          'INTERNAL_ERROR',
+          `Cyclade-1 ONNX model not found (${home}/models/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run \`npx @cyclade/mcp pull\`.`,
+        );
+      }
+      const potionPackDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
+      enginePromise = Cyclade1OnnxEngine.load({
+        onnxPath,
+        potionPackDir,
+        threads: opts.threads ?? 4,
+        verifyIntegrity: opts.verifyIntegrity,
+        expectedSha256: opts.expectedSha256,
+      });
     }
-    const potionPackDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
     const [engine, headless] = await Promise.all([
-      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir, threads: opts.threads ?? 4 }),
+      enginePromise,
       HeadlessBrowser.launch({
         headless: opts.headless ?? true,
         userDataDir: opts.userDataDir,
@@ -1956,32 +2022,55 @@ export class CycladeBrowser {
         launchTimeoutMs: opts.launchTimeoutMs,
       }),
     ]);
-    return new CycladeBrowser(engine, headless, {
-      allowLocalhost: opts.allowLocalhost,
-      captureCrops: opts.captureCrops,
-      confirmCommit: opts.confirmCommit,
-    });
+    return new CycladeBrowser(
+      engine,
+      headless,
+      {
+        allowLocalhost: opts.allowLocalhost,
+        allowedLoopbackOrigins: opts.allowedLoopbackOrigins,
+        captureCrops: opts.captureCrops,
+        confirmCommit: opts.confirmCommit,
+      },
+      ownsEngine,
+    );
   }
 
   /** Attaches `Cyclade-1` directly to a remote Chromium CDP tab (`--remote-debugging-port`). */
   static async connectPage(
     cdpHttpOrWsUrl: string,
     opts: {
+      engine?: Cyclade1OnnxEngine;
       onnxPath?: string;
       potionPackDir?: string;
       threads?: number;
+      verifyIntegrity?: boolean;
+      expectedSha256?: string;
       locale?: string;
       timezoneId?: string;
       geolocation?: { latitude: number; longitude: number; accuracy?: number };
     } & CycladePageOptions = {},
   ): Promise<{ browser: CycladeBrowser; page: CycladePage }> {
-    const onnxPath = opts.onnxPath || Cyclade1OnnxEngine.resolveDefaultModelPath();
-    if (!onnxPath) {
-      const home = process.env.CYCLADE_HOME?.trim() || '~/.cyclade';
-      throw new CycladeError(
-        'INTERNAL_ERROR',
-        `Cyclade-1 ONNX model not found (${home}/models/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run \`npx @cyclade/mcp pull\`.`,
-      );
+    const ownsEngine = !opts.engine;
+    let enginePromise: Promise<Cyclade1OnnxEngine>;
+    if (opts.engine) {
+      enginePromise = Promise.resolve(opts.engine);
+    } else {
+      const onnxPath = opts.onnxPath || Cyclade1OnnxEngine.resolveDefaultModelPath();
+      if (!onnxPath) {
+        const home = process.env.CYCLADE_HOME?.trim() || '~/.cyclade';
+        throw new CycladeError(
+          'INTERNAL_ERROR',
+          `Cyclade-1 ONNX model not found (${home}/models/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run \`npx @cyclade/mcp pull\`.`,
+        );
+      }
+      const potionPackDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
+      enginePromise = Cyclade1OnnxEngine.load({
+        onnxPath,
+        potionPackDir,
+        threads: opts.threads ?? 4,
+        verifyIntegrity: opts.verifyIntegrity,
+        expectedSha256: opts.expectedSha256,
+      });
     }
     let wsUrl = cdpHttpOrWsUrl;
     if (/^https?:\/\//i.test(wsUrl)) {
@@ -1991,9 +2080,8 @@ export class CycladeBrowser {
       if (!pg?.webSocketDebuggerUrl) throw new CycladeError('INTERNAL_ERROR', `No CDP page target found at ${cdpHttpOrWsUrl}`);
       wsUrl = pg.webSocketDebuggerUrl;
     }
-    const potionPackDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
     const [engine, transport] = await Promise.all([
-      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir, threads: opts.threads ?? 4 }),
+      enginePromise,
       WebSocketCdpTransport.connect(wsUrl),
     ]);
     const cdp = new CdpSession(transport);
@@ -2003,7 +2091,12 @@ export class CycladeBrowser {
     if (opts.timezoneId) await cdp.setTimezone(opts.timezoneId).catch(() => {});
     if (opts.geolocation) await cdp.setGeolocation(opts.geolocation).catch(() => {});
     await sleep(25);
-    const browser = new CycladeBrowser(engine, null, opts);
+    const remoteBlockedPorts = new Set<number>([9222, 9229]);
+    try {
+      const pNum = Number(new URL(wsUrl).port);
+      if (Number.isInteger(pNum) && pNum > 0) remoteBlockedPorts.add(pNum);
+    } catch { /* ignore */ }
+    const browser = new CycladeBrowser(engine, null, opts, ownsEngine);
     const id = `tab_${browser.seq++}`;
     const page = new CycladePage(
       id,
@@ -2014,6 +2107,8 @@ export class CycladeBrowser {
         transport.detach();
       },
       opts,
+      undefined,
+      remoteBlockedPorts,
     );
     browser.managedPages.set(id, page);
     return { browser, page };
@@ -2031,11 +2126,28 @@ export class CycladeBrowser {
     return this.headless.onDisconnected(listener as () => void);
   }
 
+  private getBlockedLocalPorts(): Set<number> {
+    const s = new Set<number>([9222, 9229]);
+    const livePort = this.headless?.cdpPort;
+    if (typeof livePort === 'number' && Number.isInteger(livePort) && livePort > 0) {
+      s.add(livePort);
+    }
+    return s;
+  }
+
+  /** Returns the local CDP TCP port bound by the launched Chromium instance (or `null` for remote sessions). */
+  get cdpPort(): number | null {
+    return this.headless ? this.headless.cdpPort : null;
+  }
+
   async newPage(opts: HeadlessPageOptions & CycladePageOptions = {}): Promise<CycladePage> {
     if (!this.headless) throw new CycladeError('BROWSER_CLOSED', 'newPage() requires CycladeBrowser.launch()');
     const mergedPageOpts: CycladePageOptions = { ...this.defaultPageOpts, ...opts };
+    const blockedPorts = this.getBlockedLocalPorts();
     if (opts.url && opts.url !== 'about:blank') {
-      await assertSafeNavigationUrlWithDns(opts.url, '', Boolean(mergedPageOpts.allowLocalhost));
+      await assertSafeNavigationUrlWithDns(opts.url, '', Boolean(mergedPageOpts.allowLocalhost), {
+        blockedLoopbackPorts: blockedPorts,
+      });
     }
     const defVp = this.headless.getDefaultViewport();
     const handle: HeadlessPageHandle = await this.headless.newPage({
@@ -2062,6 +2174,7 @@ export class CycladeBrowser {
       },
       mergedPageOpts,
       (permissions, origin) => this.headless!.grantPermissions(permissions, { origin }),
+      blockedPorts,
     );
     this.managedPages.set(id, page);
     return page;
@@ -2074,6 +2187,7 @@ export class CycladeBrowser {
     const ctxPageDefaults: CycladePageOptions = {
       ...this.defaultPageOpts,
       ...(opts.allowLocalhost !== undefined ? { allowLocalhost: opts.allowLocalhost } : {}),
+      ...(opts.allowedLoopbackOrigins !== undefined ? { allowedLoopbackOrigins: opts.allowedLoopbackOrigins } : {}),
       ...(opts.captureCrops !== undefined ? { captureCrops: opts.captureCrops } : {}),
       ...(opts.confirmCommit !== undefined ? { confirmCommit: opts.confirmCommit } : {}),
       ...(opts.onCommitGate ? { onCommitGate: opts.onCommitGate } : {}),
@@ -2088,8 +2202,11 @@ export class CycladeBrowser {
       downloadDir: ctx.downloadDir,
       newPage: async (pageOpts: Omit<HeadlessPageOptions, 'browserContextId'> & CycladePageOptions = {}): Promise<CycladePage> => {
         const mergedPageOpts: CycladePageOptions = { ...ctxPageDefaults, ...pageOpts };
+        const blockedPorts = this.getBlockedLocalPorts();
         if (pageOpts.url && pageOpts.url !== 'about:blank') {
-          await assertSafeNavigationUrlWithDns(pageOpts.url, '', Boolean(mergedPageOpts.allowLocalhost));
+          await assertSafeNavigationUrlWithDns(pageOpts.url, '', Boolean(mergedPageOpts.allowLocalhost), {
+            blockedLoopbackPorts: blockedPorts,
+          });
         }
         const defVp = this.headless!.getDefaultViewport();
         const handle = await ctx.newPage({
@@ -2110,6 +2227,7 @@ export class CycladeBrowser {
           mergedPageOpts,
           (permissions, origin) =>
             this.headless!.grantPermissions(permissions, { browserContextId: ctx.browserContextId, origin }),
+          blockedPorts,
         );
         ctxManaged.set(id, page);
         this.managedPages.set(id, page);
@@ -2147,6 +2265,8 @@ export class CycladeBrowser {
     }
     this.managedPages.clear();
     if (this.headless) await this.headless.close().catch(() => {});
-    await (this.engine as unknown as { dispose?: () => Promise<void> }).dispose?.().catch(() => {});
+    if (this.ownsEngine) {
+      await (this.engine as unknown as { dispose?: () => Promise<void> }).dispose?.().catch(() => {});
+    }
   }
 }

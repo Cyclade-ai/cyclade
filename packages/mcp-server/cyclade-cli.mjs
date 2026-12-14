@@ -59,6 +59,32 @@ function wantsSubcommandHelp(args) {
   return args.includes('--help') || args.includes('-h');
 }
 
+function loadTrustedPublicKeysFromSpec(spec, contextLabel) {
+  const raw = String(spec || '').trim();
+  if (!raw) return undefined;
+  const keys = [];
+  for (const part of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    if (!fs.existsSync(part)) {
+      console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys path not found: "${part}"`);
+      process.exit(1);
+    }
+    const st = fs.statSync(part);
+    if (st.isDirectory()) {
+      for (const f of fs.readdirSync(part).sort()) {
+        if (!f.endsWith('.pem') && !f.endsWith('.pub')) continue;
+        keys.push(fs.readFileSync(path.join(part, f), 'utf8'));
+      }
+    } else {
+      keys.push(fs.readFileSync(part, 'utf8'));
+    }
+  }
+  if (keys.length === 0) {
+    console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys contained no .pem/.pub files: "${raw}"`);
+    process.exit(1);
+  }
+  return keys;
+}
+
 function levenshtein(a, b) {
   const m = a.length;
   const n = b.length;
@@ -138,22 +164,23 @@ Open a URL in headless Chromium, run Retina + Cyclade-1, and print the Cyclade-1
   --allow-localhost     Allow loopback URLs (127.0.0.1 / localhost)
   --viewport WxH        Set viewport dimensions (e.g. 390x844 or 1280x800)`,
 
-  skills: `Usage: ${CLI_CMD} skills [list | validate <file.webmcp> [--allow-unsigned] | seal <file.webmcp>]
+  skills: `Usage: ${CLI_CMD} skills [list | validate <file.webmcp> | seal <file.webmcp>]
+                     [--allow-unsigned] [--trusted-webmcp-keys <pemFile|dir>] [--json]
 
 Inspect, validate, or SHA-256 seal declarative .webmcp skill/flow files.
-  list                  List valid skills in $CYCLADE_HOME/webmcp/ (default)
-  validate <file>       Validate schema, Zero-Trust rules, and SHA-256 integrity (fail-closed)
+  list                  List valid skills and flows in $CYCLADE_HOME/webmcp/ (default)
+  validate <file>       Validate schema, Zero-Trust rules, SHA-256 integrity, and optional Ed25519 signature (fail-closed)
   seal <file>           Validate and stamp canonical SHA-256 integrity hash onto <file>`,
 
   run: `Usage: ${CLI_CMD} run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit]
-                  [--allow-localhost] [--allow-unsigned] [--trusted-webmcp-keys <pemFile>]
+                  [--allow-localhost] [--allow-unsigned] [--trusted-webmcp-keys <pemFile|dir>]
 
 Validate and execute a declarative .webmcp site skill or multi-site flow at Speed 1/2 (0 LLM tokens).`,
 
   mcp: `Usage: ${CLI_CMD} mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>]
                   [--proxy-bypass <list>] [--allow-localhost] [--allow-commit]
                   [--allow-commit-localhost] [--commit-gate-ui] [--allow-webmcp-write]
-                  [--allow-unsigned] [--no-crops]
+                  [--allow-unsigned] [--trusted-webmcp-keys <pemFile|dir>] [--no-crops]
 
 Start the Cyclade Browser MCP 2024-11-05 stdio server.`,
 };
@@ -184,7 +211,7 @@ Usage:
                                                  Inspect, validate, or SHA-256 seal .webmcp skills
   ${CLI_CMD} mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>] [--proxy-bypass <list>]
               [--allow-localhost] [--allow-commit] [--allow-commit-localhost] [--commit-gate-ui]
-              [--allow-webmcp-write] [--no-crops]
+              [--allow-webmcp-write] [--trusted-webmcp-keys <pemFile|dir>] [--no-crops]
                                                  Run the pure Cyclade Browser stdio MCP server
   ${CLI_CMD} --version                           Print CLI version
 
@@ -439,6 +466,7 @@ if (cmd === 'mcp') {
       potionLoaded,
       webmcpSites: regStats.loadedSites,
       webmcpTools: regStats.loadedTools,
+      webmcpFlows: regStats.loadedFlows ?? 0,
       smoke: {
         nodes: obs.world.nodes.length,
         captureMs: obs.world.captureMs,
@@ -453,7 +481,7 @@ if (cmd === 'mcp') {
       console.log(`Cyclade-1: ${onnxPath} (${report.onnxSizeMb.toFixed(2)} MB, sha256=${onnxSha.slice(0, 16)}...)`);
       console.log(`Loaded   : ${loadMs} ms`);
       console.log(`Potion101: ${potionLoaded ? `LOADED (${potionPackDir || 'default'})` : `FALLBACK-HASH (${potionPackDir || 'pack not found'})`}`);
-      console.log(`WebMCP   : ${regStats.loadedSites} sites, ${regStats.loadedTools} tools (${reg.webmcpDir})`);
+      console.log(`WebMCP   : ${regStats.loadedSites} sites, ${regStats.loadedTools} tools, ${regStats.loadedFlows ?? 0} flows (${reg.webmcpDir})`);
       const smokeTag = report.ok ? 'Smoke OK ' : 'Smoke FAIL';
       console.log(`${smokeTag}: nodes=${obs.world.nodes.length} | capture=${obs.world.captureMs}ms | onnx=${obs.world.inferMs.toFixed(1)}ms | scene=${obs.world.scene12}`);
     }
@@ -502,13 +530,15 @@ if (cmd === 'mcp') {
     if (browser) await browser.close().catch(() => {});
   }
 } else if (cmd === 'skills') {
-  validateSubcommandFlags(subArgs, ['--allow-unsigned', '--json'], [], 'skills');
-  const positional = subArgs.filter((a) => !a.startsWith('-'));
+  validateSubcommandFlags(subArgs, ['--allow-unsigned', '--json'], ['--trusted-webmcp-keys'], 'skills');
+  const positional = subArgs.filter((a, i, arr) => !a.startsWith('-') && !(i > 0 && arr[i - 1] === '--trusted-webmcp-keys'));
   const sub = positional[0] || 'list';
+  const keysSpec = flag('--trusted-webmcp-keys', process.env.CYCLADE_TRUSTED_WEBMCP_KEYS || '');
+  const trustedPublicKeys = loadTrustedPublicKeysFromSpec(keysSpec, `skills ${sub}`);
   if (sub === 'validate') {
     const targetFile = positional[1];
     if (!targetFile) {
-      console.error(`Usage: ${CLI_CMD} skills validate <file.webmcp> [--allow-unsigned]`);
+      console.error(`Usage: ${CLI_CMD} skills validate <file.webmcp> [--allow-unsigned] [--trusted-webmcp-keys <pub.pem>]`);
       process.exit(1);
     }
     if (!fs.existsSync(targetFile)) {
@@ -522,7 +552,10 @@ if (cmd === 'mcp') {
       console.error(`ERROR (skills validate): invalid JSON in "${targetFile}" — ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
     }
-    const v = validateWebMcpDocument(doc, { requireIntegrity: !argv.includes('--allow-unsigned') });
+    const v = validateWebMcpDocument(doc, {
+      requireIntegrity: !argv.includes('--allow-unsigned'),
+      ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
+    });
     console.log(JSON.stringify(v, null, 2));
     process.exit(v.valid ? 0 : 1);
   } else if (sub === 'seal') {
@@ -555,19 +588,27 @@ if (cmd === 'mcp') {
     const reg = new WebMcpRegistry({
       webmcpDir: path.join(defaultCycladeHomeDir(), 'webmcp'),
       allowUnsigned: argv.includes('--allow-unsigned'),
+      ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
     });
     const stats = reg.reload();
     const tools = reg.listTools({ limit: 50 }).map((t) => ({
+      kind: 'site',
       ref: t.ref,
       mcpName: t.mcpName,
       description: t.tool.description,
+    }));
+    const flows = (typeof reg.listFlows === 'function' ? reg.listFlows({ limit: 50 }) : []).map((f) => ({
+      kind: 'flow',
+      ref: f.id,
+      name: f.name,
+      description: f.description,
     }));
     if (stats.errors.length > 0 && !jsonOut) {
       for (const e of stats.errors) {
         console.error(`[WARN] skipped ${path.basename(e.file)}: ${e.errors.join('; ')}`);
       }
     }
-    console.log(JSON.stringify(tools, null, 2));
+    console.log(JSON.stringify([...tools, ...flows], null, 2));
   } else {
     console.error(`ERROR (skills): unknown subcommand "${sub}". Expected "list", "validate <file>", or "seal <file>".`);
     process.exit(1);
@@ -579,9 +620,9 @@ if (cmd === 'mcp') {
     ['--tool', '--input', '--trusted-webmcp-keys'],
     'run',
   );
-  const file = subArgs.find((a) => !a.startsWith('-'));
+  const file = subArgs.find((a, i, arr) => !a.startsWith('-') && !(i > 0 && ['--tool', '--input', '--trusted-webmcp-keys'].includes(arr[i - 1])));
   if (!file || !fs.existsSync(file)) {
-    console.error(`Usage: ${CLI_CMD} run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit] [--allow-localhost] [--allow-unsigned]`);
+    console.error(`Usage: ${CLI_CMD} run <file.webmcp> [--tool <name>] [--input '{...}'] [--allow-commit] [--allow-localhost] [--allow-unsigned] [--trusted-webmcp-keys <pub.pem>]`);
     process.exit(1);
   }
   let doc;
@@ -592,15 +633,8 @@ if (cmd === 'mcp') {
     process.exit(1);
   }
   const allowUnsigned = argv.includes('--allow-unsigned');
-  const keysPath = flag('--trusted-webmcp-keys', '');
-  let trustedPublicKeys;
-  if (keysPath) {
-    if (!fs.existsSync(keysPath)) {
-      console.error(`ERROR (run): --trusted-webmcp-keys file not found: "${keysPath}"`);
-      process.exit(1);
-    }
-    trustedPublicKeys = [fs.readFileSync(keysPath, 'utf8')];
-  }
+  const keysPath = flag('--trusted-webmcp-keys', process.env.CYCLADE_TRUSTED_WEBMCP_KEYS || '');
+  const trustedPublicKeys = loadTrustedPublicKeysFromSpec(keysPath, 'run');
   const validation = validateWebMcpDocument(doc, {
     requireIntegrity: !allowUnsigned,
     ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
@@ -628,6 +662,9 @@ if (cmd === 'mcp') {
       res = await executeWebMcpFlow(doc, input, {
         registry: reg,
         confirmCommit,
+        verifyIntegrity: !allowUnsigned,
+        ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
+        createPage: () => browser.newPage({ allowLocalhost, confirmCommit }),
         replayCtx: {
           page: pg,
           allowLocalhost,

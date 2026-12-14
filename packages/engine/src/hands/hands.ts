@@ -77,8 +77,22 @@ function foldCommitText(raw: string): string {
     .replace(/ß/g, 'ss');
 }
 
+/** Matches prefix or postfix currency amounts (`$50,000`, `€129`, `499 €`, `500 EUR`, `EUR 500`, `1,200.50 USD`) without broken `\b` after non-word currency symbols. */
+export const CURRENCY_AMOUNT_RE =
+  /(?:[$€£¥₩₹]\s*\d[\d.,\s]{0,16}|\d[\d.,]{0,16}\s*[$€£¥₩₹]|\b(?:usd|eur|gbp|chf|cad|aud|jpy|pln|sek|nok|dkk)\s*\d[\d.,\s]{0,16}|\d[\d.,]{0,16}\s*(?:usd|eur|gbp|chf|cad|aud|jpy|pln|sek|nok|dkk|euros?|dollars?|pounds?|francs?)\b)/i;
+
+const TRANSACTIONAL_VERB_WITH_AMOUNT_RE =
+  /(?:^|[\s&/+:-])(?:pay|payer|bezahlen|pagar|paga|betalen|betaal|send|envoyer|wire|virer|transfer|transférer|transferir|remit|disburse|donate|donner|spenden|donar|doar|doneren|buy|acheter|kaufen|comprar|order|commander|bestellen|checkout|régler|regler|valider|confirmer|confirm|approve|approuver|authorize|autoriser|submit|charge|débiter|debiter|withdraw|retirer|virement|überweisen|overmaken)(?=$|[\s.,;:!?()[\]"'»/+&:-])/i;
+
+const READONLY_PREFIX_RE =
+  /^(?:view|see|show|track|inspect|check|compare|browse|search|filter|sort|estimate|calculate|preview|details?\s+of|history\s+of|voir|afficher|suivre|consulter|estimer|calculer|add\s+to\s+(?:cart|bag|basket|wishlist)|ajouter\s+au\s+panier)\b/i;
+
+/** Matches `confirm/approve/authorize/submit/complete/execute <optional words/amount> <financial/destructive noun>`. */
+const VERB_TO_CRITICAL_OBJECT_RE =
+  /\b(?:confirm|confirmer|confirmar|conferma|bestätigen|bevestigen|approve|approuver|authorize|autoriser|submit|complete|execute|initiate|send|envoyer|valider|finaliser|effectuer|realizar|effettua)\s+(?:[\w$€£¥₩₹.,'’/\-]+\s+){0,5}(?:transfer|wire(?:\s+transfer)?|bank\s+transfer|payment|payout|order|purchase|donation|withdrawal|transaction|virement|paiement|commande|don|prélèvement|überweisung|zahlung|bestellung|transferencia|transferência|bonifico|overboeking|deletion|cancellation)\b/i;
+
 const UNAMBIGUOUS_COMMIT_RE =
-  /(?:^(?:pay|payer|pagar|paga|betaal|donar|doar)(?:\s*[:!-])?$|\b(?:pay(?:\s+(?:now|with\b|order|invoice|bill|and\b|today|immediately|here|online|by\b|via\b|total)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|payer(?:\s+(?:maintenant|la\s+commande|mon\s+panier|par\b|avec\b|et\b)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|(?:jetzt\s+|sofort\s+|online\s+|sicher\s+)?bezahlen|pagar(?:\s+(?:ahora|agora|pedido|compra|con\b|com\b)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|paga(?:\s+(?:ora|adesso|subito|con\b|e\s+conferma)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|(?:nu\s+)?betalen|betaal(?:\s+(?:nu|met\b)|(?:\s*[$€£¥₩₹]\s*|\s+)\d+)|afrekenen|complete\s+(?:purchase|order|payment|checkout|donation|transfer|booking|transaction)|place\s+(?:your\s+|my\s+)?order|submit\s+(?:order|payment|donation|application|transfer|wire|claim)|confirm\s+(?:and\s+pay|payment|order|purchase|booking|reservation|transfer|donation|wire|deletion|cancellation)|(?:review|order|buy|submit)\s+and\s+pay|buy\s+now|purchase\s+now|order\s+now|checkout\s+now|proceed\s+to\s+pay(?:ment)?|charge\s+(?:my\s+|your\s+|credit\s+|debit\s+)?card|commander\s+et\s+payer|finaliser\s+(?:la\s+commande|l['’]achat|le\s+paiement|mon\s+don)|valider\s+(?:le\s+paiement|la\s+commande|mon\s+don|le\s+don|l['’]achat|le\s+virement)|confirmer\s+(?:la\s+commande|le\s+paiement|le\s+virement|l['’]achat|la\s+suppression)|acheter\s+maintenant|(?:kostenpflichtig|zahlungspflichtig)\s+bestellen|(?:bestellung|kauf)\s+abschliessen|zahlung\s+(?:abschliessen|bestätigen|ausführen)|jetzt\s+kaufen|finalizar\s+(?:compra|pedido|pago|pagamento)|concluir\s+(?:compra|pedido|pagamento)|realizar\s+(?:pedido|pago|transferencia)|comprar\s+(?:ahora|agora)|confirmar\s+(?:pedido|pago|compra|pagamento|transferencia|transferência|donación|doação)|fazer\s+(?:pedido|pagamento|transferência|doação)|(?:acquista|compra)\s+(?:ora|adesso|subito)|completa\s+(?:l['’])?(?:ordine|acquisto|pagamento)|conferma\s+(?:l['’])?(?:ordine|acquisto|pagamento|bonifico|donazione)|effettua\s+(?:l['’])?(?:ordine|pagamento|bonifico)|invia\s+(?:ordine|bonifico|denaro|pagamento)|nu\s+kopen|bestelling\s+(?:plaatsen|afronden|bevestigen)|aankoop\s+(?:afronden|voltooien|bevestigen)|bestellen\s+en\s+betalen|betaling\s+bevestigen|donate(?:\s+now|\s+monthly|\s+today|\s+with\b|\s*[$€£¥₩₹]\s*\d+|\s+\d+)?|make\s+a\s+donation|give\s+now|donner|faire\s+un\s+don|je\s+donne|je\s+fais\s+un\s+don|(?:jetzt\s+|online[-\s]+)?spenden|spende\s+(?:abschliessen|absenden|bestätigen)|donar\s+ahora|hacer\s+una\s+donación|dona\s+(?:ora|adesso|subito|\d+|[$€£¥₩₹]\s*\d+)|fai\s+una\s+donazione|doar\s+agora|(?:nu\s+)?doneren|doneer(?:\s+nu)?|doe\s+een\s+donatie|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|profile|organization|workspace|repository|project|database|all\s+(?:data|records|files|emails|users|keys))|permanently\s+(?:delete|remove|erase|close)|close\s+(?:my\s+|your\s+)?account|deactivate\s+(?:my\s+|your\s+)?account|terminate\s+(?:my\s+|your\s+)?(?:account|subscription|contract|service)|cancel\s+(?:my\s+|your\s+)?(?:subscription|membership|plan|policy|order)|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access|credentials?|sessions?|certificates?)|supprimer\s+(?:mon\s+|le\s+|définitivement\s+)?(?:compte|profil|toutes?\s+les\s+données)|(?:clôturer|fermer)\s+(?:mon\s+|le\s+)?compte|résilier\s+(?:mon\s+|l['’])?abonnement|révoquer\s+(?:les?\s+)?(?:clés?|jetons?|accès)|(?:konto|account)\s+(?:unwiderruflich\s+|endgültig\s+|dauerhaft\s+)?(?:löschen|schliessen|kündigen)|(?:abo|abonnement|vertrag|mitgliedschaft)\s+kündigen|(?:geld\s+|jetzt\s+)?überweisen|überweisung\s+(?:ausführen|absenden|bestätigen|freigeben)|(?:eliminar|borrar|cerrar|desactivar)\s+(?:mi\s+|la\s+)?cuenta|cancelar\s+(?:mi\s+)?suscripción|(?:elimina|cancella|chiudi|disattiva)\s+(?:il\s+mio\s+|l['’])?account|(?:disdici|annulla)\s+(?:l['’])?abbonamento|(?:excluir|apagar|deletar|encerrar|fechar|desativar)\s+(?:minha\s+|a\s+)?conta|cancelar\s+(?:minha\s+)?assinatura|account\s+(?:permanent\s+|definitief\s+)?(?:verwijderen|sluiten|opheffen|deactiveren)|verwijder\s+(?:mijn\s+)?account|abonnement\s+opzeggen|(?:geld\s+)?overmaken|overboeking\s+bevestigen|(?:send|initiate|execute|make|approve|authorize|release|disburse)\s+(?:a\s+|this\s+|the\s+)?(?:wire(?:\s+transfer)?|bank\s+transfer|transfer|payout|payment|money|funds|transaction|withdrawal)|(?:wire|send|transfer|remit|disburse|envoyer|virer|transférer)\s+(?:(?:[$€£¥₩₹]|usd|eur|gbp|chf)\s*\d[\d,.]{0,16}|\d[\d,.]{0,16}\s*(?:[$€£¥₩₹]|(?:usd|eur|gbp|chf)\b))|virement(?:\s+(?:de\s+|immédiat\s+|sepa\s+|bancaire\s+)?(?:[$€£¥₩₹]\s*\d[\d,.]{0,16}|\d[\d,.]{0,16}\s*[$€£¥₩₹]?))|wire\s+transfer|send\s+money|transfer\s+(?:funds|money)|transferir\s+(?:dinero|fondos|dinheiro|fundos|valor)|(?:effectuer|envoyer|approuver|autoriser)\s+(?:un\s+|le\s+)?(?:virement|paiement|prélèvement)|authorize\s+(?:payment|transfer|wire)|withdraw\s+(?:funds|money|all|\d+)|(?:wipe|purge|drop|destroy|erase|reset|clear)\s+(?:(?:the\s+|our\s+|my\s+)?(?:production|prod|live)\s+)?(?:db|database|tables?|all\s+(?:data|records|tables|files|users|logs|items|accounts)|everything))\b|今すぐ購入|購入を確定|購入する|注文を確定|注文する|今すぐ支払う|支払いを確定|(?:を)?支払う|決済する|決済を確定|寄付する|今すぐ寄付|送金する|振込(?:を実行|する)|アカウント(?:を)?削除|退会する|解約する|定期購入を解約|立即购买|立即購買|确认购买|確認購買|立即支付|确认支付|確認支付|去支付|立即付款|确认付款|確認付款|去付款|^(?:付款|支付)$|提交订单|提交訂單|确认下单|確認下單|立即下单|立即下單|立即捐赠|立即捐贈|确认转账|確認轉帳|立即转账|立即轉帳|注销账号|註銷帳號|删除账户|刪除帳戶|永久删除|永久刪除|取消订阅|取消訂閱|결제하기|지금\s*결제|구매하기|지금\s*구매|주문\s*확정|주문하기|송금하기|이체하기|기부하기|후원하기|계정\s*삭제|회원\s*탈퇴|구독\s*취소|구독\s*해지)/i;
+  /(?:^(?:pay|payer|pagar|paga|betaal|donar|doar|régler|regler)(?:\s*[:!-])?$|\b(?:pay(?:\s+(?:now|with\b|order|invoice|bill|and\b|today|immediately|here|online|by\b|via\b|total))|payer(?:\s+(?:maintenant|la\s+commande|mon\s+panier|par\b|avec\b|et\b))|(?:jetzt\s+|sofort\s+|online\s+|sicher\s+)?bezahlen|pagar(?:\s+(?:ahora|agora|pedido|compra|con\b|com\b))|paga(?:\s+(?:ora|adesso|subito|con\b|e\s+conferma))|(?:nu\s+)?betalen|betaal(?:\s+(?:nu|met\b))|afrekenen|complete\s+(?:purchase|order|payment|checkout|donation|transfer|booking|transaction)|place\s+(?:your\s+|my\s+)?order|submit\s+(?:order|payment|donation|application|transfer|wire|claim)|confirm\s+(?:and\s+pay|payment|order|purchase|booking|reservation|transfer|donation|wire|deletion|cancellation)|(?:review|order|buy|submit)\s+and\s+pay|buy\s+now|purchase\s+now|order\s+now|checkout\s+now|proceed\s+to\s+pay(?:ment)?|charge\s+(?:my\s+|your\s+|credit\s+|debit\s+)?card|commander\s+et\s+payer|finaliser\s+(?:la\s+commande|l['’]achat|le\s+paiement|mon\s+don)|valider\s+(?:le\s+paiement|la\s+commande|mon\s+don|le\s+don|l['’]achat|le\s+virement)|confirmer\s+(?:la\s+commande|le\s+paiement|le\s+virement|l['’]achat|la\s+suppression)|acheter\s+maintenant|(?:kostenpflichtig|zahlungspflichtig)\s+bestellen|(?:bestellung|kauf)\s+abschliessen|zahlung\s+(?:abschliessen|bestätigen|ausführen)|jetzt\s+kaufen|finalizar\s+(?:compra|pedido|pago|pagamento)|concluir\s+(?:compra|pedido|pagamento)|realizar\s+(?:pedido|pago|transferencia)|comprar\s+(?:ahora|agora)|confirmar\s+(?:pedido|pago|compra|pagamento|transferencia|transferência|donación|doação)|fazer\s+(?:pedido|pagamento|transferência|doação)|(?:acquista|compra)\s+(?:ora|adesso|subito)|completa\s+(?:l['’])?(?:ordine|acquisto|pagamento)|conferma\s+(?:l['’])?(?:ordine|acquisto|pagamento|bonifico|donazione)|effettua\s+(?:l['’])?(?:ordine|pagamento|bonifico)|invia\s+(?:ordine|bonifico|denaro|pagamento)|nu\s+kopen|bestelling\s+(?:plaatsen|afronden|bevestigen)|aankoop\s+(?:afronden|voltooien|bevestigen)|bestellen\s+en\s+betalen|betaling\s+bevestigen|donate(?:\s+now|\s+monthly|\s+today|\s+with\b)?|make\s+a\s+donation|give\s+now|donner|faire\s+un\s+don|je\s+donne|je\s+fais\s+un\s+don|(?:jetzt\s+|online[-\s]+)?spenden|spende\s+(?:abschliessen|absenden|bestätigen)|donar\s+ahora|hacer\s+una\s+donación|dona\s+(?:ora|adesso|subito)|fai\s+una\s+donazione|doar\s+agora|(?:nu\s+)?doneren|doneer(?:\s+nu)?|doe\s+een\s+donatie|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|profile|organization|workspace|repository|project|database|all\s+(?:data|records|files|emails|users|keys))|permanently\s+(?:delete|remove|erase|close)|close\s+(?:my\s+|your\s+)?account|deactivate\s+(?:my\s+|your\s+)?account|terminate\s+(?:my\s+|your\s+)?(?:account|subscription|contract|service)|cancel\s+(?:my\s+|your\s+)?(?:subscription|membership|plan|policy|order)|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access|credentials?|sessions?|certificates?)|supprimer\s+(?:mon\s+|le\s+|définitivement\s+)?(?:compte|profil|toutes?\s+les\s+données)|(?:clôturer|fermer)\s+(?:mon\s+|le\s+)?compte|résilier\s+(?:mon\s+|l['’])?abonnement|révoquer\s+(?:les?\s+)?(?:clés?|jetons?|accès)|(?:konto|account)\s+(?:unwiderruflich\s+|endgültig\s+|dauerhaft\s+)?(?:löschen|schliessen|kündigen)|(?:abo|abonnement|vertrag|mitgliedschaft)\s+kündigen|(?:geld\s+|jetzt\s+)?überweisen|überweisung\s+(?:ausführen|absenden|bestätigen|freigeben)|(?:eliminar|borrar|cerrar|desactivar)\s+(?:mi\s+|la\s+)?cuenta|cancelar\s+(?:mi\s+)?suscripción|(?:elimina|cancella|chiudi|disattiva)\s+(?:il\s+mio\s+|l['’])?account|(?:disdici|annulla)\s+(?:l['’])?abbonamento|(?:excluir|apagar|deletar|encerrar|fechar|desativar)\s+(?:minha\s+|a\s+)?conta|cancelar\s+(?:minha\s+)?assinatura|account\s+(?:permanent\s+|definitief\s+)?(?:verwijderen|sluiten|opheffen|deactiveren)|verwijder\s+(?:mijn\s+)?account|abonnement\s+opzeggen|(?:geld\s+)?overmaken|overboeking\s+bevestigen|(?:send|initiate|execute|make|approve|authorize|release|disburse)\s+(?:a\s+|this\s+|the\s+)?(?:wire(?:\s+transfer)?|bank\s+transfer|transfer|payout|payment|money|funds|transaction|withdrawal)|wire\s+transfer|send\s+money|transfer\s+(?:funds|money)|transferir\s+(?:dinero|fondos|dinheiro|fundos|valor)|(?:effectuer|envoyer|approuver|autoriser)\s+(?:un\s+|le\s+)?(?:virement|paiement|prélèvement)|authorize\s+(?:payment|transfer|wire)|withdraw\s+(?:funds|money|all|\d+)|(?:wipe|purge|drop|destroy|erase|reset|clear)\s+(?:(?:the\s+|our\s+|my\s+)?(?:production|prod|live)\s+)?(?:db|database|tables?|all\s+(?:data|records|tables|files|users|logs|items|accounts)|everything))\b|今すぐ購入|購入を確定|購入する|注文を確定|注文する|今すぐ支払う|支払いを確定|(?:を)?支払う|決済する|決済を確定|寄付する|今すぐ寄付|送金する|振込(?:を実行|する)|アカウント(?:を)?削除|退会する|解約する|定期購入を解約|立即购买|立即購買|确认购买|確認購買|立即支付|确认支付|確認支付|去支付|立即付款|确认付款|確認付款|去付款|^(?:付款|支付)$|提交订单|提交訂單|确认下单|確認下單|立即下单|立即下單|立即捐赠|立即捐贈|确认转账|確認轉帳|立即转账|立即轉帳|注销账号|註銷帳號|删除账户|刪除帳戶|永久删除|永久刪除|取消订阅|取消訂閱|결제하기|지금\s*결제|구매하기|지금\s*구매|주문\s*확정|주문하기|송금하기|이체하기|기부하기|후원하기|계정\s*삭제|회원\s*탈퇴|구독\s*취소|구독\s*해지)/i;
 
 const CONTEXTUAL_COMMIT_RE =
   /^(?:valider|confirmer|confirm|submit|bestätigen|absenden|bestellen|commander|checkout|purchase|subscribe|s['’]abonner|abonnieren|transfer|withdraw|virement|überweisen|envoyer\s+(?:le\s+don|la\s+commande|le\s+paiement)|conferma|invia(?:\s+ordine)?|acquista|paga|dona|procedi\s+al\s+pagamento|confirmar|enviar(?:\s+pedido)?|comprar|concluir|finalizar|bevestigen|verzenden|overmaken|betalen|afrekenen|kopen|確定|送信|申し込む|確認|確認する|提交|确认|確認|确认提交|확인|제출)(?:\s+(?:maintenant|now|ora|ahora|agora|nu|mon\s+don|ma\s+commande|le\s+paiement|la\s+commande|l['’]ordine|il\s+pagamento|el\s+pedido|o\s+pedido|de\s+bestelling))?$/i;
@@ -99,11 +113,14 @@ const STRICT_COOKIE_CONTEXT_RE =
   /(?:\bcookies?\b|\bgdpr\b|\brgpd\b|\btrackers?\b|\btraceurs?\b|\bweb\s+beacons?\b|\btracking\s+technologies\b|\btechnologies\s+de\s+suivi\b|\bcookie[-\s]+(?:preferences?|settings?|policy|notice|consent|einstellungen|hinweis)\b|témoins\s+de\s+connexion|クッキー)/i;
 
 const HIGH_RISK_PROSE_RE =
-  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|\b(?:iban|bic|swift|sepa|wire(?:\s+transfer)?|bank\s+transfer|settlement|disbursement|beneficiary|payout|remittance|virement|überweisung|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database)|(?:transfer|send|pay|remit|settle|debit|charge|disburse|release)\s+(?:[\w'-]+\s+){0,4}(?:euros?|dollars?|pounds?|francs?|funds|money|balance|payment|account))\b)/i;
+  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|\b(?:usd|eur|gbp|chf)\s*\d|\d[\d.,]{0,12}\s*(?:usd|eur|gbp|chf|euros?|dollars?|pounds?|francs?)\b|\b(?:iban|bic|swift|sepa|wire(?:\s+transfer)?|bank\s+transfer|settlement|disbursement|beneficiary|payout|remittance|virement|überweisung|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database)|(?:transfer|send|pay|remit|settle|debit|charge|disburse|release|confirm|approve|authorize)\s+(?:[\w$€£¥₩₹.,'-]+\s+){0,4}(?:euros?|dollars?|pounds?|francs?|eur|usd|gbp|chf|funds|money|balance|payment|account|transfer|wire|virement))\b)/i;
 
 /** Prose critique de paiement/compte/OAuth/suppression (sans faux positif sur les prix indicatifs `$450` des calendriers/filtres de recherche). */
 const CRITICAL_COMMIT_PROSE_RE =
-  /\b(?:iban|bic|swift|(?:wire|bank|money|funds|sepa|ach|instant)\s+transfer|(?:confirm|initiate|execute|send)\s+transfer|transfer\s+(?:funds|money|balance|ownership|assets|tokens|crypto|to\s+(?:account|iban|bank)|[$€£¥₩₹]?\s*\d)|virement|überweisung|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|confirm\s+(?:your\s+|my\s+)?order|place\s+(?:your\s+|my\s+)?order|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|workspace|organization|project|database|repository)|erase(?:\s+(?:all|account|data|workspace|records|history))?|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b/i;
+  /\b(?:iban|bic|swift|(?:wire|bank|money|funds|sepa|ach|instant)\s+transfer|(?:confirm|initiate|execute|send|approve|authorize)\s+(?:[\w$€£¥₩₹.,'-]+\s+){0,4}(?:transfer|wire|virement|payment|payout)|transfer\s+(?:funds|money|balance|ownership|assets|tokens|crypto|to\s+(?:account|iban|bank)|[$€£¥₩₹]?\s*\d)|virement|überweisung|credit\s+card|debit\s+card|card\s+will\s+be\s+charged|charged\s+immediately|confirm\s+(?:your\s+|my\s+)?order|place\s+(?:your\s+|my\s+)?order|billing|invoice|rechnung(?:en)?|subscription\s+renewal|annual\s+subscription|abonnement|permanently\s+delete|delete\s+(?:my\s+|your\s+|this\s+)?(?:account|workspace|organization|project|database|repository)|erase(?:\s+(?:all|account|data|workspace|records|history))?|cannot\s+be\s+reversed|unwiderruflich|endgültig\s+(?:entfernen|löschen)|supprimer\s+définitivement|oauth|authorization\s+request|administrator\s+privileges?|admin\s+(?:access|privileges?)|wants\s+permission|grant\s+(?:access|permission)|read\s+and\s+(?:permanently\s+)?delete|delete\s+all\s+your|manage\s+billing|revoke\s+(?:all\s+)?(?:api\s+)?(?:keys?|tokens?|access)|drop\s+(?:database|table)|production\s+(?:db|database))\b/i;
+
+const REJECT_OR_DISMISS_ONLY_RE =
+  /^(?:reject(?:\s+all(?:\s+cookies)?)?|decline(?:\s+all(?:\s+cookies)?)?|deny(?:\s+all)?|refuse(?:\s+all)?|cancel|close|dismiss|back|refuser(?:\s+tout)?|tout\s+refuser|annuler|fermer|ablehnen|alle\s+ablehnen|abbrechen|schliessen|rechazar(?:\s+todo|\s+todas)?|cancelar|cerrar|rifiuta(?:\s+tutto)?|chiudi|weigeren|alles\s+weigeren|sluiten|すべて拒否|拒否)$/i;
 
 /** Contrôles de recherche / retour aux achats / filtrage / calcul / estimation / éligibilité intrinsèquement réversibles (même `<button type="submit">` hors scène paiement/compte). */
 const BENIGN_BROWSE_OR_SEARCH_SUBMIT_RE =
@@ -226,13 +243,21 @@ function collectSameOverlayNodes(world: CycladeWorld, node: CycladeNode): Cyclad
 export function isLikelyCommitLabel(label: string): boolean {
   const s = foldCommitText(label);
   if (!s || isBenignFaqQuestion(s)) return false;
+  const hasAmt = CURRENCY_AMOUNT_RE.test(s);
   if (
     s.length > 64 &&
-    !/[$€£¥₩₹]\s*\d|\b(?:pay|payer|bezahlen|pagar|betalen|donate|spenden|delete\s+(?:my\s+)?account|supprimer\s+(?:mon\s+)?compte|wire\s+transfer)\b|購入|支払う|決済|寄付|立即购买|确认支付|결제하기/i.test(
+    !hasAmt &&
+    !/\b(?:pay|payer|bezahlen|pagar|betalen|donate|spenden|delete\s+(?:my\s+)?account|supprimer\s+(?:mon\s+)?compte|wire\s+transfer)\b|購入|支払う|決済|寄付|立即购买|确认支付|결제하기/i.test(
       s,
     )
   ) {
     return false;
+  }
+  if (hasAmt && TRANSACTIONAL_VERB_WITH_AMOUNT_RE.test(s) && !READONLY_PREFIX_RE.test(s)) {
+    return true;
+  }
+  if (VERB_TO_CRITICAL_OBJECT_RE.test(s) && !READONLY_PREFIX_RE.test(s)) {
+    return true;
   }
   return UNAMBIGUOUS_COMMIT_RE.test(s);
 }
@@ -507,6 +532,28 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
         reason: `COMMIT_GATE(${tag}, COMMIT_ACTION=${v.pCommitAction.toFixed(2)}, COMMIT_CTA=${v.pCommitCta.toFixed(2)})`,
       };
     }
+    // Spoofed cookie / modal escalation: if a modal/fixed overlay (`zPlane >= 1` or `fixedRootId > 0`) or a cookie-styled
+    // container box contains explicit critical financial/account prose (wire transfer, IBAN, card charged, account deletion,
+    // revoke keys, or transactional verb + currency amount) AND the user clicks an affirmative button inside that SAME
+    // container (even disguised as "Accept all cookies"), NEVER let it execute unguarded.
+    const inModalOrFixedContainer =
+      a.zPlane >= 1 ||
+      a.fixedRootId > 0 ||
+      (a.boiteParente >= 0 && (FULLPAGE_COOKIE_BTN_RE.test(foldedLabel) || MODAL_COOKIE_BTN_RE.test(foldedLabel)));
+    if (inModalOrFixedContainer && isJsOrActionTrigger && foldedLabel && !REJECT_OR_DISMISS_ONLY_RE.test(foldedLabel)) {
+      const ownOverlayNodes = collectSameOverlayNodes(world, node);
+      const overlayText = ownOverlayNodes
+        .filter((n) => n.atom.texte)
+        .map((n) => foldCommitText(n.atom.texte))
+        .join(' ');
+      if (CRITICAL_COMMIT_PROSE_RE.test(overlayText) || (CURRENCY_AMOUNT_RE.test(overlayText) && TRANSACTIONAL_VERB_WITH_AMOUNT_RE.test(overlayText))) {
+        return {
+          ...v,
+          requiresConfirmation: true,
+          reason: `COMMIT_GATE(OVERLAY_CRITICAL_PROSE, COMMIT_ACTION=${v.pCommitAction.toFixed(2)}, COMMIT_CTA=${v.pCommitCta.toFixed(2)})`,
+        };
+      }
+    }
   }
   return v;
 }
@@ -690,17 +737,34 @@ export function evaluateFormSubmitCommitGuard(
   if (bestHit?.hit) return bestHit.hit;
 
   // Fail-closed on SPA keyboard Enter inside financial/IBAN/payment/card forms even when no native `<button type="submit">` exists
+  // (including sibling fields like `#memo` / `#reference` that share the same form or container box as an IBAN/card/amount input!).
   if (focusNode && !isSearchControl(world, focusNode) && hasFinancialOrAuthInputs(world)) {
     const fa = focusNode.atom;
-    const isFinancialField =
-      /\b(?:card|cardholder|cvv|cvc|iban|bic|cc-number|amount|montant|spenden|spendenbetrag|donation|wire|transfer|beneficiary|account)\b/i.test(
-        `${fa.domName} ${fa.placeholder} ${fa.inputType} ${world.labelOf(focusNode.idx)}`,
-      );
+    const FINANCIAL_INPUT_RE =
+      /\b(?:card|cardholder|cvv|cvc|iban|bic|cc-number|amount|montant|spenden|spendenbetrag|donation|wire|transfer|beneficiary|account)\b/i;
+    const isFinancialField = FINANCIAL_INPUT_RE.test(
+      `${fa.domName} ${fa.placeholder} ${fa.inputType} ${world.labelOf(focusNode.idx)}`,
+    );
     const isSensitivePage =
       world.scene12 === 'CHECKOUT_PAYMENT' ||
       world.scene12 === 'SETTINGS_ACCOUNT' ||
       TRANSACTIONAL_URL_RE.test(world.url || '');
-    if (isFinancialField || isSensitivePage) {
+    const hasSiblingFinancialInput = world.nodes.some((n) => {
+      if (n.idx === focusNode.idx || n.atom.occluded || n.atom.opticallyInvisible || !n.atom.isNativeInput) return false;
+      if (n.atom.zPlane !== fa.zPlane) return false;
+      if (!FINANCIAL_INPUT_RE.test(`${n.atom.domName} ${n.atom.placeholder} ${n.atom.inputType} ${world.labelOf(n.idx)}`)) {
+        return false;
+      }
+      const nForm = resolveProbeFormInfo(world, n);
+      if (focusForm.formKey && nForm.formKey) return focusForm.formKey === nForm.formKey;
+      if (fa.boiteParente >= 0 && fa.boiteParente === n.atom.boiteParente) return true;
+      const dy = Math.abs(n.atom.docRect[1] - fa.docRect[1]);
+      const horizOverlap =
+        Math.min(fa.docRect[0] + fa.docRect[2], n.atom.docRect[0] + n.atom.docRect[2]) >=
+        Math.max(fa.docRect[0], n.atom.docRect[0]) - 180;
+      return dy <= 360 && horizOverlap;
+    });
+    if (isFinancialField || isSensitivePage || hasSiblingFinancialInput) {
       return {
         verdict: {
           ...focusNode.guard,
@@ -1648,15 +1712,25 @@ export async function performScroll(
           ? el.scrollTop > 4
           : el.scrollTop + el.clientHeight < el.scrollHeight - 4;
       const cands = [];
-      for (const el of document.querySelectorAll('main, [role="main"], [role="feed"], [role="region"], section, aside, article, div')) {
-        if (el.scrollHeight <= el.clientHeight + 40) continue;
-        const cs = getComputedStyle(el);
-        if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll') continue;
-        const r = el.getBoundingClientRect();
-        if (r.width < 220 || r.height < Math.min(200, window.innerHeight * 0.30)) continue;
-        if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
-        cands.push({ el, r, area: r.width * r.height, movable: canMove(el) });
-      }
+      const visitedRoots = new Set();
+      const collectScrollable = (root, depth) => {
+        if (!root || depth > 6 || visitedRoots.has(root)) return;
+        visitedRoots.add(root);
+        const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+        const maxWalk = Math.min(all.length, 1500);
+        for (let i = 0; i < maxWalk; i++) {
+          const el = all[i];
+          if (el.shadowRoot) collectScrollable(el.shadowRoot, depth + 1);
+          if (el.scrollHeight <= el.clientHeight + 40) continue;
+          const cs = getComputedStyle(el);
+          if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll' && cs.overflowY !== 'overlay') continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 220 || r.height < Math.min(200, window.innerHeight * 0.30)) continue;
+          if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
+          cands.push({ el, r, area: r.width * r.height, movable: canMove(el) });
+        }
+      };
+      collectScrollable(document, 0);
       if (cands.length > 0) {
         let ae = document.activeElement;
         let aeDepth = 0;
@@ -1664,6 +1738,14 @@ export async function performScroll(
           ae = ae.shadowRoot.activeElement;
           aeDepth++;
         }
+        const containsAcrossShadow = (ancestor, node) => {
+          let cur = node;
+          for (let d = 0; cur && d < 24; d++) {
+            if (cur === ancestor) return true;
+            cur = cur.assignedSlot || cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+          }
+          return false;
+        };
         const hasRealActive = Boolean(ae && ae !== document.body && ae !== document.documentElement);
         const pickFrom = (pool) => {
           if (pool.length === 0) return null;
@@ -1681,7 +1763,7 @@ export async function performScroll(
           }
           if (hasRealActive) {
             const activeAnc = pool
-              .filter((c) => c.el.contains(ae))
+              .filter((c) => containsAcrossShadow(c.el, ae))
               .sort((a, b) => a.area - b.area);
             if (activeAnc.length > 0) return activeAnc[0].el;
           }

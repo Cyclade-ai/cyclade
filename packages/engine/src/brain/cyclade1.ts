@@ -769,6 +769,21 @@ export function buildDenseNeighbors(
   return { nbrIdx, nbrMask, nbrEdgeFeat };
 }
 
+/** Canonical SHA-256 digest of the official Cyclade-1 v1.0.0 INT8 ONNX model (`cyclade-1-int8.onnx`). */
+export const CANONICAL_CYCLADE1_ONNX_SHA256 =
+  '4ff6de12d5b53e71b10ce0bd815f3c3fe484b4f1f8100d16dbbd419bf74dbc5b';
+
+/** Self-contained ONNX Runtime session options (keeps public `.d.ts` free of transitive `onnxruntime-node` / `Buffer` leaks). */
+export interface CycladeOnnxSessionOptions {
+  executionProviders?: ReadonlyArray<string | Record<string, unknown>>;
+  intraOpNumThreads?: number;
+  interOpNumThreads?: number;
+  graphOptimizationLevel?: 'disabled' | 'basic' | 'extended' | 'all';
+  enableCpuMemArena?: boolean;
+  enableMemPattern?: boolean;
+  [key: string]: unknown;
+}
+
 export class Cyclade1OnnxEngine {
   private readonly session: OrtTypes.InferenceSession;
   private readonly ort: typeof OrtTypes;
@@ -988,33 +1003,66 @@ export class Cyclade1OnnxEngine {
     threads?: number;
     /** When true (or `CYCLADE_STRICT_VOCAB=1`), throws if `potion101_vocab.json` failed to load instead of falling back to FNV-1a hashing. */
     strictVocab?: boolean;
-    /** Verify SHA-256 against sibling `manifest.json` when present (default: `true`). */
+    /** Verify SHA-256 fail-closed against `expectedSha256`, sibling `manifest.json`, and canonical Cyclade-1 digest (default: `true`). */
     verifyIntegrity?: boolean;
+    /** Optional explicit SHA-256 hex digest for custom/fine-tuned ONNX models (overrides canonical pin). */
+    expectedSha256?: string;
     /** Optional ONNX Runtime session overrides (e.g. `enableCpuMemArena`, `enableMemPattern`). */
-    onnxSessionOptions?: OrtTypes.InferenceSession.SessionOptions;
+    onnxSessionOptions?: CycladeOnnxSessionOptions;
   }): Promise<Cyclade1OnnxEngine> {
     if (!opts.onnxPath || !fs.existsSync(opts.onnxPath)) {
       throw new Error(`Cyclade-1 ONNX model file not found at "${opts.onnxPath}". Run \`npx @cyclade/mcp pull\`.`);
     }
     if (opts.verifyIntegrity !== false) {
-      const manifestPath = path.join(path.dirname(opts.onnxPath), 'manifest.json');
-      if (fs.existsSync(manifestPath)) {
-        try {
-          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
-            files?: Array<{ path?: string; sha256?: string }>;
-          };
-          const baseName = path.basename(opts.onnxPath);
-          const entry = manifest.files?.find((f) => f.path === baseName);
-          if (entry?.sha256 && /^[a-f0-9]{64}$/i.test(entry.sha256)) {
-            const actualSha = crypto.createHash('sha256').update(fs.readFileSync(opts.onnxPath)).digest('hex');
-            if (actualSha.toLowerCase() !== entry.sha256.toLowerCase()) {
-              throw new Error(
-                `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected sha256=${entry.sha256}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
-              );
-            }
+      const baseName = path.basename(opts.onnxPath);
+      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(opts.onnxPath)).digest('hex').toLowerCase();
+      const explicitSha = (opts.expectedSha256 || process.env.CYCLADE1_ONNX_SHA256 || '').trim().toLowerCase();
+      if (explicitSha) {
+        if (!/^[a-f0-9]{64}$/.test(explicitSha)) {
+          throw new Error(`Cyclade-1 ONNX integrity check failed: invalid expectedSha256 "${explicitSha}" (must be 64 hex chars).`);
+        }
+        if (actualSha !== explicitSha) {
+          throw new Error(
+            `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected sha256=${explicitSha}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
+          );
+        }
+      } else {
+        const manifestPath = path.join(path.dirname(opts.onnxPath), 'manifest.json');
+        let manifestSha: string | null = null;
+        if (fs.existsSync(manifestPath)) {
+          let manifest: { files?: Array<{ path?: string; sha256?: string }> };
+          try {
+            manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+              files?: Array<{ path?: string; sha256?: string }>;
+            };
+          } catch (err) {
+            throw new Error(
+              `Cyclade-1 ONNX integrity check failed: corrupt manifest.json at "${manifestPath}" (${err instanceof Error ? err.message : String(err)}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
+            );
           }
-        } catch (err) {
-          if (err instanceof Error && err.message.includes('integrity mismatch')) throw err;
+          const entry = Array.isArray(manifest?.files) ? manifest.files.find((f) => f?.path === baseName) : undefined;
+          if (!entry?.sha256 || !/^[a-f0-9]{64}$/i.test(entry.sha256)) {
+            throw new Error(
+              `Cyclade-1 ONNX integrity check failed: manifest.json at "${manifestPath}" is missing a valid sha256 entry for "${baseName}". Re-run \`npx @cyclade/mcp pull --verify\`.`,
+            );
+          }
+          manifestSha = entry.sha256.toLowerCase();
+          if (actualSha !== manifestSha) {
+            throw new Error(
+              `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected sha256=${manifestSha}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\`.`,
+            );
+          }
+        }
+        if (baseName === 'cyclade-1-int8.onnx') {
+          if (actualSha !== CANONICAL_CYCLADE1_ONNX_SHA256) {
+            throw new Error(
+              `Cyclade-1 ONNX integrity mismatch for "${opts.onnxPath}" (expected canonical sha256=${CANONICAL_CYCLADE1_ONNX_SHA256}, actual=${actualSha}). Re-run \`npx @cyclade/mcp pull --verify\` or pass expectedSha256 for custom models.`,
+            );
+          }
+        } else if (!manifestSha) {
+          throw new Error(
+            `Cyclade-1 ONNX integrity check failed: missing manifest.json and expectedSha256 for custom model "${opts.onnxPath}". Pass expectedSha256 or verifyIntegrity: false to load unverified custom models.`,
+          );
         }
       }
     }
@@ -1031,7 +1079,7 @@ export class Cyclade1OnnxEngine {
       // Prevent unbounded CPU BFCArena growth across variable-N dense web pages (fixes ~800 MB unshrunk RSS retention).
       enableCpuMemArena: false,
       enableMemPattern: false,
-      ...(opts.onnxSessionOptions ?? {}),
+      ...((opts.onnxSessionOptions ?? {}) as OrtTypes.InferenceSession.SessionOptions),
     });
     const engine = new Cyclade1OnnxEngine(ortMod, session, opts.onnxPath, resolvedPotionDir);
     if (!engine.potionLoaded) {
@@ -2237,7 +2285,12 @@ export function evaluateCausalGuard(
   const isDisabled = isDisabledDom || isDisabledVisual;
   const pValid = perc.state12Probs[stOff + 2];
   const pInvalid = perc.state12Probs[stOff + 3];
-  const isInvalid = Boolean(domTruth?.invalid) || (pInvalid >= 0.55 && pInvalid > pValid);
+  // Deterministic tri-state DOM truth (`aria-invalid="false"` / native valid constraint without error cue)
+  // takes strict precedence over neural `state12.invalid` so valid sibling inputs never inherit a neighbor's error.
+  const isInvalid =
+    domTruth?.invalid !== undefined
+      ? Boolean(domTruth.invalid)
+      : pInvalid >= 0.55 && pInvalid > pValid;
   const isLoading = perc.state12Probs[stOff + 11] >= 0.65;
 
   const pCommitAction = perc.causal8Probs[cBase + 5];

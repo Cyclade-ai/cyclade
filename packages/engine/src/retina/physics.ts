@@ -280,6 +280,8 @@ export interface OptiqueAtome {
   accentSalience: number;   // [0..1] couleur saturée distincte (CTA, état actif)
   opacity: number;          // opacité multiplicative effective [0..1]
   colorAlpha?: number;      // alpha effectif de `color` / `-webkit-text-fill-color` [0..1]
+  fgRaw?: Rgba;             // couleur CSS brute du texte avant compositing Porter-Duff (pour parité pixels Couche 1B)
+  uniformDirectTextColor?: boolean; // vrai si le texte provient directement du nœud sans surcharge `color`/`filter`/`mix-blend-mode`
 }
 
 /** Atome visuel élémentaire dans le champ 2D de la page. */
@@ -385,6 +387,8 @@ export interface AtomeVisuel {
   disabled: boolean;
   expanded: boolean | null;
   required: boolean;
+  /** `true` si `aria-invalid="true"`; `false` si `aria-invalid="false"` explicite; `undefined` sinon. */
+  invalidExplicit?: boolean;
   invalid: boolean;
   /** Indice du conteneur visuel (`BoiteVisuelle.idx`) le plus serré qui l'englobe, ou -1. */
   boiteParente: number;
@@ -1064,6 +1068,8 @@ interface RawNodeInfo {
   editable: boolean;
   disabled: boolean;
   required: boolean;
+  /** `true` si `aria-invalid="true"`; `false` si `aria-invalid="false"` explicite; `undefined` sinon. */
+  invalidExplicit?: boolean;
   invalid: boolean;
   checked: boolean | null;
   selected: boolean;
@@ -1661,7 +1667,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     const vis = styleAt(ni, 1);
     if (disp === 'none' || vis === 'hidden' || vis === 'collapse') return 'css_hidden';
     const opLocal = effOpacity(ni);
-    if (opLocal < 0.14) return 'low_opacity';
+    if (opLocal < 0.18) return 'low_opacity';
     const ancReason = ancestorVisualHideReason(ni);
     if (ancReason) return ancReason;
     const rawFs = styleAt(ni, 6);
@@ -1690,7 +1696,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     if (rawFill) {
       const fgR = parseCssColorOrNull(rawFill);
       if (fgR !== null) {
-        if (fgR[3] < 0.14) return 'transparent_color';
+        if (fgR[3] < 0.20 || opLocal * fgR[3] < 0.20) return 'transparent_color';
         const bgC = effBg(ni);
         const blend = (styleAt(ni, 32) || '').trim().toLowerCase();
         if (blend && blend !== 'normal') {
@@ -2304,6 +2310,9 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     const rawFsStr = styleAt(ni, 6);
     const parsedFontSize = rawFsStr ? pxNum(rawFsStr) : 14;
 
+    const hasColorAlterEffect =
+      (Boolean(styleAt(ni, 30)) && styleAt(ni, 30) !== 'none') ||
+      (Boolean(styleAt(ni, 32)) && styleAt(ni, 32) !== 'normal');
     const optique: OptiqueAtome = {
       fontSize: parsedFontSize,
       fontWeight: parseFontWeight(styleAt(ni, 7)),
@@ -2325,6 +2334,8 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       accentSalience: chroma.accentSalience,
       opacity: op,
       colorAlpha: effectiveColorAlpha,
+      fgRaw: effFgRgba,
+      uniformDirectTextColor: !hasColorAlterEffect && (childrenByParent.get(ni)?.length ?? 0) === 0,
     };
 
     const clickAttr = Object.keys(attrs).some((k) => CLICK_ATTRS.has(k) || k.startsWith('data-action') || k.startsWith('@click'));
@@ -2450,7 +2461,8 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       sanVal.clean.trim().length > 0 &&
       (Boolean(selfHideReason) ||
         parsedFontSize < 6 ||
-        effectiveColorAlpha < 0.15 ||
+        effectiveColorAlpha < 0.20 ||
+        op * effectiveColorAlpha < 0.20 ||
         (!hasBgImageAncestor(ni) && contrast < 1.65));
     if (isInputValOpticallyHidden) recordHidden(docKey, ni, 'hidden_input_value');
     const valeur = isBtnInput || isInputValOpticallyHidden ? '' : sanVal.clean.slice(0, 200);
@@ -2482,6 +2494,12 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     const disabled = attrs.disabled !== undefined || attrs['aria-disabled'] === 'true';
     const required = attrs.required !== undefined || attrs['aria-required'] === 'true';
     const invalid = attrs['aria-invalid'] === 'true';
+    const invalidExplicit =
+      attrs['aria-invalid'] === 'true'
+        ? true
+        : attrs['aria-invalid'] === 'false'
+          ? false
+          : undefined;
 
     const cursorPointer = styleAt(ni, 5) === 'pointer';
     const pointerNone = styleAt(ni, 3) === 'none';
@@ -2672,6 +2690,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       disabled,
       required,
       invalid,
+      ...(invalidExplicit !== undefined ? { invalidExplicit } : {}),
       checked,
       selected,
       expanded,
@@ -3270,6 +3289,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       expanded: r.expanded,
       required: r.required,
       invalid: r.invalid,
+      ...(r.invalidExplicit !== undefined ? { invalidExplicit: r.invalidExplicit } : {}),
       boiteParente: -1,
       childCount: r.childCount,
       displayId: 0,

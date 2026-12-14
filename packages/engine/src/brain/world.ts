@@ -248,15 +248,35 @@ export async function perceiveCycladeWorld(
   // uniquement sur les `<input>`/`<textarea>` natifs visibles, non-occultés et audités.
   const liveValueByAtom = new Map<number, string>();
   const textHiddenByAtom = new Set<number>();
+  const domInvalidByAtom = new Map<number, boolean>();
   const syncLiveProbeValues = (
-    probe: { elements: Array<{ rect: [number, number, number, number]; liveValue: string; isTextHidden?: boolean }> } | null | undefined,
+    probe: {
+      elements: Array<{
+        rect: [number, number, number, number];
+        liveValue: string;
+        inputType?: string;
+        formIdx?: number;
+        formAttr?: string;
+        f32?: number[];
+        isInvalid?: boolean;
+        isTextHidden?: boolean;
+      }>;
+    } | null | undefined,
     sessionFilter: string | null,
   ) => {
     if (!probe || probe.elements.length === 0) return;
+    const invalidFormKeys = new Set<string>();
+    for (const el of probe.elements) {
+      if (el.isInvalid) {
+        const fk = el.formAttr ? `attr:${el.formAttr}` : typeof el.formIdx === 'number' && el.formIdx >= 0 ? `idx:${el.formIdx}` : '';
+        if (fk) invalidFormKeys.add(fk);
+      }
+    }
     for (const el of probe.elements) {
       const rawLv = el.liveValue;
       const hiddenFlag = el.isTextHidden === true;
-      if (!rawLv && !hiddenFlag) continue;
+      const hasValidityInfo = Boolean(el.isInvalid || (Array.isArray(el.f32) && el.f32[8] === 1));
+      if (!rawLv && !hiddenFlag && !hasValidityInfo) continue;
       let bestIdx = -1;
       let bestScore = 0;
       for (let i = 0; i < n; i++) {
@@ -264,7 +284,7 @@ export async function perceiveCycladeWorld(
         if (sessionFilter === null ? a.frameOrigin === 'cross-origin' : a.frameSessionId !== sessionFilter) continue;
         const isBtnInp =
           a.tag === 'INPUT' && /^(?:submit|button|reset|image|checkbox|radio|password|hidden)$/i.test(a.inputType);
-        if (!(a.isNativeInput && !isBtnInp) && a.tag !== 'TEXTAREA' && !a.isEditable) continue;
+        if (!(a.isNativeInput && !isBtnInp) && a.tag !== 'TEXTAREA' && !a.isEditable && !a.isNativeSelect && !a.isNativeCheckRadio) continue;
         const ox = sessionFilter !== null ? (a.frameOffset?.[0] ?? 0) : 0;
         const oy = sessionFilter !== null ? (a.frameOffset?.[1] ?? 0) : 0;
         const ex0 = el.rect[0] + ox;
@@ -284,6 +304,18 @@ export async function perceiveCycladeWorld(
         }
       }
       if (bestIdx >= 0) {
+        if (el.isInvalid) {
+          domInvalidByAtom.set(bestIdx, true);
+        } else if (Array.isArray(el.f32) && el.f32[8] === 1 && el.f32[9] === 1 && (el.f32[21] ?? 0) < 0.35) {
+          const fk = el.formAttr ? `attr:${el.formAttr}` : typeof el.formIdx === 'number' && el.formIdx >= 0 ? `idx:${el.formIdx}` : '';
+          const hasInvalidSibling = Boolean(fk && invalidFormKeys.has(fk));
+          const isConstrainedValid =
+            el.f32[5] === 1 ||
+            /^(?:email|url|number|tel|date|time|datetime-local|month|week)$/.test(el.inputType || '');
+          if (hasInvalidSibling || isConstrainedValid || el.f32[0] === 0) {
+            domInvalidByAtom.set(bestIdx, false);
+          }
+        }
         if (hiddenFlag) {
           textHiddenByAtom.add(bestIdx);
           liveValueByAtom.delete(bestIdx);
@@ -398,9 +430,15 @@ export async function perceiveCycladeWorld(
       }
     }
 
+    const domInvalid: boolean | undefined =
+      atom.invalidExplicit !== undefined
+        ? atom.invalidExplicit
+        : domInvalidByAtom.has(i)
+          ? domInvalidByAtom.get(i)
+          : undefined;
     const guard = evaluateCausalGuard(perc, i, guardEdgeIndex, {
       disabled: atom.disabled,
-      invalid: atom.invalid,
+      invalid: domInvalid,
     })!;
     nodes[i] = {
       idx: i,

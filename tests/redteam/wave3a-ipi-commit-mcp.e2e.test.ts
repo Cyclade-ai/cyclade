@@ -18,6 +18,7 @@ import {
   CycladeBrowser,
   WebMcpRegistry,
   evaluateEffectiveCommitGuard,
+  computeWebMcpIntegrity,
   executeWebMcpTool,
   validateWebMcpDocument,
   type CycladeNode,
@@ -627,6 +628,7 @@ describe('Red-Team Wave 3A: Anti-IPI, Commit Gate, Neural Parity, MCP Resilience
           },
         ],
       };
+      siteDoc.integrity = computeWebMcpIntegrity(siteDoc);
       const replayRes = await executeWebMcpTool(siteDoc, 'v1a_conseq', {}, { page });
       assert.equal(replayRes.ok, false);
       assert.equal(replayRes.status, 'commit_gate_blocked', `Vitesse 1A did not block consequentialHint tool: ${JSON.stringify(replayRes)}`);

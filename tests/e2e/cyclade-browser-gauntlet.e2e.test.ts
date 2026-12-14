@@ -26,6 +26,7 @@ import {
   CommitGateError,
   CycladeBrowser,
   compileTraceToWebMcp,
+  computeWebMcpIntegrity,
   executeWebMcpFlow,
   executeWebMcpTool,
   generateWebMcpKeyPair,
@@ -388,6 +389,7 @@ describe('Cyclade Browser — Gauntlet Deep-Tech Complet (5 Domaines Extrêmes)'
     browser = await CycladeBrowser.launch({
       headless: true,
       allowLocalhost: true,
+      allowedLoopbackOrigins: [oopifOrigin],
       viewport: { width: 1280, height: 800 },
     });
   });
@@ -564,6 +566,7 @@ describe('Cyclade Browser — Gauntlet Deep-Tech Complet (5 Domaines Extrêmes)'
       // 4) Rejouer le `.webmcp` en Vitesse 2 (0 LLM) sur `/webmcp-v2` (TOUS les IDs, names et wrappers DOM mutés !)
       const mutatedDoc = structuredClone(compiled.doc);
       mutatedDoc.tools[0].entry = { kind: 'url', url: `${mainOrigin}/webmcp-v2` };
+      mutatedDoc.integrity = computeWebMcpIntegrity(mutatedDoc);
 
       const replay = await executeWebMcpTool(mutatedDoc, 'search_tickets', { q: 'supernova' }, {
         page,
@@ -593,6 +596,7 @@ describe('Cyclade Browser — Gauntlet Deep-Tech Complet (5 Domaines Extrêmes)'
         ],
         outputs: { topic: '{{steps.summary}}' },
       };
+      flowDoc.integrity = computeWebMcpIntegrity(flowDoc);
       const flowRes = await executeWebMcpFlow(flowDoc, { topic: 'nebula' }, {
         replayCtx: { page, allowLocalhost: true, resolveSecret: () => 'sk_live_cyclade_vault_999' },
       });
