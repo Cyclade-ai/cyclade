@@ -5,7 +5,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
 
-![Cyclade — The Web Wasn't Built for AI. Cyclade Translates It.](./docs/assets/01-hero-cyclade.png)
+https://github.com/user-attachments/assets/2058109a-93be-4970-9146-49f77ea1f4f7
 
 Use Cyclade either directly as a **Code-on-CDP TypeScript SDK (`@cyclade/engine`)** or as a drop-in **MCP Server & CLI (`@cyclade/mcp`)** — giving AI agents and developers fast, zero-screenshot web perception, pixel-verified Indirect Prompt Injection defense, host-enforced Commit Gates, and `0`-token `.webmcp` replay running **100% locally on CPU**.
 
