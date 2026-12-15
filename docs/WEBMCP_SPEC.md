@@ -120,7 +120,7 @@ Cyclade probes `document.modelContext` first (falling back to `navigator.modelCo
 | `roleHint` / `inputKind` | `string` | Canonical control role (`button`, `textbox`, `combobox`, …) and input subtype (`search`, `email`, `date`, …) |
 | `causalEffect` | `string` | Expected `causal8` outcome (`NAVIGATE`, `OPEN_OVERLAY`, `DISMISS_OVERLAY`, `COMMIT_ACTION`, …) |
 | `aliases` | `string[]` | Accepted label synonyms / translations |
-| `section` / `zoneHint` | `string` | Enclosing heading (`HEADS_GROUP`) and region (`top_bar`, `main`, `left_rail`, `overlay`, …) |
+| `section` / `zoneHint` | `string` | Enclosing heading (`HEADS_GROUP`) and region (`top_bar`, `main`, `left_rail`, `right_rail`, `panel`, `overlay`, …) |
 | `placeholderHint` | `string` | Observed input placeholder for sibling disambiguation (e.g., Origin vs Destination inputs) |
 | `stableAttrHint` | `string` | Semantic HTML attribute hint (`autocomplete=email`, `name=q`; never hashed CSS classes) |
 | `siblingIndex` / `siblingCount` | `number` | Reading-order ordinal among same-role peers in the same container (desktop & mobile invariant) |
@@ -133,11 +133,18 @@ Cyclade probes `document.modelContext` first (falling back to `navigator.modelCo
 
 | `kind` | Key Fields | Behavior |
 | :--- | :--- | :--- |
-| `act` | `id`, `action` (`click` \| `fill` \| `select` \| `toggle` \| `press_enter` \| `press` \| `scroll`), `anchor?`, `value?`, `optional?`, `commit?`, `expect?` | Atomic gesture. `optional: true` skips cleanly when absent (never fails replay). `action: "press"` sends `value` key (e.g. `"/"`, `"Escape"`). `expect` verifies `textContainsAny`, `urlMatches`, `notScene`, `noValidationErrors` after the step. |
+| `act` | `id`, `action` (`click` \| `fill` \| `select` \| `toggle` \| `press_enter` \| `press` \| `scroll` \| `back`), `anchor?`, `value?`, `optional?`, `commit?`, `expect?` | Atomic gesture. `optional: true` skips cleanly when absent (never fails replay). `action: "press"` sends `value` key (e.g. `"/"`, `"Escape"`). `action: "scroll"` replays recorded scroll gestures; `action: "back"` returns in browser history and re-verifies origin confinement. `expect` verifies `textContainsAny`, `urlMatches`, `notScene`, `noValidationErrors` after the step. |
+| `navigate` | `id`, `url`, `expect?` | Same-origin multi-URL transition (`https://...` or `http://...`, supports `{{input.*}}`, forbids `{{secret:*}}` and zero JS/CSS). Strictly confined to the site document's `origins[]`. |
 | `fill_form` | `id`, `fields[]`, `multiWave?`, `submit?`, `submitAnchor?`, `commit?`, `expect?` | Multi-field fill with optional dynamic field waves and Commit-Gate-guarded submit. |
-| `extract` | `id`, `fields` (`sources[]`, `parseAs?`, `minItems?`, `required?`) | Ordered fallback extraction (`amont`, `semantic`, `page_meta`). Emits honest `warnings[]` on empty/noisy/metric-hijack results; `required: true` fails closed when empty. |
+| `extract` | `id`, `fields` (`sources[]`, `parseAs?`, `merge?` (`replace` \| `append`), `minItems?`, `required?`) | Ordered fallback extraction (`amont`, `semantic`, `page_meta`). Set `merge: "append"` to accumulate rows across paginated pages instead of overwriting. Emits honest `warnings[]` on empty/noisy/metric-hijack results; `required: true` fails closed when empty. |
 | `wait` | `id`, `ms` | Bounded wait in milliseconds for async content. |
-| `dismiss_obstacles` | `id`, `prefer?` (`reject` \| `close`), `anchor?` | Non-fatal cookie/CMP/modal dismissal guarded by `evaluateEffectiveCommitGuard` (never clicks Accept when `prefer: "reject"`). |
+| `dismiss_obstacles` | `id`, `prefer?` (`reject` \| `close`), `anchor?` | Non-fatal cookie/CMP/modal dismissal guarded by `evaluateEffectiveCommitGuard` (never clicks Accept when `prefer: "reject"`). Also runs mid-chain when `obstacles.autoDismiss: true` (bounded to max 3 auto-dismissals per run). |
+
+> **Long-chain ERP compiler & runtime hardening:**
+> - **Trace cleanup & row parameterization:** `compileTraceToWebMcp()` automatically prunes failed validation-error retries (`validationErrorAppeared`), coalesces overridden fills on the same field, records/compiles `scroll`, `navigate`, and `back` actions, and parameterizes dynamic row CTAs (e.g. `"Inspect INV-1002"` → `{{input.invoice_id}}` with `relativeTo: { relation: "SAME_ENTITY" }`).
+> - **Safety ceilings:** up to `MAX_SITE_STEPS = 100` steps per site tool, `MAX_FLOW_STEPS = 100` steps per flow, `MAX_FOREACH_DEPTH = 3`, and `MAX_FLOW_DYNAMIC_STEPS = 500` total dynamic iterations.
+> - **Corporate intranet origins & policy inheritance:** `origins[]` uses strict `new URL()` validation accepting single-label intranet hosts (`http://erp:8080`, `https://intranet.corp.local`, `http://10.0.1.5:8080`, `http://[fd00::1]:8080`). `page.runWebMcp()` / `page.runWebMcpFlow()` inherit `allowPrivateNetwork`, `allowedPrivateOrigins`, `allowLocalhost`, `allowedLoopbackOrigins`, `blockedLoopbackPorts`, and `ignoreHTTPSErrors` from `page.getNavigationSecurityPolicy()`.
+> - **Intentional SDK-only boundaries:** `page.upload()`, `page.waitForDownload()`, and `browser.attachPopup()` are intentionally **SDK-only** (declarative `.webmcp` never reads arbitrary local files from disk). If a recorded trace includes `page.upload()`, `compileTraceToWebMcp()` emits an explicit non-fatal warning in `warnings[]`; keep file I/O in a thin TypeScript wrapper around `page.runWebMcp()`.
 
 ### Declarative `ExtractSource` Filters (Zero JS, Zero CSS)
 

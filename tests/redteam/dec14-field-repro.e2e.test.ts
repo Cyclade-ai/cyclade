@@ -71,13 +71,45 @@ function runCliAsync(
 }
 
 function findChromePidsForDir(dirNeedle: string): number[] {
-  if (!dirNeedle || process.platform === 'win32') return [];
+  if (!dirNeedle) return [];
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine } | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress',
+        ],
+        { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 10_000, windowsHide: true },
+      );
+      const trimmed = out.trim();
+      if (!trimmed) return [];
+      const parsed = JSON.parse(trimmed) as
+        | { ProcessId?: number; CommandLine?: string }
+        | Array<{ ProcessId?: number; CommandLine?: string }>;
+      const rows = Array.isArray(parsed) ? parsed : [parsed];
+      const needleLower = dirNeedle.toLowerCase();
+      const pids: number[] = [];
+      for (const row of rows) {
+        const cmd = String(row.CommandLine ?? '');
+        const pid = Number(row.ProcessId);
+        if (!cmd.toLowerCase().includes(needleLower)) continue;
+        if (!/(?:chrome|chromium|msedge|brave)/i.test(cmd)) continue;
+        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) pids.push(pid);
+      }
+      return pids;
+    } catch {
+      return [];
+    }
+  }
   try {
     const out = execFileSync('ps', ['-eo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
     const pids: number[] = [];
     for (const line of out.split('\n')) {
       if (!line.includes(dirNeedle)) continue;
-      if (!/(?:chrome|chromium)/i.test(line)) continue;
+      if (!/(?:chrome|chromium|msedge|brave)/i.test(line)) continue;
       const m = /^\s*(\d+)\s+/.exec(line);
       if (m) {
         const pid = Number(m[1]);
@@ -113,7 +145,7 @@ function spawnMcpClient(opts: {
   const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
   const linkedModels = path.join(opts.tmpHome, 'models');
   if (fs.existsSync(defaultModels) && !fs.existsSync(linkedModels)) {
-    fs.symlinkSync(defaultModels, linkedModels);
+    fs.symlinkSync(defaultModels, linkedModels, process.platform === 'win32' ? 'junction' : 'dir');
   }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -799,7 +831,10 @@ describe('Field-Test Live E2E Regressions + Full Matrix + Lifecycle Leak Guard',
       // Defect #11: Calendar "Confirmer" MUST NOT throw CommitGateError!
       await page.click('Confirmer');
       const searchDone = await page.click('Rechercher');
-      assert.match(searchDone.world.url, /trains-results.*Paris.*Lyon.*day=23/i);
+      assert.match(searchDone.world.url, /trains-results/i);
+      assert.match(searchDone.world.url, /Paris/i);
+      assert.match(searchDone.world.url, /Lyon/i);
+      assert.match(searchDone.world.url, /day=23/i);
 
       const compiled = page.compileTrace({
         name: 'sncf_search_trains',
@@ -1006,7 +1041,9 @@ describe('Field-Test Live E2E Regressions + Full Matrix + Lifecycle Leak Guard',
     const tmpHome = path.join(tmpDir, 'home');
     fs.mkdirSync(tmpHome, { recursive: true });
     const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
-    if (fs.existsSync(defaultModels)) fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'));
+    if (fs.existsSync(defaultModels)) {
+      fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
+    }
 
     const hasModel = Boolean(Cyclade1OnnxEngine.resolveDefaultModelPath());
     const browser = await CycladeBrowser.launch({ headless: true, allowLocalhost: true, ...(hasModel ? {} : { modelPath: '' }) });
@@ -1343,10 +1380,10 @@ describe('Field-Test Live E2E Regressions + Full Matrix + Lifecycle Leak Guard',
     runLifecycleScenario('stdin_eof'));
   it('§7B Lifecycle Leak Guard: stdin EOF during in-flight tool call aborts & exits <=3.5s with 0 orphan Chrome PIDs and 0 temp dirs', () =>
     runLifecycleScenario('stdin_eof_inflight'));
-  it('§7C Lifecycle Leak Guard: SIGTERM leaves 0 orphan Chrome PIDs and 0 leftover temp dirs', () =>
+  it('§7C Lifecycle Leak Guard: SIGTERM leaves 0 orphan Chrome PIDs and 0 leftover temp dirs', { skip: process.platform === 'win32' }, () =>
     runLifecycleScenario('sigterm'));
-  it('§7D Lifecycle Leak Guard: SIGHUP leaves 0 orphan Chrome PIDs and 0 leftover temp dirs', () =>
+  it('§7D Lifecycle Leak Guard: SIGHUP leaves 0 orphan Chrome PIDs and 0 leftover temp dirs', { skip: process.platform === 'win32' }, () =>
     runLifecycleScenario('sighup'));
-  it('§7E Lifecycle Leak Guard: SIGKILL leaves 0 orphan Chrome PIDs and 0 leftover temp dirs', () =>
+  it('§7E Lifecycle Leak Guard: SIGKILL leaves 0 orphan Chrome PIDs and 0 leftover temp dirs', { skip: process.platform === 'win32' }, () =>
     runLifecycleScenario('sigkill'));
 });

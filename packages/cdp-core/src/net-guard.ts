@@ -5,7 +5,7 @@
  */
 
 /** Parse POSIX / WHATWG loose IPv4 (1-to-4 dotted parts with decimal, 0-prefixed octal, or 0x-prefixed hex) into canonical 4 octets, or null if not an IPv4 literal. */
-function parseLooseIPv4(raw: string): [number, number, number, number] | null {
+export function parseLooseIPv4(raw: string): [number, number, number, number] | null {
   const parts = raw.split('.');
   if (parts.length < 1 || parts.length > 4) return null;
   const nums: number[] = [];
@@ -148,6 +148,178 @@ function isPrivateIPv6(ip: string): boolean {
   return false;
 }
 
+function isCloudMetadataIPv4Octets(p: [number, number, number, number]): boolean {
+  const [a, b, c, d] = p;
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & AWS/GCP/Azure/DO/Oracle IMDS)
+  if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
+  if (a === 0) return true; // 0.0.0.0/8 ("this" network / unspecified)
+  if (a >= 224) return true; // 224.0.0.0/4+ multicast & reserved
+  return false;
+}
+
+function isLoopbackIPv4Octets(p: [number, number, number, number]): boolean {
+  return p[0] === 127;
+}
+
+function isIntranetIPv4Octets(p: [number, number, number, number]): boolean {
+  if (isCloudMetadataIPv4Octets(p) || isLoopbackIPv4Octets(p)) return false;
+  const [a, b] = p;
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT / corporate VPN e.g. Tailscale; 100.100.100.200 excluded above)
+  return false;
+}
+
+function extractEmbeddedIPv4FromIPv6(g: number[]): [number, number, number, number] | null {
+  // IPv4-compatible (::a.b.c.d) & IPv4-mapped (::ffff:a.b.c.d)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && (g[5] === 0 || g[5] === 0xffff)) {
+    if (g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return null;
+    return [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255];
+  }
+  // IPv4-translated (::ffff:0:a.b.c.d)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    return [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255];
+  }
+  // NAT64 well-known prefix 64:ff9b::/96
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    return [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255];
+  }
+  // 6to4 (2002::/16)
+  if (g[0] === 0x2002) {
+    return [g[1] >> 8, g[1] & 255, g[2] >> 8, g[2] & 255];
+  }
+  return null;
+}
+
+/**
+ * Tier-0 NEVER-ALLOW check: returns `true` for cloud IMDS endpoints (`169.254.0.0/16`, `100.100.100.200`,
+ * `fe80::/10`, `fd00:ec2::254`, `0.0.0.0/8`, `::`, multicast/reserved, and all IPv4-mapped/NAT64/6to4 embeddings).
+ */
+export function isCloudMetadataIp(ip: string): boolean {
+  let s = String(ip || '').trim().toLowerCase();
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  if (!s) return true;
+  const v4 = parseLooseIPv4(s);
+  if (v4) return isCloudMetadataIPv4Octets(v4);
+  if (s.includes(':')) {
+    const g = expandIPv6(s);
+    if (!g) return true;
+    // Unspecified `::`
+    if (g.every((x) => x === 0)) return true;
+    // Link-local `fe80::/10`
+    if ((g[0] & 0xffc0) === 0xfe80) return true;
+    // AWS IPv6 IMDS `fd00:ec2::254`
+    if (g[0] === 0xfd00 && g[1] === 0x0ec2 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 0x0254) {
+      return true;
+    }
+    // Multicast `ff00::/8`
+    if ((g[0] & 0xff00) === 0xff00) return true;
+    const emb = extractEmbeddedIPv4FromIPv6(g);
+    if (emb && isCloudMetadataIPv4Octets(emb)) return true;
+    return false;
+  }
+  return false;
+}
+
+/** Tier-0 NEVER-ALLOW hostname/IP check for cloud IMDS, link-local, unspecified, and reserved addresses. */
+export function isCloudMetadataHost(host: string): boolean {
+  let h = String(host || '').trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  while (h.endsWith('.')) h = h.slice(0, -1);
+  if (!h) return true;
+  if (parseLooseIPv4(h) !== null || h.includes(':')) return isCloudMetadataIp(h);
+  if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) {
+    const v4 = parseLooseIPv4(h);
+    return v4 ? isCloudMetadataIPv4Octets(v4) : true;
+  }
+  return (
+    h === 'metadata' ||
+    h === 'metadata.google.internal' ||
+    h === 'metadata.goog' ||
+    h === 'instance-data' ||
+    h === 'instance-data.ec2.internal' ||
+    h === 'metadata.ec2.internal' ||
+    h === 'metadata.azure.internal' ||
+    h === 'metadata.nic.internal' ||
+    h === 'metadata.tencentyun.com' ||
+    h.endsWith('.metadata.google.internal') ||
+    h.endsWith('.metadata.goog') ||
+    h.endsWith('.metadata.tencentyun.com') ||
+    ((h.startsWith('metadata.') || h.startsWith('instance-data.')) &&
+      (h.endsWith('.internal') || h.endsWith('.local')))
+  );
+}
+
+/** Tier-1 Loopback check (`127/8`, `::1`, and embedded IPv6 forms). */
+export function isLoopbackIp(ip: string): boolean {
+  let s = String(ip || '').trim().toLowerCase();
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  const v4 = parseLooseIPv4(s);
+  if (v4) return isLoopbackIPv4Octets(v4);
+  if (s.includes(':')) {
+    const g = expandIPv6(s);
+    if (!g) return false;
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1) {
+      return true;
+    }
+    const emb = extractEmbeddedIPv4FromIPv6(g);
+    return emb ? isLoopbackIPv4Octets(emb) : false;
+  }
+  return false;
+}
+
+/** Tier-1 Loopback hostname/IP check (`localhost`, `*.localhost`, `127/8`, `::1`, octal/hex/int loopback). */
+export function isLoopbackHostName(host: string): boolean {
+  let h = String(host || '').trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  while (h.endsWith('.')) h = h.slice(0, -1);
+  if (!h) return false;
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  return isLoopbackIp(h);
+}
+
+/** Tier-2 Corporate Intranet IP check (RFC1918, ULA `fc00::/7` excl. `fd00:ec2::254`, CGNAT excl. `100.100.100.200`; NEVER IMDS or loopback). */
+export function isIntranetIp(ip: string): boolean {
+  let s = String(ip || '').trim().toLowerCase();
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  if (!s || isCloudMetadataIp(s) || isLoopbackIp(s)) return false;
+  const v4 = parseLooseIPv4(s);
+  if (v4) return isIntranetIPv4Octets(v4);
+  if (s.includes(':')) {
+    const g = expandIPv6(s);
+    if (!g) return false;
+    // Unique Local fc00::/7 (fd00:ec2::254 already rejected by isCloudMetadataIp above!)
+    if ((g[0] & 0xfe00) === 0xfc00) return true;
+    const emb = extractEmbeddedIPv4FromIPv6(g);
+    return emb ? isIntranetIPv4Octets(emb) : false;
+  }
+  return false;
+}
+
+/** Tier-2 Corporate Intranet hostname/IP check (RFC1918, ULA, `.local`/`.internal`/`.corp`/`.lan`/`.home.arpa`/`.intranet`/`.private`, single-label hosts; NEVER IMDS or loopback). */
+export function isIntranetHost(host: string): boolean {
+  let h = String(host || '').trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  while (h.endsWith('.')) h = h.slice(0, -1);
+  if (!h || isCloudMetadataHost(h) || isLoopbackHostName(h)) return false;
+  if (parseLooseIPv4(h) !== null || h.includes(':')) return isIntranetIp(h);
+  if (
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.lan') ||
+    h.endsWith('.corp') ||
+    h.endsWith('.home.arpa') ||
+    h.endsWith('.intranet') ||
+    h.endsWith('.private') ||
+    h.endsWith('.localdomain')
+  ) {
+    return true;
+  }
+  // Single-label corporate intranet hostnames (e.g. `http://erp:8080`, `https://gitlab`)
+  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(h);
+}
+
 /** Check whether a raw IPv4 or IPv6 address (e.g. from DNS lookup) belongs to a private/non-public range. */
 export function isPrivateIpAddress(ip: string): boolean {
   let s = String(ip || '').trim().toLowerCase();
@@ -167,17 +339,7 @@ export function isPrivateHost(host: string): boolean {
   // Numeric integer / hex / octal IPv4 forms (e.g. 0x7f000001, 2130706433)
   if (/^(?:0x[0-9a-f]+|\d+)$/.test(h)) return true;
   if (h.includes(':')) return isPrivateIPv6(h);
-  return (
-    h === 'localhost' ||
-    h.endsWith('.localhost') ||
-    h.endsWith('.local') ||
-    h.endsWith('.internal') ||
-    h.endsWith('.lan') ||
-    h.endsWith('.home.arpa') ||
-    h === 'metadata' ||
-    h === 'metadata.google.internal' ||
-    h === 'instance-data'
-  );
+  return isCloudMetadataHost(h) || isLoopbackHostName(h) || isIntranetHost(h);
 }
 
 export function allowedTarget(url: string, currentPageUrl: string): { ok: boolean; reason?: string } {

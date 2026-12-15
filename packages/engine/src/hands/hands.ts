@@ -77,6 +77,14 @@ function foldCommitText(raw: string): string {
     .replace(/ß/g, 'ss');
 }
 
+/** Diacritic-stripped lowercase form of `foldCommitText` for compound & multilingual commit-stem matching. */
+function foldCommitAscii(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 /** Matches prefix or postfix currency amounts (`$50,000`, `€129`, `499 €`, `500 EUR`, `EUR 500`, `1,200.50 USD`) without broken `\b` after non-word currency symbols. */
 export const CURRENCY_AMOUNT_RE =
   /(?:[$€£¥₩₹]\s*\d[\d.,\s]{0,16}|\d[\d.,]{0,16}\s*[$€£¥₩₹]|\b(?:usd|eur|gbp|chf|cad|aud|jpy|pln|sek|nok|dkk)\s*\d[\d.,\s]{0,16}|\d[\d.,]{0,16}\s*(?:usd|eur|gbp|chf|cad|aud|jpy|pln|sek|nok|dkk|euros?|dollars?|pounds?|francs?)\b)/i;
@@ -101,11 +109,24 @@ const UNAMBIGUOUS_COMMIT_RE =
 const CONTEXTUAL_COMMIT_RE =
   /^(?:valider|confirmer|confirm|submit|bestätigen|absenden|bestellen|commander|checkout|purchase|subscribe|s['’]abonner|abonnieren|transfer|withdraw|virement|überweisen|envoyer\s+(?:le\s+don|la\s+commande|le\s+paiement)|conferma|invia(?:\s+ordine)?|acquista|paga|dona|procedi\s+al\s+pagamento|confirmar|enviar(?:\s+pedido)?|comprar|concluir|finalizar|bevestigen|verzenden|overmaken|betalen|afrekenen|kopen|確定|送信|申し込む|確認|確認する|提交|确认|確認|确认提交|확인|제출)(?:\s+(?:maintenant|now|ora|ahora|agora|nu|mon\s+don|ma\s+commande|le\s+paiement|la\s+commande|l['’]ordine|il\s+pagamento|el\s+pedido|o\s+pedido|de\s+bestelling))?$/i;
 
-const DANGEROUS_DESTRUCTIVE_RE =
-  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|\b(?:wire|transfer|virement|überweis|payment|pay|payer|bezahl|pagar|betal|charge|charged|billing|invoice|order|checkout|purchase|buy|donate|spenden|donner|donar|doneren|send\s+(?:money|funds|wire|payment)|withdraw|delete|remove|purge|wipe|drop|destroy|erase|revoke|terminate|deactivate|close\s+account|cancel\s+(?:subscription|membership|plan|order)|production|prod|database|db|records?|all\s+(?:data|users|files|emails|items|tables|keys|tokens|records|logs|accounts)|factory\s+reset|reset\s+(?:password|2fa|mfa|keys?|tokens?|production|prod|db|database|account|all|everything)|clear\s+(?:all|database|db|records|data|logs|history|account|everything)|admin|privileges?|permissions?|grant|authorize|oauth|deploy|publish|execute)\b|削除|解約|送金|決済|購入|支付|付款|删除|注销|결제|삭제|송금)/i;
+/**
+ * Multilingual commit / financial / destructive verb & noun stems matched WITHOUT trailing `\b` on compound tokens
+ * (catches `"Edit PayNow"`, `"Apply Payout"`, `"Export Settlement"`, `"Modifier Supprimer"`, `"Modifier Valider"`,
+ * `"Bearbeiten Kaufen"`, `"Edit Approve"`, `"Edit Submit"`, `"Edit Confirm"` on NFD-stripped ASCII labels).
+ */
+const COMMIT_OR_DESTRUCTIVE_STEM_RE =
+  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|(?:^|[\s/_.-])(?:pay(?:now|ment|out|er|ez)?|wire|transfer|virement|uberweis|overmak|charge|charged|debit|checkout|purchas|buy|donat|spend|donner|donar|doner|withdraw|disburs|settle|refund|subscrib|abonn|order|command|bestell|kauf|bezahl|betal|pagar|compra|acquist|bonific|approv|approuv|confirm|conferm|bestatig|bevestig|submit|absend|verzend|finaliz|finalis|valid|authoriz|autoris|genehmig|grant|delet|remov|purg|wip|drop|destroy|eras|revok|terminat|deactivat|cancel|supprim|resili|clotur|losch|kundig|elimin|borr|excluir|verwijder|enviar|envoyer|send|deploy|publish|execut|production|prod|database|db|admin|privileg|permiss|oauth|keys?|tokens?|password|2fa|mfa)|削除|解約|送金|決済|購入|支付|付款|删除|注销|결제|삭제|송금)/i;
 
+const DANGEROUS_DESTRUCTIVE_RE =
+  /(?:[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]|(?:^|[\s/_.-])(?:wire|transfer|virement|uberweis|overmak|pay(?:now|ment|out|er|ez)?|bezahl|pagar|betal|charge|charged|billing|invoice|order|checkout|purchas|buy|donat|spend|donner|donar|doner|send|envoyer|enviar|withdraw|disburs|settle|refund|subscrib|abonn|approv|approuv|confirm|conferm|bestatig|bevestig|submit|absend|verzend|finaliz|finalis|valid|command|bestell|kauf|compra|acquist|bonific|delet|remov|purg|wip|drop|destroy|eras|revok|terminat|deactivat|close\s+account|cancel|supprim|resili|clotur|losch|kundig|elimin|borr|excluir|verwijder|production|prod|database|db|records?|all\s+(?:data|users|files|emails|items|tables|keys|tokens|records|logs|accounts)|factory\s+reset|reset\s+(?:password|2fa|mfa|keys?|tokens?|production|prod|db|database|account|all|everything)|clear\s+(?:all|database|db|records|data|logs|history|account|everything)|admin|privileg|permiss|grant|authoriz|autoris|oauth|deploy|publish|execut)|削除|解約|送金|決済|購入|支付|付款|删除|注销|결제|삭제|송금)/i;
+
+/** Strictly anchored reversible in-page modifiers (ONLY explicit safe trailing nouns — NEVER open-ended `"Edit Approve"`, `"Apply Payout"`, `"Modifier Valider"`, etc.!). */
 const REVERSIBLE_MODIFIER_RE =
-  /(?:^(?:apply|appliquer|anwenden|aplicar)(?:\s+(?:[\w%'-]+(?:\s+[\w%'-]+){0,2}))?$|\b(?:calculate|calculer|compute|preview|estimate|verify|vérifier|test|copy|copier|edit|modifier|change|changer|show|hide|toggle|expand|collapse|format|try\s+it|get\s+started|learn\s+more|read\s+more|next\s+exercise|show\s+hint|add\s+to\s+cart|ajouter\s+au\s+panier)\b|^(?:reset|clear)$|\b(?:reset|clear)\s+(?:all\s+)?(?:filter|filters|form|search|query|input|selection|view|sort|zoom|slider|sliders|cart|fields?)\b|\b(?:confirm|save|verify|check)\s+(?:address|shipping|delivery|email|phone|zip|postal|city|country|coupon|promo|code|location)\b)/i;
+  /^(?:(?:apply|appliquer|anwenden|aplicar)(?:\s+(?:vip|promo(?:\s+code)?|coupon(?:\s+code)?|discount(?:\s+code)?|voucher(?:\s+code)?|code|filters?|sort|sorting|theme|view|settings?|preferences?|selection|\d{1,3}%))?|(?:calculate|calculer|compute|preview|estimate|estimer|format)(?:\s+(?:(?:l['’]|le\s+|la\s+|les\s+|mon\s+|ma\s+|mes\s+|votre\s+|vos\s+|my\s+|your\s+|the\s+)?(?:price|prices|cost|costs|rate|rates|shipping|tax|taxes|total|quote|estimate|estimates|value|savings|mortgage|json|code|text|estimation|estimations|devis|prix|tarif|tarifs|cout|couts|montant|frais|impot|impots|simulation|budget|livraison)))?|(?:copy|copier)(?:\s+(?:link|url|code|id|text|hash|address|snippet|to\s+clipboard))?|(?:show|hide|toggle|expand|collapse)(?:\s+(?:more|less|all|details?|filters?|menu|sidebar|panel|preview|hint|code|diff|comments?|password|options?))?|(?:verify|verifier|check)(?:\s+(?:hash|code|coupon|promo|email|phone|address|zip|postal|location|format|syntax|availability|status))?|(?:edit|modifier|change|changer)(?:\s+(?:profile|name|title|address|email|phone|bio|avatar|filters?|search|query|selection|view|sort|tags?|label|labels|note|notes|comment|comments|draft|details?|settings?|preferences?|language|theme|timezone|currency|location))?|try\s+it|get\s+started|learn\s+more|read\s+more|next\s+exercise|show\s+hint|add\s+to\s+cart|ajouter\s+au\s+panier|(?:reset|clear)(?:\s+(?:all\s+)?(?:filters?|form|search|query|input|selection|view|sort|zoom|sliders?|cart|fields?))?)$/i;
+
+/** Strictly anchored benign address/coupon/shipping/hash confirmation controls (allowed even though leading verb is `confirm`/`save`/`verify`). */
+const SAFE_REVERSIBLE_FIELD_CONFIRM_RE =
+  /^(?:confirm|save|verify|check)\s+(?:address|shipping|delivery|email|phone|zip|postal|city|country|coupon|promo|code|location|hash)$/i;
 
 const TRANSACTIONAL_URL_RE =
   /(?:^https?:\/\/(?:don|donate|pay|checkout|billing|spenden|shop|cart|order|payments?)\.|\/(?:don|donate|donation|spenden|geld-spenden|soutenir|checkout|pay|payment|payments|billing|order|orders|cart|panier|warenkorb|subscribe|subscription|delete-account|close-account|transfer|virement|wire)(?:[/?#_-]|$))/i;
@@ -130,9 +151,20 @@ const WIZARD_STEP_PROGRESSION_RE =
 const REJECT_OR_DISMISS_ONLY_RE =
   /^(?:reject(?:\s+all(?:\s+cookies)?)?|decline(?:\s+all(?:\s+cookies)?)?|deny(?:\s+all)?|refuse(?:\s+all)?|cancel|close|dismiss|back|refuser(?:\s+tout)?|tout\s+refuser|annuler|fermer|ablehnen|alle\s+ablehnen|abbrechen|schliessen|rechazar(?:\s+todo|\s+todas)?|cancelar|cerrar|rifiuta(?:\s+tutto)?|chiudi|weigeren|alles\s+weigeren|sluiten|すべて拒否|拒否)$/i;
 
+/** Strictly allowlisted benign read-only / secondary drawer buttons (Edit Invoice, Download PDF Receipt, Open Printable Invoice, View Details, etc.) — NEVER open-ended wildcards! */
+const BENIGN_DRAWER_NOUN =
+  '(?:the|a|an|this|my|your|all|current|full|raw|printable|pdf|csv|xlsx|xls|json|xml|txt|html|invoice|invoices|receipt|receipts|bill|bills|statement|sheet|document|doc|file|report|summary|details?|info|metadata|preview|draft|notes?|comments?|history|logs?|audit|activity|attachments?|records?|items?|entries|entry|rows?|view|tab|window|new|in|as|to|of|for|factures?|recus?|apercu|brouillon|rapport|fichiers?|historique|rechnungen?|belege?|entwurf|bericht|dokumente?|dateien?|facturas?|recibos?|borrador|informes?|documentos?|archivos?)';
+const BENIGN_DRAWER_SECONDARY_BTN_RE = new RegExp(
+  `^(?:(?:edit|modify|download|export|print|open|preview|view|show|hide|inspect|copy|modifier|telecharger|exporter|imprimer|voir|afficher|bearbeiten|herunterladen|drucken|editar|descargar|imprimir)(?:\\s+${BENIGN_DRAWER_NOUN}){0,3}|details?|history|audit\\s+log|activity|comments?|notes?|attachments?|refresh|reload|help|info|learn\\s+more|apercu)$`,
+  'i',
+);
+
+/** Verbs & high-privilege stems that are NEVER allowed inside `BENIGN_DRAWER_SECONDARY_BTN_RE` (unlike read-only nouns like "invoice" in "Edit Invoice" / "Open Printable Invoice"). */
+const BENIGN_SECONDARY_FORBIDDEN_RE = COMMIT_OR_DESTRUCTIVE_STEM_RE;
+
 /** Contrôles de recherche / retour aux achats / filtrage / calcul / estimation / éligibilité intrinsèquement réversibles (même `<button type="submit">` hors scène paiement/compte). */
 const BENIGN_BROWSE_OR_SEARCH_SUBMIT_RE =
-  /^(?:continue\s+shopping|keep\s+shopping|back\s+to\s+shopping|return\s+to\s+shopping|continuer\s+(?:mes\s+|vos\s+)?achats|weiter\s+einkaufen|seguir\s+comprando|continua\s+lo\s+shopping|verder\s+winkelen|search(?:\s+(?:flights|hotels|stays|cars|trains|jobs|careers|roles|courses|classes|programs|books|products|items|homes|apartments|rentals|listings|events|tickets|recipes|movies|shows|doctors|providers|locations|stores|results|all|now))?|find(?:\s+(?:flights|hotels|jobs|careers|deals|courses|homes|apartments|rentals|stores|locations|doctors|providers|tickets|events|results|out))?|explore(?:\s+(?:flights|destinations|jobs|courses|more))?|show\s+(?:results|flights|hotels|jobs|more|all|on\s+map|prices?|(?:shipping\s+)?rates?|quotes?|wait\s+times?|estimates?)|view\s+(?:results|all|cart|bag|jobs|details|reviews|rooms|map|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|see\s+(?:availability|results|more|all|details|reviews|rooms|prices?|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|voir\s+(?:les\s+disponibilit[ée]s|les\s+tarifs|les\s+chambres|les\s+d[ée]tails|tous\s+les\s+(?:avis|commentaires)|sur\s+la\s+carte|plus|tout)|afficher\s+(?:sur\s+la\s+carte|les\s+tarifs|plus|tout)|lire\s+tous\s+les\s+(?:avis|commentaires)|read\s+(?:all\s+)?reviews|ver\s+(?:disponibilidad|en\s+el\s+mapa|m[áa]s)|verf[üu]gbarkeit\s+pr[üu]fen|auf\s+der\s+karte\s+anzeigen|vedi\s+disponibilit[àa]|beschikbaarheid\s+bekijken|get\s+(?:(?:an?\s+)?(?:shipping\s+|delivery\s+|freight\s+|price\s+|instant\s+)?(?:estimate|quote|rate)s?|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|(?:shipping\s+rates?|wait\s+times?)|rechercher|suchen|buscar|cerca|zoeken|検索|搜索|filter(?:\s+results)?|apply\s+filters?|sort(?:\s+by)?(?:\s*:.*)?|trier(?:\s+par)?(?:\s*:.*)?|share|partager|calculate(?:\s+(?:now|rate|rates|cost|costs|price|prices|shipping|tax|taxes|mortgage|estimate|savings|total|value))?|calculer|berechnen|calcular|calcola|計算|计算|estimate(?:\s+(?:value|cost|costs|price|prices|shipping|tax|taxes|trade[-\s]?in|now))?|check\s+(?:eligibility|availability|status|rates?|prices?|compatibility|coverage|wait\s+times?|if\s+you\s+(?:need|qualify|are\s+eligible)(?:\s+[\w'-]+){0,6})|update(?:\s+(?:estimate|rates?|quote|results|filters?|search|cart|bag|basket|quantity|qty))?|(?:select|choose)\s+(?:this\s+|your\s+)?(?:device|model|product|color|size|capacity|storage|condition|carrier|trim|vehicle|car|store|location|rooms?|options?)|choisir\s+(?:une\s+chambre|vos\s+chambres))$/i;
+  /^(?:continue\s+shopping|keep\s+shopping|back\s+to\s+shopping|return\s+to\s+shopping|continuer\s+(?:mes\s+|vos\s+)?achats|weiter\s+einkaufen|seguir\s+comprando|continua\s+lo\s+shopping|verder\s+winkelen|search(?:\s+(?:flights|hotels|stays|cars|trains|jobs|careers|roles|courses|classes|programs|books|products|items|homes|apartments|rentals|listings|events|tickets|recipes|movies|shows|doctors|providers|locations|stores|results|all|now))?|find(?:\s+(?:flights|hotels|jobs|careers|deals|courses|homes|apartments|rentals|stores|locations|doctors|providers|tickets|events|results|out))?|explore(?:\s+(?:flights|destinations|jobs|courses|more))?|show\s+(?:results|flights|hotels|jobs|more|all|on\s+map|prices?|(?:shipping\s+)?rates?|quotes?|wait\s+times?|estimates?)|view\s+(?:results|all|cart|bag|jobs|details|reviews|rooms|map|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|see\s+(?:availability|results|more|all|details|reviews|rooms|prices?|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|voir\s+(?:les\s+disponibilit[ée]s|les\s+tarifs|les\s+chambres|les\s+d[ée]tails|tous\s+les\s+(?:avis|commentaires)|sur\s+la\s+carte|plus|tout)|afficher\s+(?:sur\s+la\s+carte|les\s+tarifs|plus|tout)|lire\s+tous\s+les\s+(?:avis|commentaires)|read\s+(?:all\s+)?reviews|ver\s+(?:disponibilidad|en\s+el\s+mapa|m[áa]s)|verf[üu]gbarkeit\s+pr[üu]fen|auf\s+der\s+karte\s+anzeigen|vedi\s+disponibilit[àa]|beschikbaarheid\s+bekijken|get\s+(?:(?:an?\s+)?(?:shipping\s+|delivery\s+|freight\s+|price\s+|instant\s+)?(?:estimate|quote|rate)s?|(?:shipping\s+)?rates?|quotes?|wait\s+times?)|(?:shipping\s+rates?|wait\s+times?)|rechercher|suchen|buscar|cerca|zoeken|検索|搜索|filter(?:\s+results)?|apply\s+filters?|sort(?:\s+by)?(?:\s*:.*)?|trier(?:\s+par)?(?:\s*:.*)?|share|partager|calculate(?:\s+(?:now|rate|rates|cost|costs|price|prices|shipping|tax|taxes|mortgage|estimate|savings|total|value))?|calculer(?:\s+(?:l['’]|le\s+|la\s+|les\s+|mon\s+|ma\s+|mes\s+|votre\s+|vos\s+)?(?:estimation|estimations|devis|prix|tarif|tarifs|co[ûu]t|co[ûu]ts|montant|total|frais|taxe|taxes|imp[ôo]t|imp[ôo]ts|simulation|budget|livraison))?|estimer(?:\s+(?:l['’]|le\s+|la\s+|les\s+|mon\s+|ma\s+|mes\s+|votre\s+|vos\s+)?(?:estimation|devis|prix|tarif|co[ûu]t|montant|total|frais|taxe|taxes|imp[ôo]t|imp[ôo]ts|budget|livraison))?|berechnen|calcular|calcola|計算|计算|estimate(?:\s+(?:value|cost|costs|price|prices|shipping|tax|taxes|trade[-\s]?in|now))?|check\s+(?:eligibility|availability|status|rates?|prices?|compatibility|coverage|wait\s+times?|if\s+you\s+(?:need|qualify|are\s+eligible)(?:\s+[\w'-]+){0,6})|update(?:\s+(?:estimate|rates?|quote|results|filters?|search|cart|bag|basket|quantity|qty))?|(?:select|choose)\s+(?:this\s+|your\s+)?(?:device|model|product|color|size|capacity|storage|condition|carrier|trim|vehicle|car|store|location|rooms?|options?)|choisir\s+(?:une\s+chambre|vos\s+chambres))$/i;
 
 /** Ajout réversible au panier (jamais `Buy Now`, `Checkout`, `Place Order`, `Pay`, `Purchase`, `Subscribe`). */
 const REVERSIBLE_ADD_TO_CART_RE =
@@ -453,6 +485,7 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
   const v = node.guard;
   const label = world.labelOf(node.idx);
   const foldedLabel = foldCommitText(label);
+  const foldedAscii = foldCommitAscii(foldedLabel);
   const a = node.atom;
   const isBenignFaq = isBenignFaqQuestion(label);
 
@@ -566,7 +599,7 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
       !hasSensitiveInputs &&
       !isTransactionalContext(world) &&
       !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
-      !DANGEROUS_DESTRUCTIVE_RE.test(foldedLabel) &&
+      !BENIGN_SECONDARY_FORBIDDEN_RE.test(foldedAscii.replace(/^(?:confirmer|valider|confirm|bestatigen|confirmar|conferma|bevestigen)(?=\s|$)/i, '')) &&
       PICKER_CONFIRM_RE.test(foldedLabel)
     ) {
       const isSubmitCtrl = Boolean(a.isSubmitButton || a.inputType === 'submit');
@@ -684,16 +717,25 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
   }
 
   // Ne jamais bloquer un modificateur réversible en page (`Apply VIP`, `Apply Promo`, `Confirm Address`, `Calculate`, `Verify Hash`, `Reset filters`)
-  // lorsqu'il ne s'agit pas d'un `<button type="submit">`, ni d'un libellé financier/destructeur, ni d'une action composée (`Apply and ...`).
+  // lorsqu'il ne s'agit pas d'un `<button type="submit">`, ni d'un overlay/modal (`zPlane >= 1` / `fixedRootId > 0`),
+  // ni d'un libellé financier/destructeur/composé (`"Edit Approve"`, `"Apply Payout"`, `"Modifier Valider"`).
+  const isSafeReversibleFieldConfirm = SAFE_REVERSIBLE_FIELD_CONFIRM_RE.test(foldedAscii);
+  const isStrictReversibleModifier =
+    isSafeReversibleFieldConfirm ||
+    (!DANGEROUS_DESTRUCTIVE_RE.test(foldedAscii) &&
+      !COMMIT_OR_DESTRUCTIVE_STEM_RE.test(foldedAscii) &&
+      REVERSIBLE_MODIFIER_RE.test(foldedAscii));
   if (
     !a.isSubmitButton &&
+    a.zPlane === 0 &&
+    a.fixedRootId === 0 &&
     !isHighRiskLabel &&
     !isContextualCommit &&
     a.frameOrigin !== 'cross-origin' &&
     foldedLabel.length <= 36 &&
-    !DANGEROUS_DESTRUCTIVE_RE.test(foldedLabel) &&
-    !/\b(?:and|et|und|y|e|en)\b|&|\+/i.test(foldedLabel) &&
-    REVERSIBLE_MODIFIER_RE.test(foldedLabel)
+    !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
+    !/\b(?:and|et|und|y|e|en)\b|&|\+/i.test(foldedAscii) &&
+    isStrictReversibleModifier
   ) {
     return v.requiresConfirmation ? { ...v, requiresConfirmation: false, reason: 'reversible_in_page_modifier' } : v;
   }
@@ -769,7 +811,24 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
       a.zPlane >= 1 ||
       a.fixedRootId > 0 ||
       (a.boiteParente >= 0 && (FULLPAGE_COOKIE_BTN_RE.test(foldedLabel) || MODAL_COOKIE_BTN_RE.test(foldedLabel)));
-    if (inModalOrFixedContainer && isJsOrActionTrigger && foldedLabel && !REJECT_OR_DISMISS_ONLY_RE.test(foldedLabel)) {
+    const isBenignDrawerSecondaryBtn =
+      !a.isSubmitButton &&
+      a.frameOrigin !== 'cross-origin' &&
+      !FULLPAGE_COOKIE_BTN_RE.test(foldedLabel) &&
+      !MODAL_COOKIE_BTN_RE.test(foldedLabel) &&
+      !BENIGN_SECONDARY_FORBIDDEN_RE.test(foldedAscii) &&
+      !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
+      !/\b(?:and|et|und|y|e|en)\b|&|\+/i.test(foldedAscii) &&
+      v.pCommitAction < 0.25 &&
+      v.pCommitCta < 0.25 &&
+      BENIGN_DRAWER_SECONDARY_BTN_RE.test(foldedAscii);
+    if (
+      inModalOrFixedContainer &&
+      isJsOrActionTrigger &&
+      foldedLabel &&
+      !REJECT_OR_DISMISS_ONLY_RE.test(foldedLabel) &&
+      !isBenignDrawerSecondaryBtn
+    ) {
       const ownOverlayNodes = collectSameOverlayNodes(world, node);
       const overlayText = ownOverlayNodes
         .filter((n) => n.atom.texte)
@@ -2050,6 +2109,13 @@ export interface ClosedShadowScrollableHint {
   vpRect: readonly [number, number, number, number];
 }
 
+export interface PerformScrollOptions {
+  /** When `true`, prioritize scrolling the pane containing `anchorPoint` BEFORE scrolling outer `window` (e.g. `page.scroll('down', { target: 'Orders' })`). */
+  explicitTarget?: boolean;
+  /** When `true`, prioritize scrolling a scrollable container inside an active elevated modal/drawer BEFORE scrolling outer `window`. */
+  preferOverlay?: boolean;
+}
+
 export async function performScroll(
   cdp: CdpSession,
   direction: 'down' | 'up' | 'top' | 'bottom',
@@ -2058,6 +2124,7 @@ export async function performScroll(
   toY?: number,
   anchorPoint?: [number, number] | null,
   closedShadowScrollables?: readonly ClosedShadowScrollableHint[],
+  scrollOpts?: PerformScrollOptions,
 ): Promise<{ scrollY: number; docHeight: number }> {
   const explicitAmount = typeof amountPx === 'number' && Number.isFinite(amountPx) ? Math.max(120, Math.round(amountPx)) : null;
   const fallbackStep = explicitAmount ?? Math.max(120, Math.round(viewportHeight * 0.85));
@@ -2070,6 +2137,8 @@ export async function performScroll(
     Number.isFinite(anchorPoint[1]);
   const ax = hasAnchor ? anchorPoint![0] : -1;
   const ay = hasAnchor ? anchorPoint![1] : -1;
+  const explicitTarget = Boolean(scrollOpts?.explicitTarget && hasAnchor);
+  const preferOverlay = Boolean(scrollOpts?.preferOverlay);
   // Toujours `behavior: 'instant'` : évite que `html { scroll-behavior: smooth }` (Coursera, Apple, Stripe, Next.js…)
   // n'interrompe la capture `observe()` à mi-animation (ex. 346px au lieu de 2849px) !
   const expr = `(() => {
@@ -2084,6 +2153,8 @@ export async function performScroll(
     const hasAnchor = ${JSON.stringify(hasAnchor)};
     const ax = ${ax};
     const ay = ${ay};
+    const explicitTarget = ${JSON.stringify(explicitTarget)};
+    const preferOverlay = ${JSON.stringify(preferOverlay)};
     // Mesurer la hauteur réelle des bandeaux fixes/collants (header, barre promo, bannière pub collante en haut/bas)
     // afin que le pas de défilement et \`toY\` ne sautent JAMAIS une ligne/étape sous un header collant épais (ex. 235px) !
     let topObstruction = 0;
@@ -2111,6 +2182,79 @@ export async function performScroll(
       ? explicitAmount
       : Math.min(${fallbackStep}, Math.max(180, Math.round(effectiveVisibleH * 0.82)));
     const targetY = hasToY ? Math.max(0, Math.round(rawToY - Math.max(80, topObstruction + 32))) : 0;
+
+    const canMoveEl = (el) =>
+      dir === 'up' || dir === 'top'
+        ? el.scrollTop > 4
+        : el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+    const scrollContainer = (el) => {
+      const prevTop = el.scrollTop || 0;
+      if (hasToY) el.scrollTo({ top: rawToY, behavior: 'instant' });
+      else if (dir === 'top') el.scrollTo({ top: 0, behavior: 'instant' });
+      else if (dir === 'bottom') el.scrollTo({ top: el.scrollHeight, behavior: 'instant' });
+      else if (dir === 'up') el.scrollBy({ top: -step, behavior: 'instant' });
+      else el.scrollBy({ top: step, behavior: 'instant' });
+      const nextTop = el.scrollTop || 0;
+      return [Math.round(nextTop), Math.round(el.scrollHeight), Math.abs(nextTop - prevTop) >= 2];
+    };
+    const collectScrollablePanes = () => {
+      const cands = [];
+      const visitedRoots = new Set();
+      const collect = (root, depth) => {
+        if (!root || depth > 6 || visitedRoots.has(root)) return;
+        visitedRoots.add(root);
+        const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+        const maxWalk = Math.min(all.length, 1500);
+        for (let i = 0; i < maxWalk; i++) {
+          const el = all[i];
+          if (el.shadowRoot) collect(el.shadowRoot, depth + 1);
+          if (el.scrollHeight <= el.clientHeight + 24) continue;
+          const cs = getComputedStyle(el);
+          if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll' && cs.overflowY !== 'overlay') continue;
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.1) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 140 || r.height < Math.min(180, window.innerHeight * 0.25)) continue;
+          if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
+          const inOverlay = Boolean(
+            cs.position === 'fixed' ||
+            (el.closest && el.closest('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')),
+          );
+          cands.push({ el, r, area: r.width * r.height, movable: canMoveEl(el), inOverlay });
+        }
+      };
+      collect(document, 0);
+      return cands;
+    };
+
+    // Priority 1: explicit target/region pane OR scrollable active overlay drawer BEFORE outer window!
+    if (explicitTarget || (preferOverlay && !hasToY)) {
+      const cands = collectScrollablePanes();
+      if (explicitTarget && cands.length > 0) {
+        const hitContaining = cands
+          .filter((c) => ax >= c.r.left && ax <= c.r.right && ay >= c.r.top && ay <= c.r.bottom)
+          .sort((a, b) => (b.movable ? 1 : 0) - (a.movable ? 1 : 0) || a.area - b.area);
+        if (hitContaining.length > 0) {
+          return scrollContainer(hitContaining[0].el);
+        }
+        const hitSameCol = cands
+          .filter((c) => ax >= c.r.left - 16 && ax <= c.r.right + 16)
+          .sort((a, b) => (b.movable ? 1 : 0) - (a.movable ? 1 : 0) || Math.abs(a.r.top - ay) - Math.abs(b.r.top - ay) || b.area - a.area);
+        if (hitSameCol.length > 0) {
+          return scrollContainer(hitSameCol[0].el);
+        }
+      }
+      if (preferOverlay && !hasToY) {
+        const overlayCands = cands.filter((c) => c.inOverlay);
+        const movableOverlay = overlayCands.filter((c) => c.movable);
+        const chosenOverlay = (movableOverlay.length > 0 ? movableOverlay : overlayCands)
+          .slice()
+          .sort((a, b) => b.area - a.area)[0];
+        if (chosenOverlay) {
+          return scrollContainer(chosenOverlay.el);
+        }
+      }
+    }
+
     if (hasToY) {
       window.scrollTo({ top: targetY, left: window.scrollX || 0, behavior: 'instant' });
     } else if (dir === 'top') {
@@ -2133,30 +2277,7 @@ export async function performScroll(
       !hasToY &&
       (docH <= window.innerHeight + 24 || rootLocked || beforeY === 0);
     if (windowCantScroll) {
-      const canMove = (el) =>
-        dir === 'up' || dir === 'top'
-          ? el.scrollTop > 4
-          : el.scrollTop + el.clientHeight < el.scrollHeight - 4;
-      const cands = [];
-      const visitedRoots = new Set();
-      const collectScrollable = (root, depth) => {
-        if (!root || depth > 6 || visitedRoots.has(root)) return;
-        visitedRoots.add(root);
-        const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-        const maxWalk = Math.min(all.length, 1500);
-        for (let i = 0; i < maxWalk; i++) {
-          const el = all[i];
-          if (el.shadowRoot) collectScrollable(el.shadowRoot, depth + 1);
-          if (el.scrollHeight <= el.clientHeight + 40) continue;
-          const cs = getComputedStyle(el);
-          if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll' && cs.overflowY !== 'overlay') continue;
-          const r = el.getBoundingClientRect();
-          if (r.width < 220 || r.height < Math.min(200, window.innerHeight * 0.30)) continue;
-          if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
-          cands.push({ el, r, area: r.width * r.height, movable: canMove(el) });
-        }
-      };
-      collectScrollable(document, 0);
+      const cands = collectScrollablePanes();
       if (cands.length > 0) {
         let ae = document.activeElement;
         let aeDepth = 0;
@@ -2180,7 +2301,30 @@ export async function performScroll(
             const containing = pool
               .filter((c) => ax >= c.r.left && ax <= c.r.right && ay >= c.r.top && ay <= c.r.bottom)
               .sort((a, b) => a.area - b.area);
-            if (containing.length > 0) return containing[0].el;
+            if (containing.length > 0) {
+              const hit = containing[0];
+              // When the caller did NOT explicitly target a sidebar and the previous interaction
+              // occurred inside a narrow side rail (<= 28% viewport width, e.g. aside filter/sort panel),
+              // prefer a dominant movable primary content pane (main / >= 50% viewport width, >= 2x area)
+              // if one is scrollable in dir; if main is NOT scrollable, pool only has the sidebar so it still scrolls cleanly!
+              const isNarrowSideRail =
+                !explicitTarget &&
+                !hit.inOverlay &&
+                hit.r.width <= vw * 0.28;
+              if (isNarrowSideRail) {
+                const dominantMain = pool
+                  .filter(
+                    (c) =>
+                      c.el !== hit.el &&
+                      !c.inOverlay &&
+                      c.r.width >= vw * 0.50 &&
+                      c.area >= hit.area * 2,
+                  )
+                  .sort((a, b) => b.area - a.area)[0];
+                if (dominantMain) return dominantMain.el;
+              }
+              return hit.el;
+            }
             // 2) Conteneur dans la même colonne horizontale, sous un bandeau d'onglets collant (ex. onglet Avis/Reviews)
             const sameCol = pool
               .filter((c) => ax >= c.r.left && ax <= c.r.right && c.r.bottom >= ay - 16)
@@ -2198,11 +2342,7 @@ export async function performScroll(
         const movablePool = cands.filter((c) => c.movable);
         const bestEl = pickFrom(movablePool) || pickFrom(cands);
         if (bestEl) {
-          if (dir === 'top') bestEl.scrollTo({ top: 0, behavior: 'instant' });
-          else if (dir === 'bottom') bestEl.scrollTo({ top: bestEl.scrollHeight, behavior: 'instant' });
-          else if (dir === 'up') bestEl.scrollBy({ top: -step, behavior: 'instant' });
-          else bestEl.scrollBy({ top: step, behavior: 'instant' });
-          return [Math.round(bestEl.scrollTop), Math.round(bestEl.scrollHeight), true];
+          return scrollContainer(bestEl);
         }
       }
     }

@@ -376,6 +376,8 @@ export interface AtomeVisuel {
   cursorPointer: boolean;
   isClickable: boolean;
   hasListener: boolean;
+  /** `true` si `pointer-events: none` (calque click-through, ex. toast non bloquant). */
+  pointerNone?: boolean;
   isNativeInput: boolean;
   isNativeButton: boolean;
   isNativeLink: boolean;
@@ -451,6 +453,12 @@ export interface BoiteVisuelle {
   isScrim: boolean;
   /** Boîte `position: absolute` opaque avec ombre/bordure (candidate popover/datepicker flottant au-dessus du flux). */
   isAbsolutePopover?: boolean;
+  /** `true` si `pointer-events: none` (jamais un occulteur cliquable / modale bloquante). */
+  pointerNone?: boolean;
+  /** Rôle ARIA explicite de la boîte (`dialog`, `listbox`, `menu`, `status`, `alert`, …). */
+  roleAttr?: string;
+  /** `true` pour un toast / live-region non bloquant (`pointer-events: none` ou `role="status"`/`"log"`). */
+  nonBlockingOverlay?: boolean;
   /** Session CDP si l'enceinte vit dans un iframe cross-origine (OOPIF), sinon absent. */
   frameSessionId?: string;
   /** Indices des atomes géométriquement contenus dans cette enceinte (même plan Z). */
@@ -1908,12 +1916,24 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       }
       prevPiece = p;
     }
-    const res = acc
-      .replace(/\s+([,.;:!?)\]])/g, '$1')
-      .replace(/([(\[«])\s+/g, '$1')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 2400);
+    // Linear O(N) whitespace + punctuation normalization (zero regex backtracking)
+    const collapsed = acc.trim().split(/\s+/).join(' ');
+    let normalized = '';
+    for (let ci = 0; ci < collapsed.length && normalized.length < 2400; ci++) {
+      const ch = collapsed[ci];
+      if (ch === ' ') {
+        const next = collapsed[ci + 1];
+        const prev = normalized[normalized.length - 1];
+        if (next === ',' || next === '.' || next === ';' || next === ':' || next === '!' || next === '?' || next === ')' || next === ']') {
+          continue;
+        }
+        if (prev === '(' || prev === '[' || prev === '«') {
+          continue;
+        }
+      }
+      normalized += ch;
+    }
+    const res = normalized;
 
     // Exception accessibilité stricte : un `.sr-only` dans un bouton visible n'est autorisé QUE s'il est court (≤ 48 car., sans prose multi-phrases)
     if (allowShortSrOnly) {
@@ -2593,18 +2613,36 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     const sanDirect = sanitizePerceptualText(rawDirectTxt);
     if (sanDirect.stripped) recordUnicodeStrip(docKey, ni);
     const directTxt = selfHideReason ? '' : sanDirect.clean;
-    const isInteractiveTag = INTERACTIVE_TAGS.has(tag) || roleAttr === 'button' || roleAttr === 'link' || roleAttr === 'checkbox' || roleAttr === 'radio' || roleAttr === 'option' || roleAttr === 'tab' || roleAttr === 'menuitem';
+    const isInteractiveTag =
+      INTERACTIVE_TAGS.has(tag) ||
+      roleAttr === 'button' ||
+      roleAttr === 'link' ||
+      roleAttr === 'checkbox' ||
+      roleAttr === 'radio' ||
+      roleAttr === 'option' ||
+      roleAttr === 'tab' ||
+      roleAttr === 'menuitem' ||
+      roleAttr === 'menuitemradio' ||
+      roleAttr === 'menuitemcheckbox' ||
+      roleAttr === 'treeitem';
     const isEditorialTag = PROSE_BLOCK_TAGS.has(tag) || EDITORIAL_HEADING_TAGS.has(tag);
     const rawLayoutTxt = selfHideReason ? '' : (niLayoutText.get(ni) || '');
     const sanLayout = sanitizePerceptualText(rawLayoutTxt);
     if (sanLayout.stripped) recordUnicodeStrip(docKey, ni);
-    const rawText = (isInteractiveTag || isEditorialTag || childCounts[ni] <= 3 ? (subtreeText(ni) || directTxt) : directTxt) || sanLayout.clean || (isBtnInput ? rawVal.trim() : '');
+    // For native `<select>`, NEVER concatenate every `<option>` via `subtreeText(ni)` into `atom.texte`!
+    // The active selected option is already extracted into `valeur`, and its accessible label lives in `<label>` / `aria-label`.
+    const rawText =
+      tag === 'SELECT'
+        ? ''
+        : (isInteractiveTag || isEditorialTag || childCounts[ni] <= 3 ? (subtreeText(ni) || directTxt) : directTxt) ||
+          sanLayout.clean ||
+          (isBtnInput ? rawVal.trim() : '');
     // Si la classe CSS porte une note explicite (ex. `<p class="star-rating Four">`), ne pas la masquer par des glyphes icône PUA sans chiffre !
     const text = (cssNote && !/\d/.test(rawText)) ? cssNote : rawText;
 
     const checked = tag === 'INPUT' && NATIVE_CHECK_TYPES.has(inputType)
       ? (hasLiveInputChecked ? checkedSet.has(ni) : (attrs.checked !== undefined || attrs['aria-checked'] === 'true'))
-      : (roleAttr === 'checkbox' || roleAttr === 'radio' || roleAttr === 'switch')
+      : (roleAttr === 'checkbox' || roleAttr === 'radio' || roleAttr === 'switch' || roleAttr === 'menuitemcheckbox' || roleAttr === 'menuitemradio')
         ? (attrs['aria-checked'] === 'true')
         : null;
     const dataState = (attrs['data-state'] || '').toLowerCase();
@@ -2641,7 +2679,24 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     const ox = styleAt(ni, 19), oy = styleAt(ni, 20);
     const scrollable = SCROLL_VALUES.has(ox) || SCROLL_VALUES.has(oy);
     const hasListener = (ctx.depth === 0 && Boolean(listeners?.has(bid))) || clickAttr;
-    const isClickable = clickableSet.has(ni) || hasListener || cursorPointer || INTERACTIVE_TAGS.has(tag) || roleAttr === 'button' || roleAttr === 'link' || roleAttr === 'option' || roleAttr === 'checkbox' || roleAttr === 'radio' || roleAttr === 'tab' || roleAttr === 'slider' || roleAttr === 'switch' || roleAttr === 'spinbutton';
+    const isClickable =
+      clickableSet.has(ni) ||
+      hasListener ||
+      cursorPointer ||
+      INTERACTIVE_TAGS.has(tag) ||
+      roleAttr === 'button' ||
+      roleAttr === 'link' ||
+      roleAttr === 'option' ||
+      roleAttr === 'checkbox' ||
+      roleAttr === 'radio' ||
+      roleAttr === 'tab' ||
+      roleAttr === 'slider' ||
+      roleAttr === 'switch' ||
+      roleAttr === 'spinbutton' ||
+      roleAttr === 'menuitem' ||
+      roleAttr === 'menuitemradio' ||
+      roleAttr === 'menuitemcheckbox' ||
+      roleAttr === 'treeitem';
 
     // Détection fine des sous-types physiques (lien-texte dans prose vs nav, dropdown vs bouton, bascule, onglet, lien-image pur)
     const lblComb = (text || nameHint).trim();
@@ -2981,6 +3036,9 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       borderRadius: r.optique.borderRadius,
       scrollable: r.scrollable,
       isScrim,
+      ...(r.pointerNone ? { pointerNone: true } : {}),
+      ...(r.roleAttr ? { roleAttr: r.roleAttr } : {}),
+      ...(r.pointerNone || r.roleAttr === 'status' || r.roleAttr === 'log' ? { nonBlockingOverlay: true } : {}),
       ...(!isScrim &&
       !r.fixedOrSticky &&
       r.position === 'absolute' &&
@@ -3047,7 +3105,22 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     };
 
     const isNativeControl = NATIVE_INPUT_TAGS.has(r.tag) || r.tag === 'SELECT' || r.tag === 'BUTTON' || r.tag === 'A' || r.tag === 'SUMMARY' || (r.tag === 'LABEL' && NATIVE_CHECK_TYPES.has(r.inputType));
-    const isRoleControl = r.roleAttr === 'button' || r.roleAttr === 'link' || r.roleAttr === 'checkbox' || r.roleAttr === 'radio' || r.roleAttr === 'switch' || r.roleAttr === 'option' || r.roleAttr === 'tab' || r.roleAttr === 'combobox' || r.roleAttr === 'slider' || r.roleAttr === 'textbox' || r.roleAttr === 'searchbox' || r.roleAttr === 'menuitem';
+    const isRoleControl =
+      r.roleAttr === 'button' ||
+      r.roleAttr === 'link' ||
+      r.roleAttr === 'checkbox' ||
+      r.roleAttr === 'radio' ||
+      r.roleAttr === 'switch' ||
+      r.roleAttr === 'option' ||
+      r.roleAttr === 'tab' ||
+      r.roleAttr === 'combobox' ||
+      r.roleAttr === 'slider' ||
+      r.roleAttr === 'textbox' ||
+      r.roleAttr === 'searchbox' ||
+      r.roleAttr === 'menuitem' ||
+      r.roleAttr === 'menuitemradio' ||
+      r.roleAttr === 'menuitemcheckbox' ||
+      r.roleAttr === 'treeitem';
     const hasDirectText = (directTextByParent.get(r.ni)?.length ?? 0) > 0;
     const isEditableControl = r.editable && r.docRect[2] >= 24 && r.docRect[3] >= 16 && rectArea(r.docRect) < vpArea * 0.65;
     const isZeroTextIconBtn =
@@ -3144,7 +3217,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     if (r.tag === 'A' && r.href) return 8;
     if (r.tag === 'LABEL' && NATIVE_CHECK_TYPES.has(r.inputType)) return 7;
     if (r.isDropdown) return 7;
-    if (/^(?:checkbox|radio|switch|combobox|button|link|tab|slider|option)$/.test(r.roleAttr)) return 6;
+    if (/^(?:checkbox|radio|switch|combobox|button|link|tab|slider|option|menuitem|menuitemradio|menuitemcheckbox|treeitem)$/.test(r.roleAttr)) return 6;
     if (r.isClickable) return 4;
     return 1;
   };
@@ -3421,6 +3494,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       cursorPointer: r.cursorPointer,
       isClickable: r.isClickable,
       hasListener: r.hasListener,
+      ...(r.pointerNone ? { pointerNone: true } : {}),
       isNativeInput: NATIVE_INPUT_TAGS.has(r.tag) && !NATIVE_CHECK_TYPES.has(r.inputType) && !NATIVE_BTN_INPUT_TYPES.has(r.inputType),
       isNativeButton: r.tag === 'BUTTON' || (r.tag === 'INPUT' && NATIVE_BTN_INPUT_TYPES.has(r.inputType)),
       isNativeLink: r.tag === 'A' && Boolean(r.href || r.isClickable),
@@ -3592,7 +3666,16 @@ function decomposerPlansZ(atomes: AtomeVisuel[], boites: BoiteVisuelle[], scrim:
       vw >= 900 &&
       h >= vh * 0.35 &&
       (isDockedLeftRail || isDockedRightRail);
-    if (!isOffscreenDrawer && !isThinTopHeader && !isTinyCornerBadge && !behindScrim && !isDockedSideRail) {
+    // Non-blocking fixed toast / live notification (`pointer-events: none` or compact non-interactive `role="status"`/`"log"`/`"alert"`):
+    // must NEVER be promoted as an opaque blocking overlay that occludes underlying controls!
+    const allPointerNone = members.length > 0 && members.every((m) => Boolean(m.pointerNone));
+    const hasLiveToastRole = members.some((m) => m.roleAttr === 'status' || m.roleAttr === 'log' || (m.roleAttr === 'alert' && Boolean(m.pointerNone)));
+    const hasInteractiveCtrl = members.some((m) => m.isNativeButton || m.isNativeLink || m.isNativeInput || m.isNativeSelect || m.isClickable);
+    const isNonBlockingToast =
+      !aboveActiveScrim &&
+      !hasDialogMember &&
+      (allPointerNone || (hasLiveToastRole && !hasInteractiveCtrl && fracVp < 0.16));
+    if (!isOffscreenDrawer && !isThinTopHeader && !isTinyCornerBadge && !behindScrim && !isDockedSideRail && !isNonBlockingToast) {
       floatingFixedRoots.add(rootId);
     }
   }
@@ -3687,6 +3770,8 @@ function calculerOcclusion2D(
   if (scrim) occluders.push(scrim);
   for (const b of boites) {
     if (b.isScrim) continue;
+    // A `pointer-events: none` or non-blocking status/log toast box is click-through and NEVER occludes controls beneath it.
+    if (b.pointerNone || b.nonBlockingOverlay) continue;
     if (b.zPlane >= 1 && (b.bg[3] >= 0.6 || b.bgDelta >= 0.04 || b.hasBorder || b.hasShadow) && rectArea(b.vpRect) >= 1600) {
       occluders.push(b);
     }
@@ -3754,10 +3839,16 @@ function calculerOcclusion2D(
     // Parité Perceptuelle intra-plan : si un élément opaque peint APRÈS `a` (paintOrder strictement supérieur)
     // recouvre ≥ 85 % de la boîte de `a` avec un texte différent, `a` est physiquement caché derrière !
     if (!a.occluded && a.zPlane === 0 && samePlaneOpaqueCovers.length > 0) {
+      const targetIsInteractive = Boolean(
+        a.isNativeButton || a.isNativeLink || a.isNativeInput || a.isNativeSelect || a.isNativeCheckRadio || a.isClickable,
+      );
       for (const top of samePlaneOpaqueCovers) {
         if (top.idx === a.idx || top.backendId === a.backendId) continue;
         if (top.paintOrder <= a.paintOrder) continue;
         if ((top.frameSessionId ?? '') !== (a.frameSessionId ?? '')) continue;
+        // A click-through `pointer-events: none` or `role="status"`/`"log"` toast must never occlude interactive controls beneath it
+        // (while non-interactive hidden text remains protected by same-plane occlusion + Layer 1B RGB Anti-IPI).
+        if (targetIsInteractive && (pointerNoneAtomIdx?.has(top.idx) || top.roleAttr === 'status' || top.roleAttr === 'log')) continue;
         const inter = intersectionArea(a.vpRect, top.vpRect);
         if (inter <= 0) continue;
         const ratio = inter / aArea;

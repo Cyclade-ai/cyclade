@@ -16,12 +16,22 @@ export interface DetectedAiClient extends AiClientSpec {
   parseError?: string;
 }
 
+export interface AiClientMatrixOptions {
+  platform?: string;
+  appData?: string;
+}
+
+export interface DetectAiClientsOptions extends AiClientMatrixOptions {
+  homeDir?: string;
+}
+
 export interface ConfigureAiClientOptions {
   nodePath: string;
   cliPath: string;
   apply?: boolean;
   cycladeHome?: string;
   mcpArgs?: string[];
+  platform?: string;
 }
 
 export interface ConfigureAiClientResult {
@@ -39,9 +49,10 @@ export interface ConfigureAiClientResult {
   error?: string;
 }
 
+export declare function tomlBasicString(value: string): string;
 export declare function parseJsonc(rawText: string): Record<string, unknown>;
-export declare function getAiClientMatrix(homeDir?: string): AiClientSpec[];
-export declare function detectInstalledAiClients(opts?: { homeDir?: string }): DetectedAiClient[];
+export declare function getAiClientMatrix(homeDir?: string, opts?: AiClientMatrixOptions): AiClientSpec[];
+export declare function detectInstalledAiClients(opts?: DetectAiClientsOptions): DetectedAiClient[];
 export declare function configureAiClient(
   client: AiClientSpec,
   options: ConfigureAiClientOptions,

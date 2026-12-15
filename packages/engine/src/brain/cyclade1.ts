@@ -12,6 +12,7 @@
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type * as OrtTypes from 'onnxruntime-node';
@@ -946,7 +947,7 @@ export class Cyclade1OnnxEngine {
       }
       return explicitEnv;
     }
-    const home = process.env.HOME || process.env.USERPROFILE || '';
+    const home = process.env.HOME || process.env.USERPROFILE || os.homedir() || '';
     const cycladeHome = process.env.CYCLADE_HOME
       ? path.resolve(process.env.CYCLADE_HOME)
       : home
@@ -973,7 +974,7 @@ export class Cyclade1OnnxEngine {
       }
       return explicitEnv;
     }
-    const home = process.env.HOME || process.env.USERPROFILE || '';
+    const home = process.env.HOME || process.env.USERPROFILE || os.homedir() || '';
     const explicitCycladeHome = Boolean(process.env.CYCLADE_HOME);
     const cycladeHome = process.env.CYCLADE_HOME
       ? path.resolve(process.env.CYCLADE_HOME)

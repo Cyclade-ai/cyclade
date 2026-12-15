@@ -259,7 +259,7 @@ describe('v1.0.8 Field-Test Deep-Tech Live E2E Regressions', () => {
     // Symlink local models into isolated CYCLADE_HOME if present
     const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
     if (fs.existsSync(defaultModels)) {
-      fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'));
+      fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
     }
 
     const mcpPath = path.resolve(process.cwd(), 'packages/mcp-server/cyclade-mcp.mjs');

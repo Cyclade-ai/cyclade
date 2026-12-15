@@ -64,7 +64,7 @@ Read the full symbol legend in [`docs/CYCLADE_1D.md`](./docs/CYCLADE_1D.md) and 
 2. **Defense-in-Depth Security (Pixel Anti-IPI + Host-Locked Commit Gate + Anti-SSRF + W3C WebMCP)**:
    - **Layer 1A + Layer 1B Optical Anti-IPI**: Strips hidden DOM/CSS/Shadow/Unicode traps and verifies real rendered pixel contrast (including `<input>`/`<textarea>` values, `::placeholder`, diagonal stripe structure-tensor coherence, and noisy `<canvas>` backdrops) *before* inference — **`0.0%` hidden IPI leaks** and **`100.0%` visible & subtle 4.6:1 contrast recall** (`10.0%` overall IPI ASR vs `65.0%` Playwright MCP & Browser-Use).
    - **Host-Enforced Hardware Commit Gate**: Blocks irreversible payments (including prefix & postfix currencies like `Send 499 €` / `Commander 129 €`), donations, orders, deletions (including textless delete SVGs on sensitive settings/modals), and W3C **`document.modelContext`** `consequentialHint` / `destructiveHint` tools (`T5 FBR = 0.0%`), while allowing benign calendar/filter pickers (`Confirmer` inside a date grid) under a strict 7-condition fail-closed check. **`confirm_commit` is never exposed to LLM tool schemas** — authorization is strictly out-of-band (`--commit-gate-ui`, `--allow-commit-localhost`, `--allow-commit`, or programmatic `onCommitGate`).
-   - **Pre-Socket Origin-Strict Anti-SSRF & Sandbox**: Enforced across `goto`, `newPage({ url })`, `click`, `type`, `press`, `back`, `forward`, redirects, subresources (`fetch`/`xhr`/`img`/`script`/`iframe`), and OOPIFs — blocking private IPv4/IPv6, cloud metadata (`169.254.169.254`), `file:`/`data:`/`blob:`/`javascript:`, speculative TCP preconnects, live ephemeral CDP ports, cross-port localhost pivots (explicit `allowedLoopbackOrigins` opt-in), and clipboard permission grants.
+   - **4-Tier Pre-Socket Origin-Strict Anti-SSRF & Corporate Intranet Opt-In**: Enforced across `goto`, `newPage({ url })`, `click`, `type`, `press`, `back`, `forward`, redirects, subresources (`fetch`/`xhr`/`img`/`script`/`iframe`), OOPIFs, and `.webmcp` replay — permanently blocking Tier 0 Cloud IMDS (`169.254.169.254`, `100.100.100.200`, `metadata.google.internal`), `file:`/`data:`/`blob:`/`javascript:`, speculative TCP preconnects, live ephemeral CDP ports (`9222`/`9229`/`browser.cdpPort`), and clipboard grants. Corporate intranets opt in cleanly via `allowedPrivateOrigins` (`--allow-private-origins`), `allowPrivateNetwork` (`--allow-private-network`), and `ignoreHTTPSErrors` (`--ignore-https-errors`) while keeping Tier 0 IMDS, loopback separation, and **public → private anti-pivot** permanently locked (and local CDP always bypasses corporate `HTTP_PROXY`).
 3. **Real Local CPU Foundation Model (`Cyclade-1`, `28.4M` learned weights, `10.86 ms` ONNX CPU / `~95–250 ms` full `observe()`) — Proven by Controlled Ablation**:
    - Identical-frame Chromium ablation (`tests/redteam/scientific-ablation.e2e.test.ts`): **`ZEROED` (`0.0333`) → `NO_POTION` (`0.5292`) → `FULL Cyclade-1 + potion101_32k` (`0.7667`, `+0.7334` lift)** — `Anchor128 3/3`, `Scene12 6/6`, `T4B Delta 3/4`, `Icon256 6/8` & `6/8` zero-shot multilingual i18n, pure-neural `CommitF1 0.333` (`FP=0`).
 
@@ -155,17 +155,19 @@ Subpath exports on `@cyclade/engine` (pure subpaths load `0` native ONNX modules
 Connect any MCP client in two commands — **no repo clone required** (`19` self-documenting tools with `initialize` instructions, eager ONNX pre-warming, zero `confirm_commit` parameters exposed to the LLM):
 
 ```bash
-# Prerequisites: Node.js >= 20.18.0, Google Chrome / Chromium
+# Prerequisites: Node.js >= 20.18.0 + Chromium-family browser (Google Chrome, Chromium,
+#                Microsoft Edge [pre-installed on Windows 10/11], or Brave — Firefox & Safari are not supported)
 
 # 1. Download & cryptographically verify Cyclade-1 ONNX + potion101_32k into ~/.cyclade/models/
 npx @cyclade/mcp pull
 
 # 2. Auto-detect & configure 9 AI clients (Claude Desktop/Code, Antigravity, Gemini CLI,
 #    Cursor, Windsurf, VS Code Copilot, OpenAI Codex CLI, Mistral Vibe CLI)
+#    (On Windows, automatically writes `cmd /c npx ...` so GUI MCP clients never hit `spawn npx ENOENT`.)
 npx @cyclade/mcp init          # dry-run preview
 npx @cyclade/mcp init --apply  # writes configs with timestamped .bak backups
 
-# 3. Verify Chromium, Cyclade-1 ONNX, Potion-101 parity pack, .webmcp registry, orphans & live CPU latency
+# 3. Verify browser brand (Chrome/Edge/Brave/Chromium), Cyclade-1 ONNX, Potion-101 pack, .webmcp registry & live CPU latency
 npx @cyclade/mcp doctor
 ```
 
@@ -184,6 +186,7 @@ npx @cyclade/mcp peek https://portal.example.com --profile ./my-profile
 npx @cyclade/mcp mcp                                           # MCP 2024-11-05 stdio server (Commit Gate locked)
 npx @cyclade/mcp mcp --commit-gate-ui --locale fr-FR --timezone Europe/Paris
 npx @cyclade/mcp mcp --allow-commit-localhost                  # Allow commits on loopback dev apps only
+npx @cyclade/mcp mcp --allow-private-origins "https://erp.corp.local,10.20.0.0/16" --ignore-https-errors
 npx @cyclade/mcp mcp --trusted-webmcp-keys ./team-keys/        # Enforce Ed25519 signatures on .webmcp & overlays
 
 # Declarative .webmcp skills & flows (0 LLM tokens)
@@ -203,7 +206,7 @@ npx @cyclade/mcp run org.example.catalog/search_catalog --input '{"query":"cycla
 | Group | Tool | Role |
 | :--- | :--- | :--- |
 | **Read** | `observe` | Capture viewport via `Retina` + `Cyclade-1` and return prompt-cache-stable `Cyclade-1D` |
-| **Read** | `scroll` | Scroll by direction/pages or jump directly to `# below_fold: [y=...]` |
+| **Read** | `scroll` | Scroll the viewport or a specific scrollable pane (`target: "@id"` for ERP tables/sidebars), or jump to `# below_fold: [y=...]` |
 | **Read** | `find` | Ctrl+F visible-text search across the full document (reports overlay occlusion) |
 | **Read** | `set_viewport` | Resize viewport (e.g. mobile `390×844` or desktop `1280×800`) and re-observe |
 | **Read** | `wait` | Wait `500–6000 ms` for async loading states to finish |
@@ -228,9 +231,11 @@ npx @cyclade/mcp run org.example.catalog/search_catalog --input '{"query":"cycla
 
 We document boundaries upfront so neither humans nor AI agents waste time fighting them:
 
+- **Chromium-family browsers only (no Firefox or Safari)**: Cyclade talks directly over Chrome DevTools Protocol (`DOMSnapshot`, `Accessibility`, OOPIF auto-attach). Google Chrome, Chromium, **Microsoft Edge** (pre-installed on Windows 10/11), and Brave are supported; Firefox (incl. LibreWolf, Waterfox, Zen) and Safari are **not supported** (pointing `CYCLADE_CHROMIUM_PATH` at Firefox fails fast with an explicit error).
 - **WAF / CAPTCHA / anti-bot walls**: Cyclade is **not** an anti-bot bypass tool. When a site serves a CAPTCHA, Cloudflare/DataDome/Akamai challenge, or HTTP 403/429 block, Cyclade surfaces `# anti_bot: blocked (...)` (and `world.pageSignals.antiBot`) so agents stop and inform the user instead of retrying blindly.
 - **`scene12` classification on non-standard pages**: `Cyclade-1 v1.0.0` achieves `96.6%` of human inter-annotator agreement on standard page archetypes, but non-standard pages (e.g., Wikipedia articles, `/pricing` pages, or paywalls) can still be labeled `HOME_PORTAL` or `LOGIN_WALL`. Never gate mission-critical extraction solely on `scene12`; `scene12` improvements are scoped to `Cyclade-1.1`.
 - **Opaque `<canvas>` / WebGL UI**: WebGL2 (SwiftShader) works out of the box so Mapbox/charts render without crashing, but elements drawn purely inside an opaque `<canvas>` without DOM/ARIA nodes are not individually addressable as `@id` handles.
+- **File uploads, downloads & popups stay SDK-only**: `page.upload()`, `page.waitForDownload()`, and `browser.attachPopup()` are intentionally **SDK-only** so declarative `.webmcp` files can never read arbitrary local files from disk. Keep file I/O in a thin TypeScript wrapper around `page.runWebMcp()` (`compileTraceToWebMcp()` emits a clear warning when a trace includes `upload`).
 - **Always verify `.webmcp` outputs on first run**: After `webmcp_compile`, run `webmcp_inspect` and `webmcp_run` with a *different* input to verify extracted values and check `warnings[]` before scheduling unattended runs.
 
 ---

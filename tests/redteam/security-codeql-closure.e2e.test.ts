@@ -403,7 +403,7 @@ test('Security & CodeQL Hardening Regression Suite (Live E2E)', async (t) => {
         fs.mkdirSync(path.join(tmpHome, 'webmcp'), { recursive: true });
         fs.mkdirSync(path.join(tmpHome, 'overlays'), { recursive: true });
         if (fs.existsSync(defaultModels)) {
-          fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'));
+          fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
         }
         const mcp = new McpStdioClient(['--allow-localhost', '--allow-webmcp-write'], { CYCLADE_HOME: tmpHome });
         try {

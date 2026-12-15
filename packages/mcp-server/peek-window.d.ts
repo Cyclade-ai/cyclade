@@ -9,6 +9,15 @@ export interface OpenNativeLoginWindowOptions {
   url?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  ignoreHTTPSErrors?: boolean;
+}
+
+export interface PeekBrowserArgsOptions {
+  url: string;
+  userDataDir: string;
+  windowSize?: string;
+  chromeBinary?: string;
+  ignoreHTTPSErrors?: boolean;
 }
 
 export interface OpenNativeLoginWindowResult {
@@ -38,6 +47,12 @@ export interface OpenPeekSessionResult {
   close?: () => Promise<void>;
 }
 
+export declare function buildPeekBrowserArgs(opts: PeekBrowserArgsOptions): string[];
+export declare function killChildTree(
+  child: { pid?: number; exitCode?: number | null; kill?: (signal?: string) => boolean },
+  signal?: string,
+  opts?: { platform?: string; spawnSyncImpl?: (cmd: string, args: string[], options?: Record<string, unknown>) => unknown },
+): void;
 export declare function killAllPeekSessionsSync(): void;
 export declare function openNativeLoginWindow(
   opts: OpenNativeLoginWindowOptions,

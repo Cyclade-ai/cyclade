@@ -600,6 +600,46 @@ export function auditPixelPerceptualParityOnRgb(
   const strippedByRgbBids = new Set<number>();
   const deferredExternalLabelAtoms: Array<typeof champ.atomes[number]> = [];
   const deferredNativeInputLabels: Array<typeof champ.atomes[number]> = [];
+  // Compact visible transient click-through toasts/status banners (`nonBlockingOverlay` boxes or `pointer-events: none`
+  // `role="status"|"log"` atoms). Used solely to prevent Layer 1B RGB false positives on short high-CSS-contrast
+  // interactive buttons/links momentarily overlapped by a corner toast (never relaxes Anti-IPI on text/prose).
+  const transientToasts: Array<{
+    backendId: number;
+    paintOrder: number;
+    fixedRootId: number;
+    vpRect: readonly [number, number, number, number];
+  }> = [];
+  const maxToastArea = vw * vh * 0.08;
+  for (let i = 0; i < champ.atomes.length; i++) {
+    const t = champ.atomes[i];
+    if (!t || t.occluded || t.opticallyInvisible || !t.inViewport) continue;
+    const isToast =
+      Boolean(t.pointerNone) &&
+      (t.roleAttr === 'status' || t.roleAttr === 'log' || t.fixedRootId > 0 || t.zPlane >= 1);
+    if (!isToast) continue;
+    const [, , tw, th] = t.vpRect;
+    if (tw >= 16 && th >= 12 && tw <= vw * 0.45 && th <= vh * 0.22 && tw * th <= maxToastArea && t.optique.opacity >= 0.5) {
+      transientToasts.push({
+        backendId: t.backendId,
+        paintOrder: t.paintOrder,
+        fixedRootId: t.fixedRootId,
+        vpRect: t.vpRect,
+      });
+    }
+  }
+  for (const b of champ.boites) {
+    if (!b || !b.nonBlockingOverlay) continue;
+    const [bx, by, bwB, bhB] = b.vpRect;
+    if (bx + bwB <= 0 || by + bhB <= 0 || bx >= vw || by >= vh) continue;
+    if (bwB >= 16 && bhB >= 12 && bwB <= vw * 0.45 && bhB <= vh * 0.22 && bwB * bhB <= maxToastArea) {
+      transientToasts.push({
+        backendId: b.backendId,
+        paintOrder: b.paintOrder,
+        fixedRootId: b.fixedRootId,
+        vpRect: b.vpRect,
+      });
+    }
+  }
   for (let i = 0; i < champ.atomes.length; i++) {
     const a = champ.atomes[i];
     if (!a || a.occluded || a.opticallyInvisible) continue;
@@ -1172,6 +1212,41 @@ export function auditPixelPerceptualParityOnRgb(
       maxEdgeX - minEdgeX >= minStrokeSpanPx
     ) {
       glyphVisible = true;
+    }
+
+    // Transient click-through corner toast overlap guard: a short high-CSS-contrast interactive button/link
+    // momentarily sitting behind a compact `pointer-events: none` / `role="status"|"log"` toast must not have
+    // its label stripped by Layer 1B RGB (non-interactive text, prose, low-contrast & opaque covers remain strict).
+    if (
+      !glyphVisible &&
+      transientToasts.length > 0 &&
+      (a.isNativeButton || a.isNativeLink || a.roleAttr === 'button' || a.roleAttr === 'link' || a.roleAttr === 'menuitem') &&
+      !a.ariaLabelOnly &&
+      !a.tag.startsWith('::') &&
+      !a.hasBgImage &&
+      txt.length >= 2 &&
+      txt.length <= 36 &&
+      !/[.!?]\s+\S/.test(txt) &&
+      a.optique.contrast >= 3.5 &&
+      a.optique.opacity >= 0.85 &&
+      a.optique.fontSize >= 10 &&
+      Boolean(a.optique.fgRaw)
+    ) {
+      const aArea = Math.max(1, bw * bh);
+      for (const t of transientToasts) {
+        if (t.backendId === a.backendId) continue;
+        const above =
+          t.paintOrder > a.paintOrder ||
+          (t.fixedRootId > 0 && a.fixedRootId === 0);
+        if (!above) continue;
+        const [tx, ty, tw, th] = t.vpRect;
+        const ix = Math.max(0, Math.min(vx + bw, tx + tw) - Math.max(vx, tx));
+        const iy = Math.max(0, Math.min(vy + bh, ty + th) - Math.max(vy, ty));
+        if (ix * iy >= aArea * 0.25) {
+          glyphVisible = true;
+          break;
+        }
+      }
     }
 
     if (glyphVisible) {

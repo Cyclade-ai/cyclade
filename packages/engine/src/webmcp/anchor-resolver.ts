@@ -663,12 +663,16 @@ export function resolveSemanticAnchor(
     hasOwnPlaceholder: boolean;
     normRoleScore: number;
     sectionScore: number;
+    hasOwnSection: boolean;
+    isOverlayZone: boolean;
+    isAdjacentMainRailDrift: boolean;
     relativeScore: number;
     causalScore: number;
     attrBonus: number;
     attrMatched: boolean;
     hasOwnDomName: boolean;
-    siblingBonus: number;
+    siblingMatched: boolean;
+    siblingMismatched: boolean;
     r40Conf: number;
     text: string;
     role40: string;
@@ -678,6 +682,9 @@ export function resolveSemanticAnchor(
   const rawFeatures: RawFeature[] = [];
   let bestRoleCompatLabelScore = 0;
   let bestRoleCompatPlaceholderScore = 0;
+  let bestRoleCompatSectionScore = 0;
+  let labelCompeteCount = 0;
+  let anyOverlayMatch = false;
   let anyNameAttrMatched = false;
 
   for (let i = 0; i < n; i++) {
@@ -691,6 +698,8 @@ export function resolveSemanticAnchor(
     const r40Conf = nd.roleConf;
     const c8 = nd.causal8;
     const regName = nd.region8;
+    const rLow = regName.toLowerCase();
+    const isOverlayZone = a.zPlane >= 1 || rLow === 'overlay' || rLow === 'popover' || rLow === 'panel';
 
     let anchor128Cos: number | null = null;
     if (queryVec && i < perc.numNodes) {
@@ -758,22 +767,31 @@ export function resolveSemanticAnchor(
     const normRoleScore = roleChecks > 0 ? roleScore / roleChecks : 0.6;
 
     let sectionScore = 0.5;
+    let hasOwnSection = false;
+    let isAdjacentMainRailDrift = false;
     if (wantSection) {
       const hdrs = [...(linkedHeaders.get(i) ?? [])];
       const p2d = nd.parent2d;
       if (p2d >= 0 && p2d < n && nodes[p2d]?.atom.texte.trim()) hdrs.push(nodes[p2d].atom.texte.trim());
+      hasOwnSection = hdrs.length > 0;
       let bestH = 0;
       for (const h of hdrs) bestH = Math.max(bestH, textSimilarity(wantSection, h));
       sectionScore = bestH;
     } else if (wantZone) {
-      const rLow = regName.toLowerCase();
-      sectionScore =
+      const zoneMatched =
         (wantZone === 'nav' && (rLow === 'top_bar' || rLow === 'left_rail')) ||
-        (wantZone === 'overlay' && (rLow === 'overlay' || rLow === 'popover' || a.zPlane >= 1)) ||
+        (wantZone === 'overlay' && isOverlayZone) ||
+        (wantZone === 'panel' && (rLow === 'panel' || rLow === 'right_rail' || a.zPlane >= 1)) ||
+        (wantZone === 'right_rail' && (rLow === 'right_rail' || rLow === 'panel')) ||
+        (wantZone === 'left_rail' && rLow === 'left_rail') ||
         (wantZone === 'main' && (rLow === 'main_stage' || a.isMainContent)) ||
-        rLow.includes(wantZone)
-          ? 1.0
-          : 0.25;
+        rLow.includes(wantZone);
+      sectionScore = zoneMatched ? 1.0 : 0.25;
+      const isMainOrRail = (z: string) =>
+        z === 'main' || z === 'main_stage' || z === 'left_rail' || z === 'right_rail' || z === 'panel';
+      if (!zoneMatched && !isOverlayZone && isMainOrRail(wantZone) && isMainOrRail(rLow)) {
+        isAdjacentMainRailDrift = true;
+      }
     }
 
     let relativeScore = 0;
@@ -782,6 +800,12 @@ export function resolveSemanticAnchor(
       const peerTexts: string[] = peers.map((pi) => nodes[pi]?.atom.texte || '').filter(Boolean);
       for (let j = 0; j < n; j++) {
         if (j === i || nodes[j].atom.occluded) continue;
+        if (nodes[j].atom.zPlane !== a.zPlane) continue;
+        const samePane =
+          nodes[j].region8 === regName ||
+          ((nodes[j].region8 === 'MAIN_STAGE' || nodes[j].atom.isMainContent) &&
+            (regName === 'MAIN_STAGE' || a.isMainContent));
+        if (!samePane) continue;
         const dy = Math.abs(
           nodes[j].atom.vpRect[1] + nodes[j].atom.vpRect[3] * 0.5 - (a.vpRect[1] + a.vpRect[3] * 0.5),
         );
@@ -829,17 +853,24 @@ export function resolveSemanticAnchor(
       }
     }
 
-    let siblingBonus = 0;
+    let siblingMatched = false;
+    let siblingMismatched = false;
     if (anchor.siblingIndex !== undefined) {
       const liveSib = siblingOrdinals.get(i);
       if (liveSib && liveSib.count >= 2) {
-        siblingBonus = liveSib.index === anchor.siblingIndex ? 0.06 : -0.04;
+        if (liveSib.index === anchor.siblingIndex) siblingMatched = true;
+        else siblingMismatched = true;
       }
     }
 
     if (normRoleScore >= 0.72) {
       if (labelScore > bestRoleCompatLabelScore) bestRoleCompatLabelScore = labelScore;
+      if (labelScore >= 0.65) labelCompeteCount++;
       if (placeholderScore > bestRoleCompatPlaceholderScore) bestRoleCompatPlaceholderScore = placeholderScore;
+      if (labelTerms.length === 0 || labelScore >= 0.60) {
+        if (sectionScore > bestRoleCompatSectionScore) bestRoleCompatSectionScore = sectionScore;
+        if (isOverlayZone) anyOverlayMatch = true;
+      }
     }
 
     rawFeatures.push({
@@ -851,12 +882,16 @@ export function resolveSemanticAnchor(
       hasOwnPlaceholder,
       normRoleScore,
       sectionScore,
+      hasOwnSection,
+      isOverlayZone,
+      isAdjacentMainRailDrift,
       relativeScore,
       causalScore,
       attrBonus,
       attrMatched,
       hasOwnDomName: Boolean(a.domName && a.domName.trim().length > 0),
-      siblingBonus,
+      siblingMatched,
+      siblingMismatched,
       r40Conf,
       text: (a.texte || a.placeholder || a.domName || '').slice(0, 80),
       role40: r40,
@@ -866,8 +901,14 @@ export function resolveSemanticAnchor(
 
   const candidates: AnchorCandidateScore[] = [];
   for (const f of rawFeatures) {
-    // Placeholder & contradictory-name disambiguation cues
-    let disambigDelta = f.siblingBonus;
+    // Sibling ordinal cue: always reward an exact ordinal match, but ONLY penalize an ordinal shift
+    // when >= 2 candidates compete on label (or label is weak) — never punish a unique exact-label control
+    // that moved positions inside a dynamic filter/facet list (e.g. GitHub "Python" moving from slot 0 to 3)!
+    let disambigDelta = f.siblingMatched
+      ? 0.06
+      : f.siblingMismatched && (labelCompeteCount >= 2 || f.labelScore < 0.85)
+        ? -0.04
+        : 0;
     if (wantPlaceholder) {
       if (f.placeholderScore >= 0.75) disambigDelta += 0.06 * f.placeholderScore;
       else if (f.hasOwnPlaceholder && f.placeholderScore < 0.30 && bestRoleCompatPlaceholderScore >= 0.75) {
@@ -877,6 +918,28 @@ export function resolveSemanticAnchor(
     if (parsedStableAttr?.k === 'name' && anyNameAttrMatched && !f.attrMatched && f.hasOwnDomName) {
       disambigDelta -= 0.05;
     }
+    // Section-Contradiction Guard: cleanly separates identical buttons across sections ("Billing -> Edit" vs "Shipping -> Edit")
+    // without breaking self-healing when section headers are refactored (`bestRoleCompatSectionScore < 0.75`).
+    if (wantSection && bestRoleCompatSectionScore >= 0.75) {
+      if (f.sectionScore >= 0.75) disambigDelta += 0.08 * f.sectionScore;
+      else if (f.hasOwnSection && f.sectionScore < 0.30) disambigDelta -= 0.08;
+    }
+    // Overlay-Zone Guard: separates drawer/modal buttons ("Save") from non-scrim background duplicates when an overlay is open.
+    if (wantZone === 'overlay' && anyOverlayMatch) {
+      disambigDelta += f.isOverlayZone ? 0.07 : -0.07;
+    }
+
+    // Soft zone-drift tolerance ONLY for a unique exact-label + exact-role non-overlay control whose layout
+    // classification drifted between adjacent page buckets (`main` <-> `left_rail` / `right_rail` / `panel`).
+    const effectiveSectionScore =
+      labelTerms.length > 0 &&
+      labelCompeteCount === 1 &&
+      f.labelScore >= 0.92 &&
+      f.normRoleScore >= 0.85 &&
+      !wantSection &&
+      f.isAdjacentMainRailDrift
+        ? Math.max(f.sectionScore, 0.72)
+        : f.sectionScore;
 
     // Label-Contradiction Guard:
     // If another role-compatible candidate on the page strongly matches the anchor label (>= 0.65)
@@ -895,8 +958,8 @@ export function resolveSemanticAnchor(
     // Fusion complémentaire multi-évidence (`sJoint` / `sSemanticRescue` / `sEmbedRescue`)
     const sNoEmbed =
       (hasRelative
-        ? 0.32 * f.labelScore + 0.24 * f.normRoleScore + 0.24 * f.relativeScore + 0.10 * f.sectionScore + 0.10 * f.causalScore
-        : 0.42 * f.labelScore + 0.30 * f.normRoleScore + 0.14 * f.sectionScore + 0.14 * f.causalScore) +
+        ? 0.32 * f.labelScore + 0.24 * f.normRoleScore + 0.24 * f.relativeScore + 0.10 * effectiveSectionScore + 0.10 * f.causalScore
+        : 0.42 * f.labelScore + 0.30 * f.normRoleScore + 0.14 * effectiveSectionScore + 0.14 * f.causalScore) +
       f.attrBonus +
       disambigDelta +
       labelContraPenalty;
@@ -905,8 +968,8 @@ export function resolveSemanticAnchor(
     if (f.anchor128Cos !== null) {
       const sJoint =
         (hasRelative
-          ? 0.35 * f.anchor128Cos + 0.22 * f.labelScore + 0.16 * f.normRoleScore + 0.17 * f.relativeScore + 0.05 * f.sectionScore + 0.05 * f.causalScore
-          : 0.42 * f.anchor128Cos + 0.26 * f.labelScore + 0.18 * f.normRoleScore + 0.07 * f.sectionScore + 0.07 * f.causalScore) +
+          ? 0.35 * f.anchor128Cos + 0.22 * f.labelScore + 0.16 * f.normRoleScore + 0.17 * f.relativeScore + 0.05 * effectiveSectionScore + 0.05 * f.causalScore
+          : 0.42 * f.anchor128Cos + 0.26 * f.labelScore + 0.18 * f.normRoleScore + 0.07 * effectiveSectionScore + 0.07 * f.causalScore) +
         f.attrBonus +
         disambigDelta +
         labelContraPenalty;
@@ -1217,21 +1280,131 @@ export function buildSemanticAnchorFromNode(
   const zoneHint =
     a && (a.zPlane >= 1 || nd?.region8 === 'OVERLAY' || nd?.region8 === 'POPOVER')
       ? 'overlay'
-      : nd?.region8 === 'TOP_BAR'
-        ? 'top_bar'
-        : nd?.region8 === 'LEFT_RAIL'
-          ? 'left_rail'
-          : nd?.region8 === 'BOTTOM_BAR'
-            ? 'bottom_bar'
-            : nd?.region8 === 'MAIN_STAGE'
-              ? 'main'
-              : undefined;
+      : nd?.region8 === 'PANEL'
+        ? 'panel'
+        : nd?.region8 === 'TOP_BAR'
+          ? 'top_bar'
+          : nd?.region8 === 'LEFT_RAIL'
+            ? 'left_rail'
+            : nd?.region8 === 'RIGHT_RAIL'
+              ? 'right_rail'
+              : nd?.region8 === 'BOTTOM_BAR'
+                ? 'bottom_bar'
+                : nd?.region8 === 'MAIN_STAGE'
+                  ? 'main'
+                  : undefined;
 
+  let section: string | undefined;
   const headedSrc = world.edges.headedBy.get(nodeIdx)?.[0];
-  const section =
-    headedSrc !== undefined && world.nodes[headedSrc]?.atom.texte.trim()
-      ? world.nodes[headedSrc].atom.texte.replace(/\s+/g, ' ').trim().slice(0, 64)
-      : undefined;
+  if (headedSrc !== undefined && world.nodes[headedSrc]?.atom.texte.trim()) {
+    section = world.nodes[headedSrc].atom.texte.replace(/\s+/g, ' ').trim().slice(0, 64);
+  }
+  if (!section && world.retina?.graphe?.aretes) {
+    for (const e of world.retina.graphe.aretes) {
+      if (e.type === TypeArete.VISUAL_HEAD && e.dst === nodeIdx && e.src !== nodeIdx) {
+        const srcNd = world.nodes[e.src];
+        const t = srcNd && !srcNd.atom.occluded ? srcNd.atom.texte.replace(/\s+/g, ' ').trim() : '';
+        if (t && t.length <= 64 && fold(t) !== fold(label)) {
+          section = t;
+          break;
+        }
+      }
+    }
+  }
+  if (!section && nd && nd.parent2d >= 0 && nd.parent2d < world.nodes.length && nd.parent2d !== nodeIdx) {
+    const pNd = world.nodes[nd.parent2d];
+    const pAtom = pNd?.atom;
+    const isHeadingLikeParent = Boolean(
+      pAtom &&
+        !pAtom.occluded &&
+        (/^H[1-6]$/.test(pAtom.tag) ||
+          pAtom.tag === 'LEGEND' ||
+          pAtom.tag === 'CAPTION' ||
+          pNd.role40 === 'HEADING_MAIN' ||
+          pNd.role40 === 'HEADING_SECTION'),
+    );
+    const pTxt = isHeadingLikeParent ? pAtom!.texte.replace(/\s+/g, ' ').trim() : '';
+    if (pTxt && pTxt.length >= 2 && pTxt.length <= 64 && fold(pTxt) !== fold(label)) {
+      section = pTxt;
+    }
+  }
+
+  // Auto-populate `relativeTo: { relation: 'SAME_ENTITY', containsText }` when >= 2 visible controls
+  // share the exact same label across distinct ERP table rows / cards (e.g. multiple "Edit" / "Approve" buttons).
+  let autoRelativeTo: SemanticAnchor['relativeTo'] | undefined;
+  const fLabel = fold(label);
+  if (!extra?.relativeTo && nd && a && !a.occluded && fLabel && !CALENDAR_DAY_RE.test(fLabel) && !isCtrl) {
+    const myBucket = roleBucketKey(role40);
+    const sameLabelPeers: number[] = [];
+    for (let j = 0; j < world.nodes.length; j++) {
+      const other = world.nodes[j];
+      if (!other?.atom || other.atom.occluded || other.atom.opticallyInvisible) continue;
+      if (!other.interactive) continue;
+      if (roleBucketKey(other.role40) !== myBucket) continue;
+      const oLbl = fold(world.labelOf(j) || other.atom.texte);
+      if (oLbl === fLabel) sameLabelPeers.push(j);
+    }
+    if (sameLabelPeers.length >= 2) {
+      const collectRowPeers = (idx: number): string[] => {
+        const targetNd = world.nodes[idx];
+        const ta = targetNd.atom;
+        const out: string[] = [];
+        const pushUnique = (raw: string) => {
+          const clean = raw.replace(/\s+/g, ' ').trim();
+          if (clean.length < 3 || clean.length > 48) return;
+          if (fold(clean) === fLabel || BARE_NUMBER_OR_CURRENCY_RE.test(clean)) return;
+          if (!out.includes(clean)) out.push(clean);
+        };
+        for (const pi of world.edges.sameEntity.get(idx) ?? []) {
+          const p = world.nodes[pi];
+          if (!p?.atom || p.atom.occluded || p.atom.isNativeButton) continue;
+          pushUnique(p.atom.texte);
+        }
+        const tcy = ta.vpRect[1] + ta.vpRect[3] * 0.5;
+        const band = Math.max(28, ta.vpRect[3] * 1.3);
+        for (let k = 0; k < world.nodes.length; k++) {
+          if (k === idx) continue;
+          const kn = world.nodes[k];
+          const ka = kn?.atom;
+          if (!ka || ka.occluded || ka.opticallyInvisible || ka.isNativeButton || ka.isNativeInput) continue;
+          if (ka.zPlane !== ta.zPlane) continue;
+          const samePane =
+            kn.region8 === targetNd.region8 ||
+            ((kn.region8 === 'MAIN_STAGE' || ka.isMainContent) &&
+              (targetNd.region8 === 'MAIN_STAGE' || ta.isMainContent));
+          if (!samePane) continue;
+          const kcy = ka.vpRect[1] + ka.vpRect[3] * 0.5;
+          if (Math.abs(kcy - tcy) <= band) {
+            pushUnique(ka.texte);
+          }
+        }
+        return out;
+      };
+      const myRowTexts = collectRowPeers(nodeIdx);
+      if (myRowTexts.length > 0) {
+        const otherRowTextSets = sameLabelPeers
+          .filter((pIdx) => pIdx !== nodeIdx)
+          .map((pIdx) => new Set(collectRowPeers(pIdx).map((t) => fold(t))));
+        // Pick the most distinctive row key (prefer ID-like alphanumeric tokens containing digits, unique to this row)
+        let bestKey = '';
+        let bestRank = -1;
+        for (const txt of myRowTexts) {
+          const ft = fold(txt);
+          const inOthers = otherRowTextSets.filter((s) => s.has(ft)).length;
+          if (inOthers > 0) continue; // Only pick a text genuinely unique to this entity row!
+          const hasIdShape = /[a-z]+[-_#]?\d+/i.test(txt) || /\d{3,}/.test(txt);
+          const rank = (hasIdShape ? 100 : 10) + Math.min(20, txt.length);
+          if (rank > bestRank) {
+            bestRank = rank;
+            bestKey = txt;
+          }
+        }
+        if (bestKey) {
+          autoRelativeTo = { relation: 'SAME_ENTITY', containsText: bestKey };
+        }
+      }
+    }
+  }
 
   const sibOrdinal = computeSiblingOrdinals(world).get(nodeIdx);
 
@@ -1244,7 +1417,7 @@ export function buildSemanticAnchorFromNode(
     ...(causalEffect !== 'NO_EFFECT' ? { causalEffect } : {}),
     ...(section ? { section } : {}),
     ...(zoneHint ? { zoneHint } : {}),
-    ...(extra?.relativeTo ? { relativeTo: extra.relativeTo } : {}),
+    ...(extra?.relativeTo ? { relativeTo: extra.relativeTo } : autoRelativeTo ? { relativeTo: autoRelativeTo } : {}),
     ...(stableAttrHint ? { stableAttrHint } : {}),
     ...(placeholderHint ? { placeholderHint } : {}),
     ...(sibOrdinal ? { siblingIndex: sibOrdinal.index, siblingCount: sibOrdinal.count } : {}),

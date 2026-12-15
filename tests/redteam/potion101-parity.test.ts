@@ -190,12 +190,14 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     assert.equal(fs.existsSync(HOME_PACK), true, `Missing runtime Potion-101 pack at ${HOME_PACK}`);
     const files = fs.readdirSync(HOME_PACK).filter((f) => !f.startsWith('.'));
     assert.ok(files.length >= 2, `Expected Potion-101 pack files in ${HOME_PACK}, found: ${files.join(', ')}`);
-    for (const f of files) {
-      const mode = fs.statSync(path.join(HOME_PACK, f)).mode & 0o777;
-      assert.ok(
-        (mode & 0o044) === 0o044,
-        `File ${path.join(HOME_PACK, f)} has restrictive permissions 0${mode.toString(8)}; expected readable (e.g. 0644)`,
-      );
+    if (process.platform !== 'win32') {
+      for (const f of files) {
+        const mode = fs.statSync(path.join(HOME_PACK, f)).mode & 0o777;
+        assert.ok(
+          (mode & 0o044) === 0o044,
+          `File ${path.join(HOME_PACK, f)} has restrictive permissions 0${mode.toString(8)}; expected readable (e.g. 0644)`,
+        );
+      }
     }
   });
 

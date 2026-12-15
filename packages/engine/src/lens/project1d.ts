@@ -482,6 +482,11 @@ function controlKindTag(nd: CycladeNode): string {
   if (
     a.isNativeButton ||
     ra === 'button' ||
+    ra === 'menuitem' ||
+    ra === 'menuitemradio' ||
+    ra === 'menuitemcheckbox' ||
+    ra === 'option' ||
+    ra === 'treeitem' ||
     nd.role40 === 'PRIMARY_CTA' ||
     nd.role40 === 'COMMIT_CTA' ||
     nd.role40 === 'ACTION_BUTTON' ||
@@ -550,6 +555,7 @@ function formatInteractiveToken(
       (nd.role40 === 'DISCLOSURE_TOGGLE' && (a.hasChevronCue || a.isToggle)));
   const isSelected =
     a.selected === true ||
+    ((a.roleAttr === 'menuitemradio' || a.roleAttr === 'menuitemcheckbox') && a.checked === true) ||
     ((kind === 'tab' || nd.role40 === 'TAB' || nd.role40 === 'NAV_LINK' || nd.role40 === 'FILTER_OPTION') &&
       nd.state12.selected >= 0.72);
 
@@ -709,6 +715,8 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
         ra === 'tab' ||
         ra === 'menuitem' ||
         ra === 'menuitemradio' ||
+        ra === 'menuitemcheckbox' ||
+        ra === 'treeitem' ||
         ra === 'option',
     );
   };
@@ -729,6 +737,8 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
     const isWrapperTag =
       pa.tag === 'DIV' ||
       pa.tag === 'SECTION' ||
+      pa.tag === 'ARTICLE' ||
+      pa.tag === 'LI' ||
       pa.tag === 'FORM' ||
       pa.tag === 'UL' ||
       pa.tag === 'OL' ||
@@ -761,7 +771,12 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
       if (formChildCount >= 1 || realChildCount >= 2) {
         absorbed.add(pid);
       }
-    } else if ((p.role40 === 'NOISE' && realChildCount >= 1) || realChildCount >= 2 || (isContainerRole(pra) && realChildCount >= 1)) {
+    } else if (
+      (p.role40 === 'NOISE' && realChildCount >= 1) ||
+      (p.interactive && realChildCount >= 1) ||
+      realChildCount >= 2 ||
+      (isContainerRole(pra) && realChildCount >= 1)
+    ) {
       absorbed.add(pid);
     }
   }

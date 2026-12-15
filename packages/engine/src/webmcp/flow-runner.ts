@@ -14,6 +14,8 @@ import type { CycladePage } from '../browser/browser';
 import { evaluateCycladeExpr, interpolateCycladeExpr, type ExprScope } from './expr';
 import { executeWebMcpTool, type WebMcpExecutionResult, type WebMcpReplayContext } from './replay';
 import {
+  MAX_FLOW_DYNAMIC_STEPS,
+  MAX_FOREACH_DEPTH,
   validateWebMcpDocument,
   type WebMcpFlowDocument,
   type WebMcpPatchOverlay,
@@ -600,17 +602,29 @@ export async function executeWebMcpFlow(
       ...(isolatedPage ? { page: isolatedPage } : {}),
       ...(commitForbidden
         ? { allowCommit: false, confirmCommit: false, onCommitGate: undefined }
-        : { confirmCommit: Boolean(ctx.confirmCommit) }),
+        : {
+            confirmCommit:
+              ctx.confirmCommit !== undefined ? Boolean(ctx.confirmCommit) : Boolean(ctx.replayCtx.confirmCommit),
+          }),
     });
     return { alias, res };
   };
+
+  let dynamicStepExecutions = 0;
 
   const runSteps = async (
     stepList: Array<Record<string, unknown>>,
     extraScope: ExprScope,
     varTaints: Map<string, OriginFieldTaints>,
+    forEachDepth = 0,
   ): Promise<FlowExecutionResult | null> => {
     for (const st of stepList) {
+      dynamicStepExecutions++;
+      if (dynamicStepExecutions > MAX_FLOW_DYNAMIC_STEPS) {
+        throw new Error(
+          `Flow "${flow.id}" exceeded maximum dynamic step executions (${MAX_FLOW_DYNAMIC_STEPS})`,
+        );
+      }
       const id = String(st.id || `step_${trace.length + 1}`);
       if (FORBIDDEN_ARG_KEYS.has(id)) {
         throw new Error(`Forbidden flow step id "${id}"`);
@@ -840,6 +854,9 @@ export async function executeWebMcpFlow(
       }
 
       if (kind === 'forEach') {
+        if (forEachDepth + 1 > MAX_FOREACH_DEPTH) {
+          throw new Error(`Flow "${flow.id}" exceeded maximum forEach nesting depth (${MAX_FOREACH_DEPTH})`);
+        }
         const overExpr = String(st.over || '');
         const overPaths: string[][] = [];
         const rawList = evaluateCycladeExpr(overExpr, scope, { onAccess: (p) => overPaths.push(p) });
@@ -858,14 +875,21 @@ export async function executeWebMcpFlow(
         mergeFieldTaints(aggTaints, inherited);
         let ran = 0;
         for (const el of list.slice(0, maxItems)) {
+          // Clear per-iteration body outputs & taints BEFORE running so `when: false` NEVER bleeds prior iteration data!
+          for (const bid of bodyIds) {
+            delete stepsOut[bid];
+            clearStepTaints(bid);
+          }
           const innerScope = { ...extraScope, [asVar]: el };
-          const stop = await runSteps(body, innerScope, innerVarTaints);
+          const stop = await runSteps(body, innerScope, innerVarTaints, forEachDepth + 1);
           if (stop) return stop;
           if (bodyIds.length === 1) {
-            collected.push(stepsOut[bodyIds[0]]);
+            collected.push(Object.prototype.hasOwnProperty.call(stepsOut, bodyIds[0]) ? stepsOut[bodyIds[0]] : null);
           } else if (bodyIds.length > 1) {
             const snap: Record<string, unknown> = {};
-            for (const bid of bodyIds) snap[bid] = stepsOut[bid];
+            for (const bid of bodyIds) {
+              snap[bid] = Object.prototype.hasOwnProperty.call(stepsOut, bid) ? stepsOut[bid] : null;
+            }
             collected.push(snap);
           }
           for (const bid of bodyIds) {
@@ -901,6 +925,7 @@ export async function executeWebMcpFlow(
     const finalScope: ExprScope = { input: inputArgs, steps: stepsOut };
     if (flow.outputs) {
       for (const [k, expr] of Object.entries(flow.outputs)) {
+        if (FORBIDDEN_ARG_KEYS.has(k)) continue;
         const trimmed = typeof expr === 'string' ? expr.trim() : '';
         const m = /^\{\{\s*(.+?)\s*\}\}$/.exec(trimmed);
         outputs[k] = evaluateCycladeExpr(m ? m[1] : expr, finalScope);

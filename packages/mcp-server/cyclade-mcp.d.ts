@@ -27,6 +27,9 @@ export interface McpToolCallResult {
 export interface CycladeMcpControllerOptions {
   cdpEndpoint?: string;
   allowLocalhost?: boolean;
+  allowPrivateNetwork?: boolean;
+  allowedPrivateOrigins?: string[];
+  ignoreHTTPSErrors?: boolean;
   captureCrops?: boolean;
   allowCommit?: boolean;
   allowCommitLocalhost?: boolean;

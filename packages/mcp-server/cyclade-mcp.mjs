@@ -25,6 +25,7 @@
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import { createRequire } from 'node:module';
@@ -112,6 +113,7 @@ const MCP_VALUE_FLAGS = new Set([
   '--proxy',
   '--proxy-bypass',
   '--trusted-webmcp-keys',
+  '--allow-private-origins',
 ]);
 const FORBIDDEN_PATCH_KEYS = new Set([
   'selector',
@@ -244,13 +246,14 @@ export const TOOLS = [
   },
   {
     name: 'scroll',
-    description: 'Scroll by direction, pages, or absolute to_y.',
+    description: 'Scroll by direction, pages, absolute to_y, or inside a target pane.',
     inputSchema: {
       type: 'object',
       properties: {
         direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom'] },
         to_y: { type: 'number' },
         pages: { type: 'number' },
+        target: { type: 'string', description: 'Optional @id in scrollable pane' },
       },
     },
   },
@@ -467,10 +470,10 @@ function loadTrustedPublicKeysFromSpec(spec) {
       for (const f of fs.readdirSync(part).sort()) {
         if (!f.endsWith('.pem') && !f.endsWith('.pub')) continue;
         const fp = path.join(part, f);
-        keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(fp, 'utf8'), fp));
+        keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, ''), fp));
       }
     } else {
-      keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(part, 'utf8'), part));
+      keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(part, 'utf8').replace(/^\uFEFF/, ''), part));
     }
   }
   if (keys.length === 0) {
@@ -486,6 +489,77 @@ function isLoopbackUrl(urlStr) {
   } catch {
     return false;
   }
+}
+
+function isTruthyEnv(val) {
+  return /^(?:1|true|yes|on)$/i.test(String(val ?? '').trim());
+}
+
+function parsePrivateOriginsList(raw) {
+  if (Array.isArray(raw)) {
+    const out = raw.map((s) => String(s || '').trim()).filter(Boolean);
+    return out.length > 0 ? out : undefined;
+  }
+  const str = String(raw || '').trim();
+  if (!str) return undefined;
+  const out = str.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+  return out.length > 0 ? out : undefined;
+}
+
+function formatMcpSsrfGuidance(errMsg) {
+  const m = String(errMsg || '');
+  if (/metadata|imds|169\.254|fe80:|fd00:ec2|100\.100\.100\.200|instance-data|debugger port|9222|9229|pivot/i.test(m)) {
+    return 'This destination is permanently blocked by Cyclade Zero-Trust SSRF policy (cloud IMDS, debugger ports, and public-to-private pivots cannot be bypassed).';
+  }
+  if (/loopback|localhost|127\.|::1/i.test(m)) {
+    return 'Loopback URLs are blocked by default; start the host MCP server with --allow-localhost for local development.';
+  }
+  return 'Private/intranet URLs are blocked by default; start the host MCP server with --allow-private-origins "<origin|*.domain|cidr>" (recommended) or --allow-private-network.';
+}
+
+const MAX_LOOPBACK_JSON_BYTES = 1_048_576; // 1 MiB cap for local CDP /json/list
+
+function fetchLoopbackJson(urlStr, timeoutMs = 3_000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const req = http.get(urlStr, { agent: false, timeout: timeoutMs }, (res) => {
+      const code = res.statusCode ?? 0;
+      if (code < 200 || code >= 300) {
+        res.resume();
+        done(new Error(`HTTP ${code}`));
+        return;
+      }
+      const chunks = [];
+      let totalBytes = 0;
+      res.on('data', (chunk) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > MAX_LOOPBACK_JSON_BYTES) {
+          req.destroy();
+          res.destroy();
+          done(new Error('Loopback JSON response exceeded 1 MiB cap'));
+          return;
+        }
+        chunks.push(buf);
+      });
+      res.on('error', (err) => done(err));
+      res.on('end', () => {
+        try {
+          done(null, JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (err) {
+          done(err);
+        }
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error('timeout')); });
+    req.on('error', (err) => done(err));
+  });
 }
 
 function clampNumber(raw, min, max) {
@@ -676,7 +750,7 @@ function loadRegisteredFlow(registry, nameOrId, requireIntegrity = true, trusted
   for (const fp of candidates) {
     if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, ''));
       if (parsed?.kind === 'flow') {
         const check = verifyDocumentIntegrity(parsed, requireIntegrity, trustedPublicKeys);
         if (check.ok) return parsed;
@@ -727,6 +801,9 @@ function abortableSleep(ms, signal) {
 export function createCycladeMcpController(options = {}) {
   const cdpEndpoint = String(options.cdpEndpoint || '').replace(/\/$/, '');
   const allowLocalhost = Boolean(options.allowLocalhost);
+  const allowPrivateNetwork = Boolean(options.allowPrivateNetwork);
+  const allowedPrivateOrigins = parsePrivateOriginsList(options.allowedPrivateOrigins);
+  const ignoreHTTPSErrors = Boolean(options.ignoreHTTPSErrors);
   const captureCrops = options.captureCrops !== false;
   // HOST-SIDE ONLY: never controlled by LLM tool arguments.
   const allowCommit = Boolean(options.allowCommit);
@@ -805,6 +882,9 @@ export function createCycladeMcpController(options = {}) {
     const onCommitGate = buildEffectiveCommitGateHandler();
     return {
       allowLocalhost,
+      ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+      ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
       captureCrops,
       confirmCommit: allowCommit,
       trace: sessionTrace,
@@ -817,9 +897,12 @@ export function createCycladeMcpController(options = {}) {
 
   async function listRemotePageTargets() {
     if (!cdpEndpoint || !/^https?:\/\//i.test(cdpEndpoint)) return [];
+    const listUrl = `${cdpEndpoint}/json/list`;
     try {
-      const r = await fetch(`${cdpEndpoint}/json/list`);
-      const arr = await r.json();
+      // Bypass corporate HTTP_PROXY/NODE_USE_ENV_PROXY for loopback CDP inspection endpoints
+      const arr = listUrl.startsWith('http://') && isLoopbackUrl(listUrl)
+        ? await fetchLoopbackJson(listUrl, 3_000)
+        : await (await fetch(listUrl)).json();
       return Array.isArray(arr) ? arr.filter((t) => t && t.type === 'page' && t.webSocketDebuggerUrl) : [];
     } catch {
       return [];
@@ -859,6 +942,9 @@ export function createCycladeMcpController(options = {}) {
           const launched = await CycladeBrowser.launch({
             headless: true,
             allowLocalhost,
+            ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+            ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+            ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
             captureCrops,
             confirmCommit: allowCommit,
             ...(locale ? { locale } : {}),
@@ -929,7 +1015,15 @@ export function createCycladeMcpController(options = {}) {
   /** Follow a newly opened tab (`target="_blank"`) with mandatory Anti-SSRF + DNS gating (both remote & launched Chrome). */
   async function followNewTabIfOpened(pg) {
     const curUrl = pg?.world?.url || '';
-    const navPolicy = typeof pg?.getNavigationSecurityPolicy === 'function' ? pg.getNavigationSecurityPolicy() : undefined;
+    const navPolicy =
+      typeof pg?.getNavigationSecurityPolicy === 'function'
+        ? pg.getNavigationSecurityPolicy()
+        : (allowPrivateNetwork || allowedPrivateOrigins
+            ? {
+                ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+                ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+              }
+            : undefined);
     const validateUrl = typeof assertSafeNavigationUrlWithDns === 'function' ? assertSafeNavigationUrlWithDns : assertSafeNavigationUrl;
     if (cdpEndpoint && /^https?:\/\//i.test(cdpEndpoint)) {
       const targets = await listRemotePageTargets();
@@ -1575,7 +1669,10 @@ export function createCycladeMcpController(options = {}) {
           const toY = typeof args.to_y === 'number' && Number.isFinite(args.to_y) ? args.to_y : undefined;
           const pages = typeof args.pages === 'number' && Number.isFinite(args.pages) ? Math.min(3, Math.max(0.5, args.pages)) : undefined;
           const amountPx = pages !== undefined ? Math.round((pg.world?.viewport.height ?? 800) * 0.85 * pages) : undefined;
-          res = await pg.scroll(args.direction || 'down', amountPx, toY);
+          const scrollTarget = typeof args.target === 'string' && args.target.trim() ? args.target.trim() : undefined;
+          res = scrollTarget
+            ? await pg.scroll(args.direction || 'down', amountPx, toY, { target: scrollTarget })
+            : await pg.scroll(args.direction || 'down', amountPx, toY);
         } else if (name === 'set_viewport') {
           const rawW = Number(args.width);
           const rawH = Number(args.height);
@@ -1761,6 +1858,8 @@ export function createCycladeMcpController(options = {}) {
             runRes = await executeWebMcpTool(registered.doc, registered.tool.name, input, {
               page: pg,
               allowLocalhost,
+              ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+              ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
               confirmCommit: allowCommit,
               verifyIntegrity: !allowUnsignedWebMcp,
               ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
@@ -1811,6 +1910,8 @@ export function createCycladeMcpController(options = {}) {
               replayCtx: {
                 page: pg,
                 allowLocalhost,
+                ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+                ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
                 confirmCommit: flowConfirmCommit,
                 ...(flowForbidsCommit ? { allowCommit: false, onCommitGate: undefined } : {}),
                 verifyIntegrity: !allowUnsignedWebMcp,
@@ -1955,13 +2056,18 @@ export function createCycladeMcpController(options = {}) {
             isError: true,
             content: [{
               type: 'text',
-              text: scrubErr(`ERROR (${name}): ${err.message}. Private/loopback URLs are blocked by default; start the host MCP server with --allow-localhost for local development.`),
+              text: scrubErr(`ERROR (${name}): ${err.message}. ${formatMcpSsrfGuidance(err.message)}`),
             }],
           };
         }
+        const rawErrMsg = err instanceof Error ? err.message : String(err);
+        const tlsHint =
+          !ignoreHTTPSErrors && /ERR_CERT_|CERT_AUTHORITY|SELF_SIGNED|certificate/i.test(rawErrMsg)
+            ? ' Hint: for self-signed corporate intranet HTTPS certificates, start the host MCP server with --ignore-https-errors.'
+            : '';
         return {
           isError: true,
-          content: [{ type: 'text', text: scrubErr(`ERROR (${name}): ${err instanceof Error ? err.message : String(err)}`) }],
+          content: [{ type: 'text', text: scrubErr(`ERROR (${name}): ${rawErrMsg}${tlsHint}`) }],
         };
       }
     } finally {
@@ -2004,6 +2110,9 @@ export function createCycladeMcpController(options = {}) {
 export function startStdioServer(argv = process.argv.slice(2)) {
   let cdpEndpoint;
   let allowLocalhost;
+  let allowPrivateNetwork;
+  let allowedPrivateOrigins;
+  let ignoreHTTPSErrors;
   let captureCrops;
   let allowCommit;
   let allowCommitLocalhost;
@@ -2018,6 +2127,11 @@ export function startStdioServer(argv = process.argv.slice(2)) {
     validateMcpValueFlags(argv);
     cdpEndpoint = parseFlag(argv, '--cdp-endpoint', process.env.CYCLADE_CDP_ENDPOINT || '').replace(/\/$/, '');
     allowLocalhost = argv.includes('--allow-localhost');
+    allowPrivateNetwork = argv.includes('--allow-private-network') || isTruthyEnv(process.env.CYCLADE_ALLOW_PRIVATE_NETWORK);
+    allowedPrivateOrigins = parsePrivateOriginsList(
+      parseFlag(argv, '--allow-private-origins', process.env.CYCLADE_ALLOWED_PRIVATE_ORIGINS || ''),
+    );
+    ignoreHTTPSErrors = argv.includes('--ignore-https-errors') || isTruthyEnv(process.env.CYCLADE_IGNORE_HTTPS_ERRORS);
     captureCrops = !argv.includes('--no-crops');
     allowCommit = argv.includes('--allow-commit');
     allowCommitLocalhost = argv.includes('--allow-commit-localhost');
@@ -2048,6 +2162,9 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   const controller = createCycladeMcpController({
     cdpEndpoint,
     allowLocalhost,
+    ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+    ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+    ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
     captureCrops,
     allowCommit,
     allowCommitLocalhost,
@@ -2073,10 +2190,11 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   const initialPpid = process.ppid;
 
   let ppidWatchdog = null;
-  if (process.platform !== 'win32' && initialPpid > 1) {
+  const minValidPpid = process.platform === 'win32' ? 4 : 1;
+  if (initialPpid > minValidPpid) {
     ppidWatchdog = setInterval(() => {
       if (shuttingDown) return;
-      let parentGone = process.ppid === 1;
+      let parentGone = process.platform !== 'win32' && process.ppid === 1;
       if (!parentGone) {
         try {
           process.kill(initialPpid, 0);
@@ -2127,7 +2245,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
   rl.on('line', (line) => {
-    const trimmed = line.trim();
+    const trimmed = line.replace(/^\uFEFF/, '').trim();
     if (!trimmed) return;
     let parsedPreview = null;
     try { parsedPreview = JSON.parse(trimmed); } catch { return; }
@@ -2248,7 +2366,11 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   process.stdin.on('error', () => { void shutdown(0); });
   process.stdout.on('error', () => { void shutdown(0); });
   process.stdout.on('close', () => { void shutdown(0); });
-  process.on('SIGHUP', () => { void shutdown(129); });
+  if (process.platform !== 'win32') {
+    process.on('SIGHUP', () => { void shutdown(129); });
+  } else {
+    try { process.on('SIGBREAK', () => { void shutdown(130); }); } catch {}
+  }
   process.on('SIGINT', () => { void shutdown(130); });
   process.on('SIGTERM', () => { void shutdown(143); });
   return controller;

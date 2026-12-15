@@ -7,3 +7,4 @@ import '../redteam/dec14-field-repro.e2e.test';
 import '../redteam/wave2-contracts.e2e.test';
 import '../redteam/wave5-blind-findings.e2e.test';
 import '../redteam/security-codeql-closure.e2e.test';
+import '../redteam/enterprise-intranet-ssrf.e2e.test';

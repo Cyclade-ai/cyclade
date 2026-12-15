@@ -71,6 +71,85 @@ function wantsSubcommandHelp(args) {
   return args.includes('--help') || args.includes('-h');
 }
 
+function readUtf8StripBom(filePath) {
+  const s = fs.readFileSync(filePath, 'utf8');
+  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+}
+
+function safeChmodSync(filePath, mode) {
+  if (process.platform === 'win32') return;
+  try {
+    fs.chmodSync(filePath, mode);
+  } catch {
+    /* ignore non-POSIX filesystem / SMB permission errors */
+  }
+}
+
+function isTruthyEnv(val) {
+  return /^(?:1|true|yes|on)$/i.test(String(val ?? '').trim());
+}
+
+function parsePrivateOriginsList(raw) {
+  const str = String(raw || '').trim();
+  if (!str) return undefined;
+  const out = str.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+  return out.length > 0 ? out : undefined;
+}
+
+function detectBrowserBrandInfo(binPath) {
+  if (!binPath) return { brand: null, label: null };
+  let brand = typeof cdpCorePkg.detectBrowserBrand === 'function' ? cdpCorePkg.detectBrowserBrand(binPath) : null;
+  if (!brand) {
+    const base = (String(binPath).split(/[\\/]/).pop() || '').toLowerCase();
+    if (base === 'msedge' || base === 'msedge.exe' || base.startsWith('microsoft-edge') || base.includes('microsoft edge')) brand = 'edge';
+    else if (base.includes('brave')) brand = 'brave';
+    else if (base.includes('chromium')) brand = 'chromium';
+    else brand = 'chrome';
+  }
+  const labelMap = {
+    edge: 'Microsoft Edge',
+    chrome: 'Google Chrome',
+    brave: 'Brave',
+    chromium: 'Chromium',
+  };
+  return { brand, label: labelMap[brand] || 'Chromium' };
+}
+
+function probeChromiumBinary() {
+  try {
+    const binPath = findChromiumBinary();
+    const { brand, label } = detectBrowserBrandInfo(binPath);
+    return { path: binPath || null, brand, brandLabel: label, error: null };
+  } catch (err) {
+    return {
+      path: null,
+      brand: null,
+      brandLabel: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function printSsrfAndTlsHints(msg, url, opts = {}) {
+  const text = String(msg || '');
+  if (!opts.ignoreHTTPSErrors && /ERR_CERT_|CERT_AUTHORITY|SELF_SIGNED|certificate/i.test(text)) {
+    console.error('Hint: self-signed corporate TLS certificate detected — pass --ignore-https-errors (or set CYCLADE_IGNORE_HTTPS_ERRORS=1) to trust it.');
+    return;
+  }
+  if (!/ssrf|loopback|private|intranet|blocked|origin|rfc1918|dns resolved/i.test(text)) return;
+  if (/metadata|imds|169\.254|fe80:|fd00:ec2|100\.100\.100\.200|instance-data|debugger port|9222|9229|pivot/i.test(text)) {
+    console.error('Hint: cloud metadata (IMDS), local debugger ports (9222/9229), and public-to-private pivots are permanently blocked by Zero-Trust policy.');
+    return;
+  }
+  if (!opts.allowLocalhost && (isLoopbackLikeUrl(url) || /loopback|localhost|127\.|::1/i.test(text))) {
+    console.error(`Hint: loopback URLs are blocked by default — pass --allow-localhost to ${opts.actionLabel || 'access'} localhost.`);
+    return;
+  }
+  if (!opts.allowPrivateNetwork) {
+    console.error('Hint: private/intranet URLs are blocked by default — pass --allow-private-origins "<origin|*.domain|cidr>" (recommended) or --allow-private-network.');
+  }
+}
+
 function parseAndValidateEd25519PublicKey(pemText, entryLabel, contextLabel) {
   if (!pemText || !pemText.trim()) {
     console.error(`ERROR (${contextLabel}): --trusted-webmcp-keys file is empty (${entryLabel}; expected Ed25519 SPKI PEM public key).`);
@@ -113,10 +192,10 @@ function loadTrustedPublicKeysFromSpec(spec, contextLabel) {
         if (!f.endsWith('.pem') && !f.endsWith('.pub')) continue;
         fIdx += 1;
         const fp = path.join(part, f);
-        keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(fp, 'utf8'), `${entryLabel} file #${fIdx}`, contextLabel));
+        keys.push(parseAndValidateEd25519PublicKey(readUtf8StripBom(fp), `${entryLabel} file #${fIdx}`, contextLabel));
       }
     } else {
-      keys.push(parseAndValidateEd25519PublicKey(fs.readFileSync(part, 'utf8'), entryLabel, contextLabel));
+      keys.push(parseAndValidateEd25519PublicKey(readUtf8StripBom(part), entryLabel, contextLabel));
     }
   }
   if (keys.length === 0) {
@@ -340,21 +419,25 @@ function summarizeStepsCompact(steps) {
 const SUBCOMMAND_HELP = {
   init: `Usage: ${CLI_CMD} init [--apply] [--client <id>] [--all] [--home <dir>] [--locale <tag>]
                     [--timezone <tz>] [--commit-gate-ui] [--allow-webmcp-write]
-                    [--allow-localhost] [--allow-commit-localhost] [--json]
+                    [--allow-localhost] [--allow-commit-localhost]
+                    [--allow-private-network] [--allow-private-origins <csv>] [--ignore-https-errors] [--json]
 
 Detect installed AI clients (9 supported) and preview or write the Cyclade MCP server config.
-  --apply                   Write configuration changes (creates timestamped .bak backups)
-  --client <id>             Target a single client safely (claude-desktop, claude-code, antigravity,
-                            gemini-cli, cursor, windsurf, vscode-copilot, codex-cli, mistral-vibe)
-  --all                     Include clients not currently detected on this machine
-  --home <dir>              Override home directory for client config detection
-  --locale <tag>            Pass --locale <tag> (e.g. fr-FR, en-US) into the MCP server config
-  --timezone <tz>           Pass --timezone <tz> (e.g. Europe/Paris) into the MCP server config
-  --commit-gate-ui          Pass --commit-gate-ui (interactive approval window for commits)
-  --allow-webmcp-write      Pass --allow-webmcp-write (allow updating existing unsigned skills)
-  --allow-localhost         Pass --allow-localhost (enable loopback URLs for local dev)
-  --allow-commit-localhost  Pass --allow-commit-localhost (auto-approve commits on localhost only)
-  --json                    Output machine-readable JSON`,
+  --apply                        Write configuration changes (creates timestamped .bak backups)
+  --client <id>                  Target a single client safely (claude-desktop, claude-code, antigravity,
+                                 gemini-cli, cursor, windsurf, vscode-copilot, codex-cli, mistral-vibe)
+  --all                          Include clients not currently detected on this machine
+  --home <dir>                   Override home directory for client config detection
+  --locale <tag>                 Pass --locale <tag> (e.g. fr-FR, en-US) into the MCP server config
+  --timezone <tz>                Pass --timezone <tz> (e.g. Europe/Paris) into the MCP server config
+  --commit-gate-ui               Pass --commit-gate-ui (interactive approval window for commits)
+  --allow-webmcp-write           Pass --allow-webmcp-write (allow updating existing unsigned skills)
+  --allow-localhost              Pass --allow-localhost (enable loopback URLs for local dev)
+  --allow-commit-localhost       Pass --allow-commit-localhost (auto-approve commits on localhost only)
+  --allow-private-network        Pass --allow-private-network (enable RFC1918/corporate intranet; IMDS stays blocked)
+  --allow-private-origins <csv>  Pass --allow-private-origins <origin|*.domain|cidr,...> (least-privilege intranet)
+  --ignore-https-errors          Pass --ignore-https-errors (trust self-signed corporate intranet TLS certs)
+  --json                         Output machine-readable JSON`,
 
   pull: `Usage: ${CLI_CMD} pull [--dest <dir>] [--repo <owner/repo>] [--revision <rev>] [--endpoint <url>]
                     [--manifest <file|url>] [--sha256 <hex>] [--verify] [--emit-manifest [file]]
@@ -384,22 +467,30 @@ and reclaim stale temporary profile/download/peek directories (cyclade-chrome-*,
   --dry-run             Report orphan PIDs and reclaimable MB without killing or deleting
   --json                Output machine-readable JSON`,
 
-  observe: `Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--viewport WxH]
-                       [--locale <tag>] [--timezone <tz>] [--json]
+  observe: `Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--allow-private-network]
+                       [--allow-private-origins <csv>] [--ignore-https-errors]
+                       [--viewport WxH] [--locale <tag>] [--timezone <tz>] [--json]
 
-Open a URL in headless Chromium, run Retina + Cyclade-1, and print the Cyclade-1D 2D->1D projection.
-  --allow-localhost     Allow loopback URLs (127.0.0.1 / localhost)
-  --viewport WxH        Set viewport dimensions (e.g. 390x844 or 1280x800)
-  --locale <tag>        Browser locale (e.g. fr-FR, en-US)
-  --timezone <tz>       IANA timezone (e.g. Europe/Paris)
-  --json                Output structured JSON instead of raw Cyclade-1D text`,
+Open a URL in headless Chromium/Edge, run Retina + Cyclade-1, and print the Cyclade-1D 2D->1D projection.
+  --allow-localhost              Allow loopback URLs (127.0.0.1 / localhost)
+  --allow-private-network        Allow RFC1918 / corporate intranet hosts (IMDS & pivots stay blocked)
+  --allow-private-origins <csv>  Allow specific intranet origins, *.corp.local suffixes, or RFC1918 CIDRs
+  --ignore-https-errors          Trust self-signed intranet HTTPS certificates
+  --viewport WxH                 Set viewport dimensions (e.g. 390x844 or 1280x800)
+  --locale <tag>                 Browser locale (e.g. fr-FR, en-US)
+  --timezone <tz>                IANA timezone (e.g. Europe/Paris)
+  --json                         Output structured JSON instead of raw Cyclade-1D text`,
 
-  peek: `Usage: ${CLI_CMD} peek <http(s)://...> [--profile <dir>] [--allow-localhost] [--timeout <sec>]
+  peek: `Usage: ${CLI_CMD} peek <http(s)://...> [--profile <dir>] [--allow-localhost] [--allow-private-network]
+                    [--allow-private-origins <csv>] [--ignore-https-errors] [--timeout <sec>]
 
 Open an interactive local Peek window (zero Electron) to inspect a live page or sign in manually.
-  --profile <dir>       Use a persistent Chrome user-data-dir (native --app window for Passkey/SSO)
-  --allow-localhost     Allow loopback URLs (127.0.0.1 / localhost)
-  --timeout <sec>       Session timeout in seconds (default: 180)`,
+  --profile <dir>                Use a persistent Chrome/Edge user-data-dir (native --app window for Passkey/SSO)
+  --allow-localhost              Allow loopback URLs (127.0.0.1 / localhost)
+  --allow-private-network        Allow RFC1918 / corporate intranet hosts (IMDS & pivots stay blocked)
+  --allow-private-origins <csv>  Allow specific intranet origins, *.corp.local suffixes, or RFC1918 CIDRs
+  --ignore-https-errors          Trust self-signed intranet HTTPS certificates
+  --timeout <sec>                Session timeout in seconds (default: 180)`,
 
   skills: `Usage: ${CLI_CMD} skills [list | inspect <file|ref> | validate <file> | seal <file> |
                       keygen [--out <dir>] [--name <prefix>] [--force] |
@@ -416,16 +507,19 @@ Inspect, validate, SHA-256 seal, or Ed25519 sign declarative .webmcp skills, flo
 
   run: `Usage: ${CLI_CMD} run <file.webmcp|siteId/tool|flowId> [--tool <name>] [--input '{...}']
                    [--min-score <0.55..0.95>] [--min-margin <0.04..0.40>]
-                   [--allow-commit] [--allow-localhost] [--allow-unsigned]
-                   [--trusted-webmcp-keys <cyclade-ed25519.pub|dir>]
+                   [--allow-commit] [--allow-localhost] [--allow-private-network]
+                   [--allow-private-origins <csv>] [--ignore-https-errors]
+                   [--allow-unsigned] [--trusted-webmcp-keys <cyclade-ed25519.pub|dir>]
 
 Validate and execute a declarative .webmcp site skill (applying local .patch.json overlays)
 or parallel multi-site flow at Speed 1/2 (0 LLM tokens).`,
 
   mcp: `Usage: ${CLI_CMD} mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>]
-                   [--proxy-bypass <list>] [--allow-localhost] [--allow-commit]
-                   [--allow-commit-localhost] [--commit-gate-ui] [--allow-webmcp-write]
-                   [--allow-unsigned] [--trusted-webmcp-keys <cyclade-ed25519.pub|dir>] [--no-crops]
+                   [--proxy-bypass <list>] [--allow-localhost] [--allow-private-network]
+                   [--allow-private-origins <csv>] [--ignore-https-errors]
+                   [--allow-commit] [--allow-commit-localhost] [--commit-gate-ui]
+                   [--allow-webmcp-write] [--allow-unsigned]
+                   [--trusted-webmcp-keys <cyclade-ed25519.pub|dir>] [--no-crops]
 
 Start the Cyclade Browser MCP 2024-11-05 stdio server (19 tools; alias: "${CLI_CMD} serve").`,
 };
@@ -450,20 +544,23 @@ Setup & Health:
   ${CLI_CMD} clean [--dry-run] [--json]             Reap verified orphan Chrome PIDs & stale temp profiles
 
 Live Browser & MCP:
-  ${CLI_CMD} observe <url> [--allow-localhost] [--viewport WxH] [--locale <tag>] [--timezone <tz>] [--json]
+  ${CLI_CMD} observe <url> [--allow-localhost] [--allow-private-network] [--allow-private-origins <csv>]
+                   [--ignore-https-errors] [--viewport WxH] [--locale <tag>] [--timezone <tz>] [--json]
                                                  Project a live 2D web viewport into Cyclade-1D
-  ${CLI_CMD} peek <url> [--profile <dir>] [--allow-localhost] [--timeout <sec>]
+  ${CLI_CMD} peek <url> [--profile <dir>] [--allow-localhost] [--allow-private-network] [--ignore-https-errors]
                                                  Open an interactive local Peek window (login / visual inspection)
   ${CLI_CMD} mcp [--cdp-endpoint <url>] [--locale <tag>] [--timezone <tz>] [--proxy <url>] [--proxy-bypass <list>]
-              [--allow-localhost] [--allow-commit] [--allow-commit-localhost] [--commit-gate-ui]
-              [--allow-webmcp-write] [--allow-unsigned] [--trusted-webmcp-keys <pub|dir>] [--no-crops]
+              [--allow-localhost] [--allow-private-network] [--allow-private-origins <csv>] [--ignore-https-errors]
+              [--allow-commit] [--allow-commit-localhost] [--commit-gate-ui] [--allow-webmcp-write]
+              [--allow-unsigned] [--trusted-webmcp-keys <pub|dir>] [--no-crops]
                                                  Run the pure Cyclade Browser stdio MCP server (alias: serve)
 
 Skills (.webmcp — 0 LLM Replay):
   ${CLI_CMD} skills [list|inspect <file|ref>|validate <file>|seal <file>|keygen|sign <file> --key <key>]
                                                  Manage, inspect, validate, seal, and Ed25519 sign .webmcp skills
   ${CLI_CMD} run <file.webmcp|ref> [--tool <name>] [--input '{...}'] [--min-score <n>] [--min-margin <n>]
-               [--allow-commit] [--allow-localhost] [--allow-unsigned] [--trusted-webmcp-keys <pub|dir>]
+               [--allow-commit] [--allow-localhost] [--allow-private-network] [--allow-private-origins <csv>]
+               [--ignore-https-errors] [--allow-unsigned] [--trusted-webmcp-keys <pub|dir>]
                                                  Validate & execute a .webmcp skill or parallel flow (0 LLM tokens)
   ${CLI_CMD} --version                           Print CLI version
 
@@ -486,8 +583,8 @@ if (SUBCOMMAND_HELP[cmd] && wantsSubcommandHelp(subArgs)) {
 if (cmd === 'mcp' || cmd === 'serve') {
   validateSubcommandFlags(
     subArgs,
-    ['--allow-localhost', '--allow-commit', '--allow-commit-localhost', '--commit-gate-ui', '--allow-webmcp-write', '--allow-unsigned', '--no-crops'],
-    ['--cdp-endpoint', '--locale', '--timezone', '--proxy', '--proxy-bypass', '--trusted-webmcp-keys'],
+    ['--allow-localhost', '--allow-private-network', '--ignore-https-errors', '--allow-commit', '--allow-commit-localhost', '--commit-gate-ui', '--allow-webmcp-write', '--allow-unsigned', '--no-crops'],
+    ['--cdp-endpoint', '--locale', '--timezone', '--proxy', '--proxy-bypass', '--trusted-webmcp-keys', '--allow-private-origins'],
     cmd,
   );
   // Run in-process (eliminates redundant wrapper Node PID, preserves true client PPID & clean SIGHUP/SIGTERM handling)
@@ -496,8 +593,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
 } else if (cmd === 'init') {
   validateSubcommandFlags(
     subArgs,
-    ['--apply', '--all', '--json', '--commit-gate-ui', '--allow-webmcp-write', '--allow-localhost', '--allow-commit-localhost'],
-    ['--client', '--home', '--locale', '--timezone'],
+    ['--apply', '--all', '--json', '--commit-gate-ui', '--allow-webmcp-write', '--allow-localhost', '--allow-commit-localhost', '--allow-private-network', '--ignore-https-errors'],
+    ['--client', '--home', '--locale', '--timezone', '--allow-private-origins'],
     'init',
   );
   const apply = argv.includes('--apply');
@@ -508,12 +605,16 @@ if (cmd === 'mcp' || cmd === 'serve') {
   const mcpArgs = [];
   const initLocale = flag('--locale', '').trim();
   const initTz = flag('--timezone', '').trim();
+  const initPrivOrigins = flag('--allow-private-origins', '').trim();
   if (initLocale) mcpArgs.push('--locale', initLocale);
   if (initTz) mcpArgs.push('--timezone', initTz);
   if (argv.includes('--commit-gate-ui')) mcpArgs.push('--commit-gate-ui');
   if (argv.includes('--allow-webmcp-write')) mcpArgs.push('--allow-webmcp-write');
   if (argv.includes('--allow-localhost')) mcpArgs.push('--allow-localhost');
   if (argv.includes('--allow-commit-localhost')) mcpArgs.push('--allow-commit-localhost');
+  if (argv.includes('--allow-private-network')) mcpArgs.push('--allow-private-network');
+  if (initPrivOrigins) mcpArgs.push('--allow-private-origins', initPrivOrigins);
+  if (argv.includes('--ignore-https-errors')) mcpArgs.push('--ignore-https-errors');
 
   const detected = detectInstalledAiClients(homeDir ? { homeDir } : undefined);
   if (targetClient && !detected.some((c) => c.id.toLowerCase() === targetClient)) {
@@ -537,8 +638,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
     }),
   );
 
-  let chrome = null;
-  try { chrome = findChromiumBinary(); } catch {}
+  const chromeInfo = probeChromiumBinary();
+  const chrome = chromeInfo.path;
   const onnxPath = Cyclade1OnnxEngine.resolveDefaultModelPath();
   const potionDir = typeof Cyclade1OnnxEngine.resolveDefaultPotionPackDir === 'function'
     ? Cyclade1OnnxEngine.resolveDefaultPotionPackDir()
@@ -548,10 +649,13 @@ if (cmd === 'mcp' || cmd === 'serve') {
   const summary = {
     ok: !hasErrors,
     mode: apply ? 'apply' : 'dry-run',
+    platform: process.platform,
     cliPath: CLI_PATH,
     nodePath: process.execPath,
     mcpArgs,
     chromium: chrome,
+    browserBrand: chromeInfo.brand,
+    ...(chromeInfo.error ? { chromiumError: chromeInfo.error } : {}),
     modelPath: onnxPath,
     potionPackDir: potionDir,
     detectedClients: detected.map((c) => ({
@@ -569,7 +673,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
     console.log(JSON.stringify(summary, null, 2));
   } else {
     console.log(`Cyclade Init (${apply ? 'APPLY' : 'DRY-RUN preview — pass --apply to write configs'})`);
-    console.log(`  Chromium : ${chrome || 'NOT FOUND'}`);
+    console.log(`  Chromium : ${chrome ? `${chrome} (${chromeInfo.brandLabel})` : chromeInfo.error ? `ERROR — ${chromeInfo.error}` : 'NOT FOUND (install Chrome/Chromium/Edge or set CYCLADE_CHROMIUM_PATH)'}`);
     console.log(`  Cyclade-1: ${onnxPath || `NOT FOUND (run "${CLI_CMD} pull")`}`);
     console.log(`  Potion101: ${potionDir || `NOT FOUND (run "${CLI_CMD} pull")`}`);
     if (mcpArgs.length > 0) console.log(`  MCP flags: ${mcpArgs.join(' ')}`);
@@ -722,8 +826,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
   }
   const hygieneBeforeSmoke = normalizeHygieneScan(inspectStaleResourcesSafe());
 
-  let chrome = null;
-  try { chrome = findChromiumBinary(); } catch {}
+  const chromeInfo = probeChromiumBinary();
+  const chrome = chromeInfo.path;
   const onnxPath = Cyclade1OnnxEngine.resolveDefaultModelPath();
   const potionPackDir = typeof Cyclade1OnnxEngine.resolveDefaultPotionPackDir === 'function'
     ? Cyclade1OnnxEngine.resolveDefaultPotionPackDir()
@@ -737,7 +841,12 @@ if (cmd === 'mcp' || cmd === 'serve') {
   if (!onnxPath || !chrome) {
     const out = {
       ok: false,
+      platform: process.platform,
+      arch: process.arch,
       chromium: chrome,
+      browserBrand: chromeInfo.brand,
+      browserLabel: chromeInfo.brandLabel,
+      ...(chromeInfo.error ? { chromiumError: chromeInfo.error } : {}),
       onnxPath,
       potionPackDir,
       webmcp: { ...regStats, overlays: overlayCount },
@@ -746,7 +855,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
     };
     if (jsonOut) console.log(JSON.stringify(out, null, 2));
     else {
-      console.log(`Chromium : ${chrome || 'NOT FOUND (install Chrome/Chromium or set CYCLADE_CHROMIUM_PATH)'}`);
+      console.log(`Platform : ${process.platform}/${process.arch}`);
+      console.log(`Chromium : ${chrome ? `${chrome} (${chromeInfo.brandLabel})` : chromeInfo.error ? `UNSUPPORTED/ERROR — ${chromeInfo.error}` : 'NOT FOUND (install Chrome/Chromium/Edge or set CYCLADE_CHROMIUM_PATH; Firefox/Safari are unsupported)'}`);
       console.log(`Cyclade-1: ${onnxPath || `NOT FOUND (run "${CLI_CMD} pull")`}`);
       console.log(`Potion101: ${potionPackDir || `NOT FOUND (run "${CLI_CMD} pull")`}`);
       console.log(`Hygiene  : ${hygieneBeforeSmoke.orphanPids.length} orphan Chrome PID(s), ${hygieneBeforeSmoke.staleDirs.length} stale temp dir(s) (${hygieneBeforeSmoke.totalMb.toFixed(2)} MB)`);
@@ -796,7 +906,11 @@ if (cmd === 'mcp' || cmd === 'serve') {
     const obs = await pg.observe();
     const report = {
       ok: obs.world.inferMs > 0 && obs.world.nodes.length > 0 && potionLoaded,
+      platform: process.platform,
+      arch: process.arch,
       chromium: chrome,
+      browserBrand: chromeInfo.brand,
+      browserLabel: chromeInfo.brandLabel,
       onnxPath,
       onnxSizeMb: Number((onnxBytes / 1048576).toFixed(2)),
       onnxSha256: onnxSha,
@@ -821,7 +935,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
       console.log(JSON.stringify(report, null, 2));
     } else {
       const mTag = manifestVerified === true ? ', manifest OK' : manifestVerified === false ? ', manifest MISMATCH' : '';
-      console.log(`Chromium : ${chrome}`);
+      console.log(`Platform : ${process.platform}/${process.arch}`);
+      console.log(`Chromium : ${chrome} (${chromeInfo.brandLabel})`);
       console.log(`Cyclade-1: ${onnxPath} (${report.onnxSizeMb.toFixed(2)} MB, sha256=${onnxSha.slice(0, 16)}...${mTag})`);
       console.log(`Loaded   : ${loadMs} ms`);
       console.log(`Potion101: ${potionLoaded ? `LOADED (${potionPackDir || 'default'})` : `FALLBACK-HASH (${potionPackDir || 'pack not found'})`}`);
@@ -843,11 +958,16 @@ if (cmd === 'mcp' || cmd === 'serve') {
     await new Promise((resolve) => smokeServer.close(() => resolve()));
   }
 } else if (cmd === 'observe') {
-  validateSubcommandFlags(subArgs, ['--allow-localhost', '--json'], ['--viewport', '--locale', '--timezone'], 'observe');
-  const pos = extractPositionals(subArgs, ['--viewport', '--locale', '--timezone']);
+  validateSubcommandFlags(
+    subArgs,
+    ['--allow-localhost', '--allow-private-network', '--ignore-https-errors', '--json'],
+    ['--viewport', '--locale', '--timezone', '--allow-private-origins'],
+    'observe',
+  );
+  const pos = extractPositionals(subArgs, ['--viewport', '--locale', '--timezone', '--allow-private-origins']);
   const url = pos[0];
   if (!url) {
-    console.error(`Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--viewport WxH] [--locale <tag>] [--timezone <tz>] [--json]`);
+    console.error(`Usage: ${CLI_CMD} observe <http(s)://...> [--allow-localhost] [--allow-private-network] [--allow-private-origins <csv>] [--ignore-https-errors] [--viewport WxH] [--locale <tag>] [--timezone <tz>] [--json]`);
     process.exit(1);
   }
   if (!/^https?:\/\//i.test(url)) {
@@ -871,14 +991,21 @@ if (cmd === 'mcp' || cmd === 'serve') {
   const locale = flag('--locale', '').trim() || undefined;
   const timezoneId = flag('--timezone', '').trim() || undefined;
   const allowLocalhost = argv.includes('--allow-localhost');
+  const allowPrivateNetwork = argv.includes('--allow-private-network') || isTruthyEnv(process.env.CYCLADE_ALLOW_PRIVATE_NETWORK);
+  const allowedPrivateOrigins = parsePrivateOriginsList(
+    flag('--allow-private-origins', process.env.CYCLADE_ALLOWED_PRIVATE_ORIGINS || ''),
+  );
+  const ignoreHTTPSErrors = argv.includes('--ignore-https-errors') || isTruthyEnv(process.env.CYCLADE_IGNORE_HTTPS_ERRORS);
   try {
-    await assertSafeNavigationUrlWithDns(url, '', allowLocalhost);
+    await assertSafeNavigationUrlWithDns(url, '', allowLocalhost, {
+      blockedLoopbackPorts: new Set([9222, 9229]),
+      ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`ERROR (observe): ${msg}`);
-    if (!allowLocalhost && isLoopbackLikeUrl(url) && /ssrf|loopback|private|blocked|origin/i.test(msg)) {
-      console.error('Hint: loopback URLs are blocked by default — pass --allow-localhost to observe localhost.');
-    }
+    printSsrfAndTlsHints(msg, url, { allowLocalhost, allowPrivateNetwork, allowedPrivateOrigins, ignoreHTTPSErrors, actionLabel: 'observe' });
     process.exit(1);
   }
   let browser = null;
@@ -886,11 +1013,19 @@ if (cmd === 'mcp' || cmd === 'serve') {
     browser = await CycladeBrowser.launch({
       headless: true,
       allowLocalhost,
+      ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+      ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
       ...(viewport ? { viewport } : {}),
       ...(locale ? { locale } : {}),
       ...(timezoneId ? { timezoneId } : {}),
     });
-    const pg = await browser.newPage(viewport ? { width: viewport.width, height: viewport.height } : {});
+    const pg = await browser.newPage({
+      ...(viewport ? { width: viewport.width, height: viewport.height } : {}),
+      ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+      ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+    });
     const res = await pg.goto(url);
     if (jsonOut) {
       console.log(JSON.stringify({
@@ -919,20 +1054,24 @@ if (cmd === 'mcp' || cmd === 'serve') {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`ERROR (observe): ${msg}`);
     if (/model|onnx/i.test(msg)) console.error(`Hint: run "${CLI_CMD} pull" then "${CLI_CMD} doctor".`);
-    else if (/chrome|chromium/i.test(msg)) console.error('Hint: install Chrome/Chromium or set CYCLADE_CHROMIUM_PATH.');
-    else if (!argv.includes('--allow-localhost') && isLoopbackLikeUrl(url) && /ssrf|loopback|private|blocked|origin/i.test(msg)) {
-      console.error('Hint: loopback URLs are blocked by default — pass --allow-localhost to observe localhost.');
-    }
+    else if (/firefox|safari|unsupported browser/i.test(msg)) console.error('Hint: Cyclade requires a Chromium-based browser (Chrome, Chromium, Microsoft Edge, or Brave).');
+    else if (/chrome|chromium|edge/i.test(msg)) console.error('Hint: install Chrome/Chromium/Edge or set CYCLADE_CHROMIUM_PATH.');
+    else printSsrfAndTlsHints(msg, url, { allowLocalhost, allowPrivateNetwork, allowedPrivateOrigins, ignoreHTTPSErrors, actionLabel: 'observe' });
     process.exitCode = 1;
   } finally {
     if (browser) await browser.close().catch(() => {});
   }
 } else if (cmd === 'peek') {
-  validateSubcommandFlags(subArgs, ['--allow-localhost'], ['--profile', '--timeout'], 'peek');
-  const pos = extractPositionals(subArgs, ['--profile', '--timeout']);
+  validateSubcommandFlags(
+    subArgs,
+    ['--allow-localhost', '--allow-private-network', '--ignore-https-errors'],
+    ['--profile', '--timeout', '--allow-private-origins'],
+    'peek',
+  );
+  const pos = extractPositionals(subArgs, ['--profile', '--timeout', '--allow-private-origins']);
   const url = pos[0];
   if (!url) {
-    console.error(`Usage: ${CLI_CMD} peek <http(s)://...> [--profile <dir>] [--allow-localhost] [--timeout <sec>]`);
+    console.error(`Usage: ${CLI_CMD} peek <http(s)://...> [--profile <dir>] [--allow-localhost] [--allow-private-network] [--allow-private-origins <csv>] [--ignore-https-errors] [--timeout <sec>]`);
     process.exit(1);
   }
   if (!/^https?:\/\//i.test(url)) {
@@ -942,6 +1081,11 @@ if (cmd === 'mcp' || cmd === 'serve') {
   const profileDir = flag('--profile', '').trim();
   const timeoutSec = parseBoundedNumberFlag('--timeout', 5, 600, 'peek') ?? 180;
   const allowLocalhost = argv.includes('--allow-localhost');
+  const allowPrivateNetwork = argv.includes('--allow-private-network') || isTruthyEnv(process.env.CYCLADE_ALLOW_PRIVATE_NETWORK);
+  const allowedPrivateOrigins = parsePrivateOriginsList(
+    flag('--allow-private-origins', process.env.CYCLADE_ALLOWED_PRIVATE_ORIGINS || ''),
+  );
+  const ignoreHTTPSErrors = argv.includes('--ignore-https-errors') || isTruthyEnv(process.env.CYCLADE_IGNORE_HTTPS_ERRORS);
   const abortCtrl = new AbortController();
   let browser = null;
   const onSig = (code) => {
@@ -957,11 +1101,17 @@ if (cmd === 'mcp' || cmd === 'serve') {
   };
   process.on('SIGINT', () => onSig(130));
   process.on('SIGTERM', () => onSig(143));
-  process.on('SIGHUP', () => onSig(129));
+  if (process.platform !== 'win32') {
+    process.on('SIGHUP', () => onSig(129));
+  } else {
+    try { process.on('SIGBREAK', () => onSig(130)); } catch {}
+  }
 
   try {
     await assertSafeNavigationUrlWithDns(url, '', allowLocalhost, {
       blockedLoopbackPorts: new Set([9222, 9229]),
+      ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
     });
     const chromeBinary = findChromiumBinary();
     if (profileDir) {
@@ -974,12 +1124,23 @@ if (cmd === 'mcp' || cmd === 'serve') {
         url,
         timeoutMs: timeoutSec * 1000,
         signal: abortCtrl.signal,
+        ignoreHTTPSErrors,
       });
       console.log(JSON.stringify(res, null, 2));
       process.exit(0);
     }
-    browser = await CycladeBrowser.launch({ headless: true, allowLocalhost });
-    const pg = await browser.newPage();
+    browser = await CycladeBrowser.launch({
+      headless: true,
+      allowLocalhost,
+      ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+      ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+    });
+    const pg = await browser.newPage({
+      ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+      ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+    });
     await pg.goto(url);
     console.error(`Opening Cyclade Peek session on ${url} (close window or click "Done" to exit)...`);
     const res = await openPeekSession(pg.cdp, {
@@ -994,9 +1155,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`ERROR (peek): ${msg}`);
-    if (!allowLocalhost && isLoopbackLikeUrl(url) && /ssrf|loopback|private|blocked|origin/i.test(msg)) {
-      console.error('Hint: loopback URLs are blocked by default — pass --allow-localhost to peek localhost.');
-    }
+    printSsrfAndTlsHints(msg, url, { allowLocalhost, allowPrivateNetwork, allowedPrivateOrigins, ignoreHTTPSErrors, actionLabel: 'peek' });
     process.exitCode = 1;
   } finally {
     killAllPeekSessionsSync();
@@ -1046,7 +1205,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
     }
     let doc;
     try {
-      doc = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+      doc = JSON.parse(readUtf8StripBom(targetFile));
     } catch (err) {
       console.error(`ERROR (skills validate): invalid JSON in "${targetFile}" — ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -1159,7 +1318,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
     }
     let doc;
     try {
-      doc = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+      doc = JSON.parse(readUtf8StripBom(targetFile));
     } catch (err) {
       console.error(`ERROR (skills seal): invalid JSON in "${targetFile}" — ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -1196,9 +1355,9 @@ if (cmd === 'mcp' || cmd === 'serve') {
     fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
     const { publicKeyPem, privateKeyPem } = generateWebMcpKeyPair();
     fs.writeFileSync(privPath, privateKeyPem, { encoding: 'utf8', mode: 0o600 });
-    fs.chmodSync(privPath, 0o600);
+    safeChmodSync(privPath, 0o600);
     fs.writeFileSync(pubPath, publicKeyPem, { encoding: 'utf8', mode: 0o644 });
-    fs.chmodSync(pubPath, 0o644);
+    safeChmodSync(pubPath, 0o644);
     const out = {
       ok: true,
       algorithm: 'Ed25519',
@@ -1223,13 +1382,13 @@ if (cmd === 'mcp' || cmd === 'serve') {
       console.error(`ERROR (skills sign): private key file not found: "${keyPath}"`);
       process.exit(1);
     }
-    const privateKeyPem = fs.readFileSync(keyPath, 'utf8');
+    const privateKeyPem = readUtf8StripBom(keyPath);
     const publisher = flag('--publisher', '').trim() || undefined;
     const keyId = flag('--key-id', '').trim() || undefined;
     const meta = { ...(publisher ? { publisher } : {}), ...(keyId ? { keyId } : {}) };
     let doc;
     try {
-      doc = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+      doc = JSON.parse(readUtf8StripBom(targetFile));
     } catch (err) {
       console.error(`ERROR (skills sign): invalid JSON in "${targetFile}" — ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -1313,7 +1472,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
     if (fs.existsSync(target) && fs.statSync(target).isFile()) {
       loadedFromFile = true;
       try {
-        doc = JSON.parse(fs.readFileSync(target, 'utf8'));
+        doc = JSON.parse(readUtf8StripBom(target));
       } catch (err) {
         console.error(`ERROR (skills inspect): invalid JSON in "${target}" — ${err instanceof Error ? err.message : String(err)}`);
         process.exit(1);
@@ -1445,14 +1604,14 @@ if (cmd === 'mcp' || cmd === 'serve') {
 } else if (cmd === 'run') {
   validateSubcommandFlags(
     subArgs,
-    ['--allow-commit', '--confirm-commit', '--allow-localhost', '--allow-unsigned'],
-    ['--tool', '--input', '--trusted-webmcp-keys', '--min-score', '--min-margin'],
+    ['--allow-commit', '--confirm-commit', '--allow-localhost', '--allow-private-network', '--ignore-https-errors', '--allow-unsigned'],
+    ['--tool', '--input', '--trusted-webmcp-keys', '--min-score', '--min-margin', '--allow-private-origins'],
     'run',
   );
-  const pos = extractPositionals(subArgs, ['--tool', '--input', '--trusted-webmcp-keys', '--min-score', '--min-margin']);
+  const pos = extractPositionals(subArgs, ['--tool', '--input', '--trusted-webmcp-keys', '--min-score', '--min-margin', '--allow-private-origins']);
   const target = pos[0];
   if (!target) {
-    console.error(`Usage: ${CLI_CMD} run <file.webmcp|siteId/tool|flowId> [--tool <name>] [--input '{...}'] [--min-score <0.55..0.95>] [--min-margin <0.04..0.40>] [--allow-commit] [--allow-localhost] [--allow-unsigned] [--trusted-webmcp-keys <cyclade-ed25519.pub>]`);
+    console.error(`Usage: ${CLI_CMD} run <file.webmcp|siteId/tool|flowId> [--tool <name>] [--input '{...}'] [--min-score <0.55..0.95>] [--min-margin <0.04..0.40>] [--allow-commit] [--allow-localhost] [--allow-private-network] [--allow-private-origins <csv>] [--ignore-https-errors] [--allow-unsigned] [--trusted-webmcp-keys <cyclade-ed25519.pub>]`);
     process.exit(1);
   }
   const allowUnsigned = argv.includes('--allow-unsigned');
@@ -1468,7 +1627,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
   let resolvedToolName = '';
   if (fs.existsSync(target) && fs.statSync(target).isFile()) {
     try {
-      doc = JSON.parse(fs.readFileSync(target, 'utf8'));
+      doc = JSON.parse(readUtf8StripBom(target));
     } catch (err) {
       console.error(`ERROR (run): invalid JSON in "${target}" — ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -1508,9 +1667,20 @@ if (cmd === 'mcp' || cmd === 'serve') {
     ? false
     : requestedConfirmCommit;
   const allowLocalhost = argv.includes('--allow-localhost');
-  const browser = await CycladeBrowser.launch({ headless: true, allowLocalhost, confirmCommit });
+  const allowPrivateNetwork = argv.includes('--allow-private-network') || isTruthyEnv(process.env.CYCLADE_ALLOW_PRIVATE_NETWORK);
+  const allowedPrivateOrigins = parsePrivateOriginsList(
+    flag('--allow-private-origins', process.env.CYCLADE_ALLOWED_PRIVATE_ORIGINS || ''),
+  );
+  const ignoreHTTPSErrors = argv.includes('--ignore-https-errors') || isTruthyEnv(process.env.CYCLADE_IGNORE_HTTPS_ERRORS);
+  const netOpts = {
+    allowLocalhost,
+    ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+    ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
+    ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+  };
+  const browser = await CycladeBrowser.launch({ headless: true, confirmCommit, ...netOpts });
   try {
-    const pg = await browser.newPage();
+    const pg = await browser.newPage(netOpts);
     let res;
     if (doc.kind === 'flow') {
       res = await executeWebMcpFlow(doc, input, {
@@ -1518,10 +1688,12 @@ if (cmd === 'mcp' || cmd === 'serve') {
         confirmCommit,
         verifyIntegrity: !allowUnsigned,
         ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
-        createPage: () => browser.newPage({ allowLocalhost, confirmCommit }),
+        createPage: () => browser.newPage({ confirmCommit, ...netOpts }),
         replayCtx: {
           page: pg,
           allowLocalhost,
+          ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+          ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
           confirmCommit,
           verifyIntegrity: !allowUnsigned,
           ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
@@ -1544,6 +1716,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
       res = await executeWebMcpTool(doc, toolName, input, {
         page: pg,
         allowLocalhost,
+        ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+        ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
         confirmCommit,
         verifyIntegrity: !allowUnsigned,
         ...(trustedPublicKeys ? { trustedPublicKeys } : {}),
@@ -1570,6 +1744,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
         } else {
           console.error('[cyclade run] Blocked by Hardware Commit Gate — pass --allow-commit explicitly if you intend to authorize irreversible actions.');
         }
+      } else if (res.error) {
+        printSsrfAndTlsHints(res.error, res.url || '', { allowLocalhost, allowPrivateNetwork, allowedPrivateOrigins, ignoreHTTPSErrors, actionLabel: 'run' });
       }
     } else if (Array.isArray(res.warnings) && res.warnings.length > 0) {
       console.error(`[cyclade run] WARNINGS: ${res.warnings.join(' | ')}`);

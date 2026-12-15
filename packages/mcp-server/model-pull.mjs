@@ -30,6 +30,31 @@ export const DEFAULT_MODEL_ARTIFACTS = [
   { relPath: 'potion101_32k/potion101_32k.safetensors', required: false },
 ];
 
+function safeChmodSync(filePath, mode) {
+  if (process.platform === 'win32') return;
+  try {
+    fs.chmodSync(filePath, mode);
+  } catch {
+    /* ignore non-POSIX filesystem permission errors */
+  }
+}
+
+/** Rename with bounded retry on Windows Defender / AV `EPERM`/`EBUSY` transient file locks. */
+async function renameRobust(srcPath, destPath) {
+  const maxAttempts = process.platform === 'win32' ? 6 : 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      fs.renameSync(srcPath, destPath);
+      return;
+    } catch (err) {
+      const code = err && typeof err === 'object' ? err.code : '';
+      const transient = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      if (!transient || attempt === maxAttempts) throw err;
+      await new Promise((r) => setTimeout(r, 80 * attempt));
+    }
+  }
+}
+
 /** Compute hex SHA-256 digest of a local file via streaming (low memory). */
 export async function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
@@ -42,13 +67,24 @@ export async function sha256File(filePath) {
   return hash.digest('hex');
 }
 
+const WINDOWS_RESERVED_SEGMENT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+function trimSurroundingQuotes(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && str[start] === '"') start++;
+  while (end > start && str[end - 1] === '"') end--;
+  return str.slice(start, end);
+}
+
 /** Extract a 64-hex SHA-256 from explicit SHA-256 headers (ignoring opaque CDN/Xet ETags). */
 export function extractSha256FromHeaders(headers) {
   if (!headers || typeof headers.get !== 'function') return null;
   for (const key of ['x-linked-etag', 'x-checksum-sha256']) {
     const raw = headers.get(key);
     if (!raw) continue;
-    const cleaned = raw.replace(/^W\//i, '').replace(/^"+|"+$/g, '').trim().toLowerCase();
+    const withoutWeak = raw.startsWith('W/') || raw.startsWith('w/') ? raw.slice(2) : raw;
+    const cleaned = trimSurroundingQuotes(withoutWeak.trim()).trim().toLowerCase();
     if (/^[0-9a-f]{64}$/.test(cleaned)) return cleaned;
   }
   return null;
@@ -66,10 +102,10 @@ export function isTrustedHfTokenTarget(urlStr) {
   }
 }
 
-/** Validate relative artifact path to prevent directory traversal. */
+/** Validate relative artifact path to prevent directory traversal, Windows drive/ADS injection, and reserved device names. */
 export function assertSafeRelPath(relPath) {
   const raw = String(relPath || '');
-  if (!raw || raw.includes('\0')) {
+  if (!raw || raw.includes('\0') || raw.includes(':')) {
     throw new Error(`Unsafe artifact relative path: "${relPath}"`);
   }
   const slashNorm = raw.replace(/\\/g, '/');
@@ -77,7 +113,17 @@ export function assertSafeRelPath(relPath) {
     throw new Error(`Unsafe artifact relative path: "${relPath}"`);
   }
   const parts = slashNorm.split('/');
-  if (parts.some((seg) => !seg || seg === '.' || seg === '..')) {
+  if (
+    parts.some(
+      (seg) =>
+        !seg ||
+        seg === '.' ||
+        seg === '..' ||
+        seg.endsWith('.') ||
+        seg.endsWith(' ') ||
+        WINDOWS_RESERVED_SEGMENT_RE.test(seg),
+    )
+  ) {
     throw new Error(`Unsafe artifact relative path: "${relPath}"`);
   }
   const norm = path.posix.normalize(slashNorm);
@@ -85,6 +131,17 @@ export function assertSafeRelPath(relPath) {
     throw new Error(`Unsafe artifact relative path: "${relPath}"`);
   }
   return norm;
+}
+
+function resolveContainedArtifactPath(baseDir, relPath) {
+  const safeRel = assertSafeRelPath(relPath);
+  const root = path.resolve(baseDir);
+  const dest = path.resolve(root, safeRel);
+  const rel = path.relative(root, dest);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`Artifact path escapes destination directory: "${relPath}"`);
+  }
+  return dest;
 }
 
 export function buildArtifactUrl({ endpoint = DEFAULT_HF_ENDPOINT, repo = DEFAULT_HF_REPO, revision = DEFAULT_HF_REVISION, relPath }) {
@@ -176,8 +233,8 @@ export async function downloadAndVerifyFile(url, destPath, opts = {}) {
       );
     }
 
-    fs.chmodSync(tmpPath, 0o644);
-    fs.renameSync(tmpPath, destPath);
+    safeChmodSync(tmpPath, 0o644);
+    await renameRobust(tmpPath, destPath);
     return {
       status: 'downloaded',
       path: destPath,
@@ -209,7 +266,7 @@ async function loadArtifactManifest(manifestSource, token = '') {
     if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching manifest ${manifestSource}`);
     raw = await resp.json();
   } else {
-    raw = JSON.parse(fs.readFileSync(manifestSource, 'utf8'));
+    raw = JSON.parse(fs.readFileSync(manifestSource, 'utf8').replace(/^\uFEFF/, ''));
   }
   if (!raw || !Array.isArray(raw.files)) {
     throw new Error('Invalid manifest format: expected { files: [{ path, sha256?, required? }] }');
@@ -254,7 +311,7 @@ export async function verifyLocalModels(modelsDir, opts = {}) {
   const results = [];
   let ok = true;
   for (const item of targets) {
-    const full = path.join(dir, item.relPath);
+    const full = resolveContainedArtifactPath(dir, item.relPath);
     if (!fs.existsSync(full)) {
       if (item.required) ok = false;
       results.push({ relPath: item.relPath, present: false, required: item.required, verified: false });
@@ -289,7 +346,7 @@ export async function buildModelManifest(modelsDir, opts = {}) {
   const dir = path.resolve(modelsDir);
   const files = [];
   for (const item of DEFAULT_MODEL_ARTIFACTS) {
-    const full = path.join(dir, item.relPath);
+    const full = resolveContainedArtifactPath(dir, item.relPath);
     if (!fs.existsSync(full)) {
       if (item.required) {
         throw new Error(`Required model artifact missing for manifest: ${full}`);
@@ -317,7 +374,7 @@ export async function buildModelManifest(modelsDir, opts = {}) {
     const out = path.resolve(opts.outPath);
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, JSON.stringify(manifest, null, 2) + '\n', { encoding: 'utf8', mode: 0o644 });
-    fs.chmodSync(out, 0o644);
+    safeChmodSync(out, 0o644);
   }
   return manifest;
 }
@@ -374,7 +431,7 @@ export async function pullCycladeModels(opts = {}) {
   const plan = artifacts.map((a) => ({
     ...a,
     url: buildArtifactUrl({ endpoint, repo, revision, relPath: a.relPath }),
-    destPath: path.join(modelsDir, a.relPath),
+    destPath: resolveContainedArtifactPath(modelsDir, a.relPath),
   }));
 
   if (dryRun) {
@@ -435,7 +492,7 @@ export async function pullCycladeModels(opts = {}) {
     if (!alreadyIdentical) {
       fs.mkdirSync(modelsDir, { recursive: true });
       fs.writeFileSync(cachedManifest, serialized, { encoding: 'utf8', mode: 0o644 });
-      fs.chmodSync(cachedManifest, 0o644);
+      safeChmodSync(cachedManifest, 0o644);
     }
   }
 

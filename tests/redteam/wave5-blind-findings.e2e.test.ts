@@ -547,7 +547,7 @@ test('Blind Field-Test & Security Hardening Suite (Live E2E)', async (t) => {
         const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
         fs.mkdirSync(tmpHome, { recursive: true });
         if (fs.existsSync(defaultModels)) {
-          fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'));
+          fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
         }
         const mcp = new McpStdioClient(['--allow-localhost', '--allow-webmcp-write'], {
           CYCLADE_HOME: tmpHome,

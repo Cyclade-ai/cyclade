@@ -17,6 +17,7 @@ import {
   WEBMCP_SPEC_VERSION,
   computeWebMcpIntegrity,
   isSensitiveFieldLabel,
+  isValidSiteId,
   sanitizeSecretValue,
   validateWebMcpDocument,
   type SemanticAnchor,
@@ -26,6 +27,7 @@ import {
   type WebMcpExtractSource,
   type WebMcpExtractStep,
   type WebMcpFillFormStep,
+  type WebMcpNavigateStep,
   type WebMcpSiteDocument,
   type WebMcpStep,
   type WebMcpToolDefinition,
@@ -41,6 +43,8 @@ export interface RecordedTraceEntry {
     | 'fill_form'
     | 'search'
     | 'press'
+    | 'scroll'
+    | 'upload'
     | 'back'
     | 'wait'
     | 'dismiss_obstacle'
@@ -62,6 +66,12 @@ export interface RecordedTraceEntry {
   value?: string | number | boolean;
   /** Keyboard key pressed (`kind === 'press'`, e.g. `'/'`, `'Enter'`, `'Escape'`). */
   key?: string;
+  /** Scroll direction (`kind === 'scroll'`). */
+  scrollDirection?: 'up' | 'down' | 'left' | 'right' | 'top' | 'bottom';
+  /** Optional scroll Y offset in pixels (`kind === 'scroll'`). */
+  scrollY?: number;
+  /** Basename(s) recorded by trace-only `'upload'` marker (local file paths are NEVER emitted into `.webmcp`). */
+  uploadFiles?: string[];
   /** Wait duration in milliseconds (`kind === 'wait'`). */
   durationMs?: number;
   /** Optional alias for `durationMs` (`kind === 'wait'`). */
@@ -78,6 +88,8 @@ export interface RecordedTraceEntry {
   noOp?: boolean;
   wasBlockingOverlay?: boolean;
   targetInOverlay?: boolean;
+  /** True when the action revealed a client/server validation error (`ALERT_ERROR` / `ERROR_APPEARED` / HTTP `4xx`). */
+  validationErrorAppeared?: boolean;
   /** Observed Speed 1 fast-path (W3C `document.modelContext` tool or passive read-only JSON GET endpoint). */
   nativeWebMcpTool?: { toolName: string; args?: Record<string, unknown> };
   amontGetEndpoint?: string;
@@ -180,15 +192,62 @@ export interface CompileTraceResult {
   warnings?: string[];
 }
 
+function trimChar(raw: string, ch: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw[start] === ch) start++;
+  while (end > start && raw[end - 1] === ch) end--;
+  return raw.slice(start, end);
+}
+
+function trimTrailingChar(raw: string, ch: string): string {
+  let end = raw.length;
+  while (end > 0 && raw[end - 1] === ch) end--;
+  return raw.slice(0, end);
+}
+
+function trimLeadingNonAlnum(raw: string): string {
+  let start = 0;
+  while (start < raw.length) {
+    const code = raw.charCodeAt(start);
+    const isDigit = code >= 48 && code <= 57;
+    const isLower = code >= 97 && code <= 122;
+    if (isDigit || isLower) break;
+    start++;
+  }
+  return raw.slice(start);
+}
+
 export function deriveSiteIdFromOrigin(originOrUrl: string): string {
   try {
-    const host = new URL(originOrUrl).hostname.toLowerCase().replace(/^www\./, '');
-    if (host === '127.0.0.1' || host === 'localhost') return 'local.dev';
-    const parts = host.split('.').filter(Boolean);
-    if (parts.length >= 2) {
-      return parts.reverse().join('.').replace(/[^a-z0-9._-]/g, '-');
+    const rawHost = new URL(originOrUrl).hostname.toLowerCase();
+    const unbracketed = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+    const withoutWww = unbracketed.startsWith('www.') ? unbracketed.slice(4) : unbracketed;
+    const host = trimTrailingChar(withoutWww, '.');
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1') {
+      return 'local.dev';
     }
-    return host.replace(/[^a-z0-9._-]/g, '-');
+    let candidate = '';
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+      candidate = `ip.${host}`;
+    } else if (host.includes(':')) {
+      const cleanV6 = trimChar(host.replace(/[^a-z0-9]+/g, '-'), '-');
+      candidate = `ipv6.${cleanV6 || 'host'}`;
+    } else {
+      const parts = host.split('.').filter(Boolean);
+      if (parts.length >= 2) {
+        candidate = parts.reverse().join('.').replace(/[^a-z0-9._-]/g, '-');
+      } else {
+        const cleanSingle = trimChar(host.replace(/[^a-z0-9._-]/g, '-'), '.');
+        candidate = isValidSiteId(cleanSingle) ? cleanSingle : `intranet.${trimLeadingNonAlnum(cleanSingle) || 'host'}`;
+      }
+    }
+    candidate = trimTrailingChar(candidate.slice(0, 80), '.');
+    if (!isValidSiteId(candidate)) {
+      const prefixed = trimTrailingChar(`site.${trimLeadingNonAlnum(candidate) || 'host'}`.slice(0, 80), '.');
+      return isValidSiteId(prefixed) ? prefixed : 'web.site';
+    }
+    return candidate;
   } catch {
     return 'web.site';
   }
@@ -303,6 +362,31 @@ function classifyObstacleClick(
   return { isObstacle: false, prefer: 'reject' };
 }
 
+function substituteParamInText(
+  rawText: string,
+  sampleInputs: Record<string, string | number | boolean>,
+  matchedKeys: Set<string>,
+): { templated: string; key: string } | null {
+  if (!rawText || !rawText.trim()) return null;
+  const candidates = Object.entries(sampleInputs)
+    .filter(([k]) => !isSensitiveFieldLabel(k))
+    .map(([k, v]) => [k, String(v).trim()] as const)
+    .filter(([, sv]) => sv.length >= 4 || (sv.length >= 3 && /\d/.test(sv)))
+    .sort((a, b) => b[1].length - a[1].length);
+  for (const [k, sv] of candidates) {
+    const esc = sv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[\\s#:(\\[/"'])(${esc})(?=$|[\\s.,:)\\]/;"'])`, 'i');
+    if (re.test(rawText)) {
+      const templated = rawText.replace(re, `$1{{input.${k}}}`);
+      if (templated !== rawText) {
+        matchedKeys.add(k);
+        return { templated, key: k };
+      }
+    }
+  }
+  return null;
+}
+
 function matchClickLabelToParam(
   label: string,
   anchor: SemanticAnchor,
@@ -310,7 +394,8 @@ function matchClickLabelToParam(
   sampleInputs: Record<string, string | number | boolean>,
   lastFilled: { key: string; rawVal: string; url: string } | null,
   matchedKeys: Set<string>,
-): { key: string; matchMode: 'dynamic_option' | 'dynamic_text'; preferFirstMatch: boolean } | null {
+  filledNumericKeys?: Set<string>,
+): { key: string; matchMode: 'dynamic_option' | 'dynamic_text'; preferFirstMatch: boolean; templateLabel?: string } | null {
   const fLabel = foldCmp(label);
   if (!fLabel) return null;
   const isOverlayOrOption = Boolean(
@@ -319,6 +404,15 @@ function matchClickLabelToParam(
       /^(?:option|menuitem|gridcell|listitem)$/i.test(anchor.roleHint || '') ||
       anchor.role40 === 'FILTER_OPTION',
   );
+  const isPaginationOrTab = Boolean(
+    anchor.role40 === 'PAGINATION' || anchor.role40 === 'BREADCRUMB' || anchor.role40 === 'TAB',
+  );
+  const isNavOrCommitCta = Boolean(
+    entry.commit ||
+      anchor.role40 === 'COMMIT_CTA' ||
+      anchor.role40 === 'NAV_LINK' ||
+      isPaginationOrTab,
+  );
 
   // 1. Exact folded match against explicit sampleInputs (e.g. popular list click "Lyon" or calendar day "23")
   for (const [k, sampleVal] of Object.entries(sampleInputs)) {
@@ -326,8 +420,9 @@ function matchClickLabelToParam(
     const fsv = foldCmp(String(sampleVal));
     if (!fsv) continue;
     if (fLabel === fsv) {
-      matchedKeys.add(k);
       const isShortNum = SHORT_NUMERIC_DAY_RE.test(fsv);
+      if (isShortNum && isPaginationOrTab && filledNumericKeys?.has(k)) continue;
+      matchedKeys.add(k);
       return {
         key: k,
         matchMode: isShortNum ? 'dynamic_text' : isOverlayOrOption ? 'dynamic_option' : 'dynamic_text',
@@ -337,7 +432,7 @@ function matchClickLabelToParam(
   }
 
   // 2. Autocomplete suggestion immediately following a fill on the same URL (e.g. typed "Paris" -> clicked "Paris Gare de Lyon")
-  if (lastFilled && lastFilled.rawVal.trim().length >= 2) {
+  if (lastFilled && lastFilled.rawVal.trim().length >= 2 && !isNavOrCommitCta) {
     const samePage = !lastFilled.url || !entry.url || lastFilled.url === entry.url;
     const fTyped = foldCmp(lastFilled.rawVal);
     if (
@@ -349,6 +444,18 @@ function matchClickLabelToParam(
         fLabel.startsWith(fTyped + '-') ||
         ` ${fLabel} `.includes(` ${fTyped} `))
     ) {
+      // Preserve leading action verbs on non-overlay row CTAs (e.g. "Inspect INV-1002" -> "Inspect {{input.invoice_id}}")
+      if (!isOverlayOrOption && !fLabel.startsWith(fTyped)) {
+        const sub = substituteParamInText(label, { [lastFilled.key]: lastFilled.rawVal }, matchedKeys);
+        if (sub) {
+          return {
+            key: sub.key,
+            matchMode: 'dynamic_text',
+            preferFirstMatch: false,
+            templateLabel: sub.templated,
+          };
+        }
+      }
       matchedKeys.add(lastFilled.key);
       return { key: lastFilled.key, matchMode: 'dynamic_option', preferFirstMatch: true };
     }
@@ -361,6 +468,7 @@ function matchClickLabelToParam(
       const fsv = foldCmp(String(sampleVal));
       if (!fsv) continue;
       if (SHORT_NUMERIC_DAY_RE.test(fsv)) {
+        if (filledNumericKeys?.has(k) || isPaginationOrTab) continue;
         if (!PRICE_OR_METRIC_RE.test(label) && fLabel.length <= 28 && ` ${fLabel} `.includes(` ${fsv} `)) {
           matchedKeys.add(k);
           return { key: k, matchMode: 'dynamic_text', preferFirstMatch: true };
@@ -378,6 +486,17 @@ function matchClickLabelToParam(
         return { key: k, matchMode: 'dynamic_option', preferFirstMatch: true };
       }
     }
+  }
+
+  // 4. Token-bounded substring parameterization for row/card CTAs (e.g. "Inspect INV-1002" -> "Inspect {{input.invoice_id}}")
+  const sub = substituteParamInText(label, sampleInputs, matchedKeys);
+  if (sub) {
+    return {
+      key: sub.key,
+      matchMode: 'dynamic_text',
+      preferFirstMatch: false,
+      templateLabel: sub.templated,
+    };
   }
 
   return null;
@@ -516,19 +635,70 @@ function inferJsonSchemaType(v: unknown): string {
   return 'string';
 }
 
+const TEXT_FIELD_ROLE_FAMILY = new Set([
+  'TEXT_INPUT',
+  'SEARCH_INPUT',
+  'PASSWORD_INPUT',
+  'NUMERIC_CURRENCY_INPUT',
+  'DATE_TIME_INPUT',
+  'COMBOBOX_ASYNC',
+]);
+const BUTTON_CTA_ROLE_FAMILY = new Set(['ACTION_BUTTON', 'PRIMARY_CTA', 'COMMIT_CTA']);
+
+function anchorRoleFamily(anchor: SemanticAnchor): string {
+  const r = anchor.role40 || '';
+  if (TEXT_FIELD_ROLE_FAMILY.has(r)) return 'TEXT_FIELD';
+  if (BUTTON_CTA_ROLE_FAMILY.has(r)) return 'BUTTON_CTA';
+  return r || (anchor.roleHint || '').toLowerCase();
+}
+
 function sameFillTarget(a: SemanticAnchor | undefined, b: SemanticAnchor | undefined): boolean {
   if (!a || !b) return false;
+  const la = foldCmp(a.label);
+  if (!la || la !== foldCmp(b.label)) return false;
   return (
-    foldCmp(a.label) === foldCmp(b.label) &&
-    (a.role40 || '') === (b.role40 || '') &&
+    anchorRoleFamily(a) === anchorRoleFamily(b) &&
+    (a.roleHint || '') === (b.roleHint || '') &&
+    (a.inputKind || '') === (b.inputKind || '') &&
     (a.stableAttrHint || '') === (b.stableAttrHint || '') &&
     (a.siblingIndex ?? -1) === (b.siblingIndex ?? -1)
   );
 }
 
+function getSingleFillAnchor(e: RecordedTraceEntry | undefined): SemanticAnchor | undefined {
+  if (!e) return undefined;
+  if (e.kind === 'fill') return e.anchor;
+  if (e.kind === 'fill_form' && !e.anchor && e.formFields?.length === 1) return e.formFields[0].anchor;
+  return undefined;
+}
+
+function sameClickTarget(a: RecordedTraceEntry, b: RecordedTraceEntry): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'press') return (a.key || '').toLowerCase() === (b.key || '').toLowerCase();
+  if (!a.anchor || !b.anchor) return false;
+  const la = foldCmp(a.anchor.label);
+  if (!la || la !== foldCmp(b.anchor.label)) return false;
+  return (
+    anchorRoleFamily(a.anchor) === anchorRoleFamily(b.anchor) &&
+    (a.anchor.zoneHint || '') === (b.anchor.zoneHint || '') &&
+    (a.anchor.section || '') === (b.anchor.section || '')
+  );
+}
+
+function entryOriginLower(e: RecordedTraceEntry): string {
+  if (e.origin) return e.origin.toLowerCase();
+  if (e.url) {
+    try { return new URL(e.url).origin.toLowerCase(); } catch { return ''; }
+  }
+  return '';
+}
+
 function summarizeStepPreview(st: WebMcpStep): { id: string; kind: string; summary: string } {
   if (st.kind === 'dismiss_obstacles') {
     return { id: st.id, kind: st.kind, summary: `dismiss_obstacles (prefer=${st.prefer ?? 'reject'}, optional)` };
+  }
+  if (st.kind === 'navigate') {
+    return { id: st.id, kind: st.kind, summary: `navigate "${st.url}"` };
   }
   if (st.kind === 'wait') {
     return { id: st.id, kind: st.kind, summary: `wait ${st.ms}ms` };
@@ -599,17 +769,52 @@ export function compileTraceToWebMcp(
   const autoParams = new Map<string, { defaultVal: string | number | boolean; label: string }>();
 
   // 1. Causal Session Scoping & Dead-Branch Pruning
-  // Retain the sequence starting at the LAST `goto` that has follow-up actions.
-  let startIdx = 0;
+  // Find the last `goto` that has follow-up actions, then walk backward across contiguous same-origin
+  // multi-screen progression so 15–30 step multi-URL / popup workflows are preserved while cross-origin
+  // prior browsing or clean restarts on the exact same URL are still scoped out!
+  let anchorGotoIdx = -1;
   for (let i = traceEntries.length - 1; i >= 0; i--) {
     if (traceEntries[i].succeeded && traceEntries[i].kind === 'goto') {
       const hasFollowUp = traceEntries
         .slice(i + 1)
         .some((x) => x.succeeded && x.kind !== 'dismiss_obstacle' && x.kind !== 'goto' && x.kind !== 'back');
       if (hasFollowUp) {
-        startIdx = i;
+        anchorGotoIdx = i;
         break;
       }
+    }
+  }
+  let startIdx = Math.max(0, anchorGotoIdx);
+  if (anchorGotoIdx > 0) {
+    const targetOrigin = entryOriginLower(traceEntries[anchorGotoIdx]);
+    if (targetOrigin) {
+      let curStart = anchorGotoIdx;
+      for (let i = anchorGotoIdx - 1; i >= 0; i--) {
+        const prevOrigin = entryOriginLower(traceEntries[i]);
+        if (prevOrigin && prevOrigin !== targetOrigin) break;
+        if (traceEntries[i].succeeded && traceEntries[i].kind === 'goto') {
+          const between = traceEntries.slice(i + 1, curStart);
+          const hasSubstantiveBetween = between.some(
+            (x) =>
+              x.succeeded &&
+              (x.commit === true ||
+                x.kind === 'extract' ||
+                x.kind === 'webmcp_native' ||
+                x.kind === 'upload' ||
+                (traceEntries[i].url !== traceEntries[curStart].url &&
+                  x.kind !== 'dismiss_obstacle' &&
+                  x.kind !== 'goto' &&
+                  x.kind !== 'back' &&
+                  x.kind !== 'wait')),
+          );
+          if (hasSubstantiveBetween) {
+            curStart = i;
+          } else {
+            break;
+          }
+        }
+      }
+      startIdx = curStart;
     }
   }
   const scopedEntries = traceEntries.slice(startIdx);
@@ -630,7 +835,8 @@ export function compileTraceToWebMcp(
     rawValid.push(e);
   }
 
-  // Cancel out exploratory branches undone by `back()` (when returning to the exact prior URL)
+  // Cancel out purely read-only exploratory branches undone by `back()`, while preserving substantive
+  // branches (containing commits, extracts, native calls, uploads, or submitted forms) and compiling `back`!
   const backPruned: RecordedTraceEntry[] = [];
   for (const e of rawValid) {
     if (e.kind === 'back') {
@@ -644,8 +850,23 @@ export function compileTraceToWebMcp(
         }
       }
       if (rewindIdx >= 0) {
-        prunedSteps += backPruned.length - rewindIdx + 1;
-        backPruned.splice(rewindIdx);
+        const branchSlice = backPruned.slice(rewindIdx);
+        const hasSubstantiveWork = branchSlice.some(
+          (x) =>
+            x.commit === true ||
+            x.kind === 'extract' ||
+            x.kind === 'webmcp_native' ||
+            x.kind === 'upload' ||
+            (x.kind === 'fill_form' && Boolean(x.anchor)),
+        );
+        if (!hasSubstantiveWork) {
+          prunedSteps += backPruned.length - rewindIdx + 1;
+          backPruned.splice(rewindIdx);
+          continue;
+        }
+      }
+      if (e.afterUrl && e.url && e.afterUrl !== e.url) {
+        backPruned.push(e);
       } else {
         prunedSteps++;
       }
@@ -670,12 +891,56 @@ export function compileTraceToWebMcp(
   const candidateEntries = originScopedEntries.length > 0 ? originScopedEntries : backPruned;
   prunedSteps += backPruned.length - candidateEntries.length;
 
+  // Detect failed-validation submit retries (e.g. client validation error or HTTP 422 before fixing form fields
+  // and re-clicking the exact same submit button on the same URL).
+  const validationRetryIndices = new Set<number>();
+  for (let i = 0; i < candidateEntries.length; i++) {
+    const e = candidateEntries[i];
+    const isSubmitLikeAction =
+      e.kind === 'click' ||
+      (e.kind === 'press' && Boolean(e.key && /^(?:enter|return|numpadenter)$/i.test(e.key.trim())));
+    if (!isSubmitLikeAction) continue;
+    if (e.afterUrl && e.url && e.afterUrl !== e.url) continue;
+    if (
+      e.openedOverlay === true ||
+      e.anchor?.causalEffect === 'OPEN_OVERLAY' ||
+      e.anchor?.role40 === 'DISCLOSURE_TOGGLE' ||
+      e.anchor?.role40 === 'TAB' ||
+      e.anchor?.role40 === 'PAGINATION'
+    ) {
+      continue;
+    }
+    let hasInterveningFill = false;
+    let foundLaterSameSubmit = false;
+    for (let k = i + 1; k < candidateEntries.length; k++) {
+      const nxt = candidateEntries[k];
+      if (nxt.kind === 'goto' || nxt.kind === 'back' || nxt.kind === 'extract') break;
+      if (nxt.url && e.url && nxt.url !== e.url) break;
+      if (sameClickTarget(e, nxt)) {
+        if (e.validationErrorAppeared === true || hasInterveningFill) {
+          foundLaterSameSubmit = true;
+        }
+        break;
+      }
+      if (nxt.kind === 'fill' || nxt.kind === 'fill_form') {
+        hasInterveningFill = true;
+      } else if (nxt.kind === 'click' || nxt.kind === 'press') {
+        // Another non-submit click between submits breaks the validation-retry pattern unless `validationErrorAppeared` was explicitly observed
+        if (e.validationErrorAppeared !== true) break;
+      }
+    }
+    if (foundLaterSameSubmit) {
+      validationRetryIndices.add(i);
+    }
+  }
+
   // Backward Causal Dependency Analysis:
   // Any click/press that opens an overlay/modal/palette, triggers NODE_REVEALED / STATE_UNLOCKED,
   // targets a disclosure/tab/trigger, OR immediately precedes an overlay/option/revealed target on the same URL
-  // is marked CAUSALLY REQUIRED and is NEVER pruned!
+  // is marked CAUSALLY REQUIRED and is NEVER pruned (excluding proven validation-error submit retries)!
   const causallyRequired = new Set<number>();
   for (let i = 0; i < candidateEntries.length; i++) {
+    if (validationRetryIndices.has(i)) continue;
     const e = candidateEntries[i];
     if (
       e.openedOverlay === true ||
@@ -699,6 +964,7 @@ export function compileTraceToWebMcp(
     );
     if (targetsOverlay) {
       for (let j = i - 1; j >= 0; j--) {
+        if (validationRetryIndices.has(j)) continue;
         const prev = candidateEntries[j];
         if (prev.kind === 'goto') break;
         if (prev.url && e.url && prev.url !== e.url) break;
@@ -714,6 +980,7 @@ export function compileTraceToWebMcp(
       ((Number(e.durationMs ?? e.ms) || 0) >= 200 || Boolean(e.afterUrl && e.url && e.afterUrl !== e.url))
     ) {
       for (let j = i - 1; j >= 0; j--) {
+        if (validationRetryIndices.has(j)) continue;
         const prev = candidateEntries[j];
         if (prev.kind === 'goto') break;
         if (prev.kind === 'wait') continue;
@@ -725,11 +992,15 @@ export function compileTraceToWebMcp(
     }
   }
 
-  // Filter strictly verified no-op clicks (ONLY when `noOp === true` AND NOT causally required)
-  // and collapse consecutive redundant fills on the exact same input control.
+  // Filter validation-error retries & verified no-op clicks, and coalesce overridden fills
+  // on the exact same input control within the same form turn (including non-consecutive retries!).
   const effectiveEntries: RecordedTraceEntry[] = [];
   for (let i = 0; i < candidateEntries.length; i++) {
     const e = candidateEntries[i];
+    if (validationRetryIndices.has(i)) {
+      prunedSteps++;
+      continue;
+    }
     if (
       (e.kind === 'click' || e.kind === 'press') &&
       e.noOp === true &&
@@ -739,32 +1010,29 @@ export function compileTraceToWebMcp(
       prunedSteps++;
       continue;
     }
-    const prev = effectiveEntries[effectiveEntries.length - 1];
-    if (
-      prev &&
-      e.kind === 'fill_form' &&
-      prev.kind === 'fill_form' &&
-      !e.anchor &&
-      !prev.anchor &&
-      e.formFields?.length === 1 &&
-      prev.formFields?.length === 1 &&
-      e.url === prev.url &&
-      sameFillTarget(prev.formFields[0].anchor, e.formFields[0].anchor)
-    ) {
-      effectiveEntries[effectiveEntries.length - 1] = e;
-      prunedSteps++;
-      continue;
-    }
-    if (
-      prev &&
-      e.kind === 'fill' &&
-      prev.kind === 'fill' &&
-      e.url === prev.url &&
-      sameFillTarget(prev.anchor, e.anchor)
-    ) {
-      effectiveEntries[effectiveEntries.length - 1] = e;
-      prunedSteps++;
-      continue;
+    const curFillAnchor = getSingleFillAnchor(e);
+    if (curFillAnchor) {
+      for (let j = effectiveEntries.length - 1; j >= 0; j--) {
+        const prev = effectiveEntries[j];
+        if (prev.url !== e.url) break;
+        if (
+          prev.kind !== 'fill' &&
+          prev.kind !== 'fill_form' &&
+          prev.kind !== 'wait' &&
+          prev.kind !== 'scroll' &&
+          prev.kind !== 'upload'
+        ) {
+          break;
+        }
+        if (prev.openedOverlay === true || (prev.kind === 'fill_form' && Boolean(prev.anchor))) {
+          break;
+        }
+        const prevFillAnchor = getSingleFillAnchor(prev);
+        if (prevFillAnchor && sameFillTarget(prevFillAnchor, curFillAnchor)) {
+          effectiveEntries.splice(j, 1);
+          prunedSteps++;
+        }
+      }
     }
     effectiveEntries.push(e);
   }
@@ -799,24 +1067,89 @@ export function compileTraceToWebMcp(
   }
 
   // Entry URL = first successful `goto` (or first observed URL), parameterized if matching `sampleInputs`
-  const firstGoto = effectiveEntries.find((e) => e.kind === 'goto' && e.url);
-  const rawEntryUrl = firstGoto?.url || effectiveEntries[0].url;
+  const firstGotoIdx = effectiveEntries.findIndex((e) => e.kind === 'goto' && e.url);
+  const rawEntryUrl = (firstGotoIdx >= 0 ? effectiveEntries[firstGotoIdx].url : '') || effectiveEntries[0].url;
   const entryUrl = parameterizeUrlTemplate(rawEntryUrl, sampleInputs, matchedInputKeys);
 
   // 2. Build declarative `.webmcp` steps + detect `fastPaths`, CMP obstacles, dynamic picks & `commit`
   const steps: WebMcpStep[] = [];
+  const compileWarnings: string[] = [];
   const fastPaths: WebMcpToolFastPaths = { nativeWebMcp: null, amontApi: null };
   let hasCommitGate = false;
   let stepCounter = 1;
   let preferredObstacleMode: 'reject' | 'close' = 'reject';
   let lastFilledParam: { key: string; rawVal: string; url: string } | null = null;
+  const filledNumericParamKeys = new Set<string>();
 
   const willSynthesizeExtract =
-    Boolean(opts.outputKeys && opts.outputKeys.length > 0) && !effectiveEntries.some((x) => x.kind === 'extract');
+    Boolean(normalizedOutputKeys.length > 0) && !effectiveEntries.some((x) => x.kind === 'extract');
 
   for (let ei = 0; ei < effectiveEntries.length; ei++) {
     const e = effectiveEntries[ei];
-    if (e.kind === 'goto') continue;
+    if (e.kind === 'goto') {
+      lastFilledParam = null;
+      if (ei === firstGotoIdx || !e.url) continue;
+      const prevLanded = ei > 0 ? (effectiveEntries[ei - 1].afterUrl || effectiveEntries[ei - 1].url) : '';
+      if (prevLanded && prevLanded === e.url) {
+        prunedSteps++;
+        continue;
+      }
+      const navStep: WebMcpNavigateStep = {
+        id: `step_${stepCounter++}_navigate`,
+        kind: 'navigate',
+        url: parameterizeUrlTemplate(e.url, sampleInputs, matchedInputKeys),
+      };
+      steps.push(navStep);
+      continue;
+    }
+
+    if (e.kind === 'back') {
+      lastFilledParam = null;
+      steps.push({
+        id: `step_${stepCounter++}_back`,
+        kind: 'act',
+        action: 'back',
+      });
+      continue;
+    }
+
+    if (e.kind === 'upload') {
+      prunedSteps++;
+      const targetLbl = e.anchor?.label || (typeof e.value === 'string' && e.value) || 'file input';
+      const filesHint = Array.isArray(e.uploadFiles) && e.uploadFiles.length > 0 ? ` (${e.uploadFiles.join(', ')})` : '';
+      compileWarnings.push(
+        `File upload on "${targetLbl}"${filesHint} was omitted from declarative .webmcp (local file uploads remain SDK-only via page.upload() for Zero-Trust security).`,
+      );
+      continue;
+    }
+
+    if (e.kind === 'scroll') {
+      const hasLaterAction = effectiveEntries
+        .slice(ei + 1)
+        .some((x) => x.kind !== 'goto' && x.kind !== 'wait' && x.kind !== 'scroll');
+      if (!hasLaterAction && !willSynthesizeExtract) {
+        prunedSteps++;
+        continue;
+      }
+      const scrollVal: string | number =
+        typeof e.scrollY === 'number' && Number.isFinite(e.scrollY)
+          ? Math.round(e.scrollY)
+          : e.scrollDirection === 'up' || e.scrollDirection === 'top' || e.scrollDirection === 'bottom'
+            ? e.scrollDirection
+            : 'down';
+      const prevStep = steps[steps.length - 1];
+      if (prevStep && prevStep.kind === 'act' && prevStep.action === 'scroll' && prevStep.value === scrollVal) {
+        prunedSteps++;
+        continue;
+      }
+      steps.push({
+        id: `step_${stepCounter++}_scroll`,
+        kind: 'act',
+        action: 'scroll',
+        value: scrollVal,
+      });
+      continue;
+    }
 
     if (e.kind === 'wait') {
       const rawMs = e.durationMs ?? e.ms;
@@ -857,6 +1190,7 @@ export function compileTraceToWebMcp(
     }
 
     if (e.kind === 'webmcp_native' && e.nativeWebMcpTool) {
+      lastFilledParam = null;
       fastPaths.nativeWebMcp = { toolName: e.nativeWebMcpTool.toolName };
       continue;
     }
@@ -864,6 +1198,7 @@ export function compileTraceToWebMcp(
     if (e.kind === 'press' && e.key) {
       if (e.commit) hasCommitGate = true;
       const isEnter = /^(?:enter|return|numpadenter)$/i.test(e.key.trim());
+      if (isEnter || /^(?:esc|escape)$/i.test(e.key.trim())) lastFilledParam = null;
       const step: WebMcpActStep = {
         id: `step_${stepCounter++}_press`,
         kind: 'act',
@@ -898,8 +1233,36 @@ export function compileTraceToWebMcp(
 
       if (e.commit) hasCommitGate = true;
 
-      // Link dynamic autocomplete suggestion clicks / calendar days / popular picks to `{{input.*}}`
+      // Link dynamic autocomplete suggestion clicks / calendar days / row CTAs (`Inspect INV-1002`) to `{{input.*}}`
       let clickAnchor: SemanticAnchor = { ...e.anchor };
+      // Parameterize `relativeTo.containsText` -> `containsDynamic: "{{input.*}}"` when referencing a sample input!
+      if (clickAnchor.relativeTo?.containsText && !clickAnchor.relativeTo.containsDynamic) {
+        const relTxt = clickAnchor.relativeTo.containsText;
+        let matchedRelKey: string | null = null;
+        const fRel = foldCmp(relTxt);
+        for (const [k, sv] of Object.entries(sampleInputs)) {
+          if (isSensitiveFieldLabel(k)) continue;
+          if (fRel && fRel === foldCmp(String(sv))) {
+            matchedRelKey = k;
+            break;
+          }
+        }
+        if (!matchedRelKey) {
+          const relSub = substituteParamInText(relTxt, sampleInputs, matchedInputKeys);
+          if (relSub) matchedRelKey = relSub.key;
+        }
+        if (matchedRelKey) {
+          matchedInputKeys.add(matchedRelKey);
+          clickAnchor = {
+            ...clickAnchor,
+            relativeTo: {
+              relation: clickAnchor.relativeTo.relation,
+              containsDynamic: `{{input.${matchedRelKey}}}`,
+            },
+          };
+        }
+      }
+
       const dynMatch = matchClickLabelToParam(
         e.anchor.label || '',
         e.anchor,
@@ -907,17 +1270,27 @@ export function compileTraceToWebMcp(
         sampleInputs,
         lastFilledParam,
         matchedInputKeys,
+        filledNumericParamKeys,
       );
       if (dynMatch) {
         const { anchor128: _staleEmbed, ...restAnchor } = clickAnchor;
         void _staleEmbed;
+        const nextLabel = dynMatch.templateLabel ?? `{{input.${dynMatch.key}}}`;
+        const cleanedAliases = Array.isArray(restAnchor.aliases)
+          ? restAnchor.aliases.filter((al) => {
+              const sv = sampleInputs[dynMatch.key];
+              return sv === undefined || !foldCmp(al).includes(foldCmp(String(sv)));
+            })
+          : undefined;
         clickAnchor = {
           ...restAnchor,
-          label: `{{input.${dynMatch.key}}}`,
+          ...(cleanedAliases && cleanedAliases.length > 0 ? { aliases: cleanedAliases } : { aliases: undefined }),
+          label: nextLabel,
           matchMode: dynMatch.matchMode,
           preferFirstMatch: dynMatch.preferFirstMatch,
           ...(dynMatch.matchMode === 'dynamic_option' && !restAnchor.zoneHint ? { zoneHint: 'overlay' } : {}),
         };
+        if (clickAnchor.aliases === undefined) delete clickAnchor.aliases;
       }
 
       const step: WebMcpActStep = {
@@ -929,10 +1302,9 @@ export function compileTraceToWebMcp(
         ...(e.afterTextHint ? { expect: { textContainsAny: [e.afterTextHint.slice(0, 60)] } } : {}),
       };
       steps.push(step);
-      // Clear lastFilledParam after completing an autocomplete selection so it doesn't bleed into unrelated later clicks
-      if (dynMatch && lastFilledParam && dynMatch.key === lastFilledParam.key) {
-        lastFilledParam = null;
-      }
+      // Clear `lastFilledParam` after any click (whether matched or unrelated) so stale search terms
+      // never bleed across 15+ steps into unrelated SPA buttons!
+      lastFilledParam = null;
       continue;
     }
 
@@ -945,7 +1317,15 @@ export function compileTraceToWebMcp(
         autoParams,
       );
       if (p.paramKey) {
-        lastFilledParam = { key: p.paramKey, rawVal: String(e.value ?? ''), url: e.url };
+        const rawStr = String(e.value ?? '');
+        lastFilledParam = { key: p.paramKey, rawVal: rawStr, url: e.url };
+        if (
+          SHORT_NUMERIC_DAY_RE.test(foldCmp(rawStr)) &&
+          e.anchor.role40 !== 'DATE_TIME_INPUT' &&
+          !/date|day|jour|month|mois/i.test(p.paramKey)
+        ) {
+          filledNumericParamKeys.add(p.paramKey);
+        }
       }
       const step: WebMcpActStep = {
         id: `step_${stepCounter++}_${e.kind}`,
@@ -956,6 +1336,7 @@ export function compileTraceToWebMcp(
       };
       steps.push(step);
       if (e.kind === 'search') {
+        lastFilledParam = null;
         steps.push({
           id: `step_${stepCounter++}_submit_search`,
           kind: 'act',
@@ -971,7 +1352,15 @@ export function compileTraceToWebMcp(
       const fields = e.formFields.map((f) => {
         const p = parameterizeValue(f.value, f.anchor.label || f.targetKey, sampleInputs, matchedInputKeys, autoParams);
         if (p.paramKey) {
-          lastFilledParam = { key: p.paramKey, rawVal: String(f.value ?? ''), url: e.url };
+          const rawStr = String(f.value ?? '');
+          lastFilledParam = { key: p.paramKey, rawVal: rawStr, url: e.url };
+          if (
+            SHORT_NUMERIC_DAY_RE.test(foldCmp(rawStr)) &&
+            f.anchor.role40 !== 'DATE_TIME_INPUT' &&
+            !/date|day|jour|month|mois/i.test(p.paramKey)
+          ) {
+            filledNumericParamKeys.add(p.paramKey);
+          }
         }
         return {
           anchor: f.anchor,
@@ -979,6 +1368,7 @@ export function compileTraceToWebMcp(
           ...(f.action ? { action: f.action } : {}),
         };
       });
+      if (e.anchor) lastFilledParam = null;
       const step: WebMcpFillFormStep = {
         id: `step_${stepCounter++}_fill_form`,
         kind: 'fill_form',
@@ -992,6 +1382,7 @@ export function compileTraceToWebMcp(
     }
 
     if (e.kind === 'extract') {
+      lastFilledParam = null;
       if (e.amontGetEndpoint && !fastPaths.amontApi) {
         fastPaths.amontApi = {
           method: 'GET',
@@ -999,13 +1390,15 @@ export function compileTraceToWebMcp(
           collectionIndex: 0,
         };
       }
-      const keys = opts.outputKeys?.length ? opts.outputKeys : (e.extractKeys?.length ? e.extractKeys : ['items']);
+      const keys = normalizedOutputKeys.length > 0 ? normalizedOutputKeys : (e.extractKeys?.length ? e.extractKeys : ['items']);
       const fields: WebMcpExtractStep['fields'] = {};
       for (const k of keys) {
         const sampleVal = e.extractSample?.[k];
         const fFilter = opts.extractFilters?.[k];
+        const explicitRole = effectiveExtractRoles[k];
+        const isMultiGroup = Boolean(explicitRole && MULTI_ROLE_GROUPS.has(explicitRole));
         const inferredParseAs: 'string' | 'number' | 'boolean' | 'array' | 'object' =
-          k === 'items' || Array.isArray(sampleVal)
+          explicitRole || k === 'items' || Array.isArray(sampleVal)
             ? 'array'
             : typeof sampleVal === 'number'
               ? 'number'
@@ -1014,10 +1407,17 @@ export function compileTraceToWebMcp(
                 : sampleVal && typeof sampleVal === 'object'
                   ? 'object'
                   : 'string';
+        const baseSem: WebMcpExtractSource = explicitRole
+          ? {
+              kind: 'semantic',
+              ...(isMultiGroup ? { roleGroup: explicitRole } : { role40: explicitRole }),
+              all: true,
+            }
+          : { kind: 'semantic', label: k };
         fields[k] = {
           sources: [
             { kind: 'amont', amontField: k },
-            applyExtractFilterToSource({ kind: 'semantic', label: k }, fFilter),
+            applyExtractFilterToSource(baseSem, fFilter),
           ],
           parseAs: inferredParseAs,
           ...(fFilter?.minItems !== undefined ? { minItems: fFilter.minItems } : {}),
@@ -1033,7 +1433,6 @@ export function compileTraceToWebMcp(
   }
 
   // Grounded declarative `extract` synthesis when `opts.outputKeys` is provided
-  const compileWarnings: string[] = [];
   const PLURAL_COLLECTION_KEY_RE =
     /^(?:items|results|creators|listings|hotels|products|offers|cards|reviews|articles|posts|entries|records|rows|profiles|users|companies|jobs|flights|events|places|matches|tracks|videos|books|stories|deals|creators_list|repos|repositories|trains|trips|routes|tickets|packages|issues|commits|prs|pull_requests|branches|releases|messages|emails|orders|invoices|contacts|tasks|notes|files|channels|comments|locations|stations|tools|skills)$/i;
   const synthesizedArrayKeys = new Set<string>();
@@ -1234,6 +1633,7 @@ export function compileTraceToWebMcp(
           (s) =>
             s.kind === 'extract' ||
             s.kind === 'wait' ||
+            s.kind === 'navigate' ||
             s.kind === 'dismiss_obstacles' ||
             (s.kind === 'act' && !s.commit) ||
             (s.kind === 'fill_form' && !s.commit && !s.submit),

@@ -18,10 +18,34 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-/** Strip JSONC comments and trailing commas safely (respecting quoted strings). */
+/** Strip optional UTF-8 BOM (`\uFEFF`) added by Windows PowerShell/Notepad editors. */
+function stripBom(raw) {
+  const s = String(raw || '');
+  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s;
+}
+
+/** Serialize a JS string as a valid TOML basic string (escapes Windows backslashes, quotes, control chars). */
+export function tomlBasicString(value) {
+  let out = '"';
+  for (const ch of String(value ?? '')) {
+    const code = ch.charCodeAt(0);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '"') out += '\\"';
+    else if (ch === '\b') out += '\\b';
+    else if (ch === '\t') out += '\\t';
+    else if (ch === '\n') out += '\\n';
+    else if (ch === '\f') out += '\\f';
+    else if (ch === '\r') out += '\\r';
+    else if (code < 0x20 || code === 0x7f) out += `\\u${code.toString(16).padStart(4, '0')}`;
+    else out += ch;
+  }
+  return out + '"';
+}
+
+/** Strip JSONC comments and trailing commas safely (string-aware, O(N), never mutates string literals). */
 export function parseJsonc(rawText) {
-  const src = String(rawText || '');
-  let out = '';
+  const src = stripBom(rawText);
+  let noComments = '';
   let inStr = false;
   let esc = false;
   let i = 0;
@@ -29,7 +53,7 @@ export function parseJsonc(rawText) {
     const ch = src[i];
     const next = src[i + 1];
     if (inStr) {
-      out += ch;
+      noComments += ch;
       if (esc) esc = false;
       else if (ch === '\\') esc = true;
       else if (ch === '"') inStr = false;
@@ -38,7 +62,7 @@ export function parseJsonc(rawText) {
     }
     if (ch === '"') {
       inStr = true;
-      out += ch;
+      noComments += ch;
       i++;
       continue;
     }
@@ -53,55 +77,108 @@ export function parseJsonc(rawText) {
       i += 2;
       continue;
     }
-    out += ch;
+    noComments += ch;
     i++;
   }
-  // Remove trailing commas before } or ]
-  const cleaned = out.replace(/,\s*([}\]])/g, '$1').trim();
-  return cleaned ? JSON.parse(cleaned) : {};
+
+  // String-aware trailing-comma removal (never alters ", }" or ", ]" inside JSON string literals)
+  let cleaned = '';
+  inStr = false;
+  esc = false;
+  for (let k = 0; k < noComments.length; k++) {
+    const ch = noComments[k];
+    if (inStr) {
+      cleaned += ch;
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = k + 1;
+      while (
+        j < noComments.length &&
+        (noComments[j] === ' ' || noComments[j] === '\t' || noComments[j] === '\r' || noComments[j] === '\n')
+      ) {
+        j++;
+      }
+      if (noComments[j] === '}' || noComments[j] === ']') continue;
+    }
+    cleaned += ch;
+  }
+
+  const trimmed = cleaned.trim();
+  return trimmed ? JSON.parse(trimmed) : {};
 }
 
 function isTomlConfigured(raw, format) {
+  const norm = stripBom(raw).replace(/\r\n/g, '\n');
   if (format === 'toml-table') {
-    return /^\s*\[mcp_servers\.cyclade\]\s*$/m.test(raw);
+    return /^[ \t]*\[mcp_servers\.cyclade\][ \t]*$/m.test(norm);
   }
-  return /^\s*\[\[mcp_servers\]\][\s\S]{0,200}?\bname\s*=\s*["']cyclade["']/m.test(raw);
+  const lines = norm.split('\n');
+  let inMcpArrayEntry = false;
+  for (const line of lines) {
+    if (/^[ \t]*\[\[mcp_servers\]\][ \t]*(?:#.*)?$/.test(line)) {
+      inMcpArrayEntry = true;
+      continue;
+    }
+    if (/^[ \t]*\[/.test(line)) {
+      inMcpArrayEntry = false;
+      continue;
+    }
+    if (inMcpArrayEntry && /^[ \t]*name[ \t]*=[ \t]*["']cyclade["'][ \t]*(?:#.*)?$/.test(line)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-export function getAiClientMatrix(homeDir = os.homedir()) {
+export function getAiClientMatrix(homeDir = os.homedir(), opts = {}) {
+  const platform = opts?.platform || process.platform;
+  const isMac = platform === 'darwin';
+  const isWin = platform === 'win32';
+  const p = opts?.platform ? (isWin ? path.win32 : path.posix) : path;
   const home = homeDir;
-  const isMac = process.platform === 'darwin';
-  const isWin = process.platform === 'win32';
-  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const usingDefaultHome = !opts?.platform && homeDir === os.homedir();
+  const appData =
+    typeof opts?.appData === 'string' && opts.appData.trim()
+      ? opts.appData.trim()
+      : (isWin && usingDefaultHome && process.env.APPDATA ? process.env.APPDATA : p.join(home, 'AppData', 'Roaming'));
 
   const claudeDesktopPath = isMac
-    ? path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json')
+    ? p.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json')
     : isWin
-      ? path.join(appData, 'Claude', 'claude_desktop_config.json')
-      : path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
+      ? p.join(appData, 'Claude', 'claude_desktop_config.json')
+      : p.join(home, '.config', 'Claude', 'claude_desktop_config.json');
 
   const vsCodeMcpPath = isMac
-    ? path.join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json')
+    ? p.join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json')
     : isWin
-      ? path.join(appData, 'Code', 'User', 'mcp.json')
-      : path.join(home, '.config', 'Code', 'User', 'mcp.json');
+      ? p.join(appData, 'Code', 'User', 'mcp.json')
+      : p.join(home, '.config', 'Code', 'User', 'mcp.json');
 
   return [
-    { id: 'claude-desktop', name: 'Claude Desktop', format: 'json', rootKey: 'mcpServers', configPath: claudeDesktopPath, detectDir: path.dirname(claudeDesktopPath) },
-    { id: 'claude-code', name: 'Claude Code', format: 'json', rootKey: 'mcpServers', configPath: path.join(home, '.claude.json'), detectDir: path.join(home, '.claude') },
-    { id: 'antigravity', name: 'Antigravity (AGY)', format: 'json', rootKey: 'mcpServers', configPath: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), detectDir: path.join(home, '.gemini', 'antigravity') },
-    { id: 'gemini-cli', name: 'Gemini CLI', format: 'json', rootKey: 'mcpServers', configPath: path.join(home, '.gemini', 'settings.json'), detectDir: path.join(home, '.gemini') },
-    { id: 'cursor', name: 'Cursor', format: 'json', rootKey: 'mcpServers', configPath: path.join(home, '.cursor', 'mcp.json'), detectDir: path.join(home, '.cursor') },
-    { id: 'windsurf', name: 'Windsurf', format: 'json', rootKey: 'mcpServers', configPath: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), detectDir: path.join(home, '.codeium', 'windsurf') },
-    { id: 'vscode-copilot', name: 'VS Code / Copilot', format: 'json', rootKey: 'servers', entryType: 'stdio', configPath: vsCodeMcpPath, detectDir: path.dirname(vsCodeMcpPath) },
-    { id: 'codex-cli', name: 'OpenAI Codex CLI', format: 'toml-table', configPath: path.join(home, '.codex', 'config.toml'), detectDir: path.join(home, '.codex') },
-    { id: 'mistral-vibe', name: 'Mistral Vibe CLI', format: 'toml-array', configPath: path.join(home, '.vibe', 'config.toml'), detectDir: path.join(home, '.vibe') },
+    { id: 'claude-desktop', name: 'Claude Desktop', format: 'json', rootKey: 'mcpServers', configPath: claudeDesktopPath, detectDir: p.dirname(claudeDesktopPath) },
+    { id: 'claude-code', name: 'Claude Code', format: 'json', rootKey: 'mcpServers', configPath: p.join(home, '.claude.json'), detectDir: p.join(home, '.claude') },
+    { id: 'antigravity', name: 'Antigravity (AGY)', format: 'json', rootKey: 'mcpServers', configPath: p.join(home, '.gemini', 'antigravity', 'mcp_config.json'), detectDir: p.join(home, '.gemini', 'antigravity') },
+    { id: 'gemini-cli', name: 'Gemini CLI', format: 'json', rootKey: 'mcpServers', configPath: p.join(home, '.gemini', 'settings.json'), detectDir: p.join(home, '.gemini') },
+    { id: 'cursor', name: 'Cursor', format: 'json', rootKey: 'mcpServers', configPath: p.join(home, '.cursor', 'mcp.json'), detectDir: p.join(home, '.cursor') },
+    { id: 'windsurf', name: 'Windsurf', format: 'json', rootKey: 'mcpServers', configPath: p.join(home, '.codeium', 'windsurf', 'mcp_config.json'), detectDir: p.join(home, '.codeium', 'windsurf') },
+    { id: 'vscode-copilot', name: 'VS Code / Copilot', format: 'json', rootKey: 'servers', entryType: 'stdio', configPath: vsCodeMcpPath, detectDir: p.dirname(vsCodeMcpPath) },
+    { id: 'codex-cli', name: 'OpenAI Codex CLI', format: 'toml-table', configPath: p.join(home, '.codex', 'config.toml'), detectDir: p.join(home, '.codex') },
+    { id: 'mistral-vibe', name: 'Mistral Vibe CLI', format: 'toml-array', configPath: p.join(home, '.vibe', 'config.toml'), detectDir: p.join(home, '.vibe') },
   ];
 }
 
 export function detectInstalledAiClients(opts = {}) {
   const homeDir = opts?.homeDir || os.homedir();
-  return getAiClientMatrix(homeDir).map((c) => {
+  return getAiClientMatrix(homeDir, opts).map((c) => {
     const installed = fs.existsSync(c.configPath) || fs.existsSync(c.detectDir);
     let configured = false;
     let parseError = null;
@@ -120,17 +197,22 @@ export function detectInstalledAiClients(opts = {}) {
   });
 }
 
-function buildCommandEntry(client, { nodePath, cliPath, cycladeHome, mcpArgs = [] }) {
+function buildCommandEntry(client, { nodePath, cliPath, cycladeHome, mcpArgs = [], platform = process.platform }) {
+  const isWin = platform === 'win32';
   const isEphemeralNpx = /[\\/]_npx[\\/]/.test(String(cliPath || ''));
   const extra = Array.isArray(mcpArgs) ? mcpArgs.filter((a) => typeof a === 'string' && a.length > 0) : [];
-  const command = isEphemeralNpx ? 'npx' : nodePath;
-  const args = isEphemeralNpx ? ['-y', '@cyclade/mcp', 'mcp', ...extra] : [cliPath, 'mcp', ...extra];
+  // On Windows, GUI MCP clients (Claude Desktop, Cursor, VS Code) spawn without a shell — bare `npx` fails
+  // with ENOENT because npm ships `npx.cmd`. Wrap ephemeral npx invocations via `cmd /c npx ...`.
+  const command = isEphemeralNpx ? (isWin ? 'cmd' : 'npx') : nodePath;
+  const args = isEphemeralNpx
+    ? (isWin ? ['/c', 'npx', '-y', '@cyclade/mcp', 'mcp', ...extra] : ['-y', '@cyclade/mcp', 'mcp', ...extra])
+    : [cliPath, 'mcp', ...extra];
   const envBlock = cycladeHome ? { env: { CYCLADE_HOME: cycladeHome } } : {};
   return client.entryType ? { type: client.entryType, command, args, ...envBlock } : { command, args, ...envBlock };
 }
 
-export function configureAiClient(client, { nodePath, cliPath, apply = false, cycladeHome, mcpArgs = [] }) {
-  const entry = buildCommandEntry(client, { nodePath, cliPath, cycladeHome, mcpArgs });
+export function configureAiClient(client, { nodePath, cliPath, apply = false, cycladeHome, mcpArgs = [], platform = process.platform }) {
+  const entry = buildCommandEntry(client, { nodePath, cliPath, cycladeHome, mcpArgs, platform });
   const existed = fs.existsSync(client.configPath);
   const existing = existed ? fs.readFileSync(client.configPath, 'utf8') : '';
 
@@ -190,21 +272,22 @@ export function configureAiClient(client, { nodePath, cliPath, apply = false, cy
   }
 
   // TOML (Codex CLI / Mistral Vibe)
-  if (isTomlConfigured(existing, client.format)) {
+  const cleanExistingToml = stripBom(existing);
+  if (isTomlConfigured(cleanExistingToml, client.format)) {
     return { id: client.id, name: client.name, configPath: client.configPath, backupPath: null, action: 'already_present' };
   }
   const backupPath = makeBackup();
-  const argsToml = entry.args.map((a) => JSON.stringify(a)).join(', ');
+  const argsToml = entry.args.map((a) => tomlBasicString(a)).join(', ');
   const envToml =
     cycladeHome && client.format === 'toml-table'
-      ? `\n[mcp_servers.cyclade.env]\nCYCLADE_HOME = ${JSON.stringify(cycladeHome)}\n`
+      ? `\n[mcp_servers.cyclade.env]\nCYCLADE_HOME = ${tomlBasicString(cycladeHome)}\n`
       : cycladeHome
-        ? `env = { CYCLADE_HOME = ${JSON.stringify(cycladeHome)} }\n`
+        ? `env = { CYCLADE_HOME = ${tomlBasicString(cycladeHome)} }\n`
         : '';
   const block =
     client.format === 'toml-table'
-      ? `\n[mcp_servers.cyclade]\ncommand = ${JSON.stringify(entry.command)}\nargs = [${argsToml}]\n${envToml}`
-      : `\n[[mcp_servers]]\nname = "cyclade"\ncommand = ${JSON.stringify(entry.command)}\nargs = [${argsToml}]\n${envToml}`;
-  fs.writeFileSync(client.configPath, (existing ? existing.trimEnd() + '\n' : '') + block, 'utf8');
+      ? `\n[mcp_servers.cyclade]\ncommand = ${tomlBasicString(entry.command)}\nargs = [${argsToml}]\n${envToml}`
+      : `\n[[mcp_servers]]\nname = "cyclade"\ncommand = ${tomlBasicString(entry.command)}\nargs = [${argsToml}]\n${envToml}`;
+  fs.writeFileSync(client.configPath, (cleanExistingToml ? cleanExistingToml.trimEnd() + '\n' : '') + block, 'utf8');
   return { id: client.id, name: client.name, configPath: client.configPath, backupPath, action: 'written' };
 }

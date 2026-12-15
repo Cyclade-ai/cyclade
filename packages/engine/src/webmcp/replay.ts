@@ -31,7 +31,7 @@ import {
   type WebMcpSiteDocument,
   type WebMcpStep,
 } from './schema';
-import { assertSafeNavigationUrl } from '../browser/security';
+import { assertSafeNavigationUrl, type NavigationGuardOptions } from '../browser/security';
 
 export interface WebMcpReplayContext {
   page: CycladePage;
@@ -39,6 +39,12 @@ export interface WebMcpReplayContext {
   /** When `false` (e.g. a flow declaring `permissions.allowCommit: false`), unconditionally blocks all Commit Gates without invoking `onCommitGate` or honoring `confirmCommit`. */
   allowCommit?: boolean;
   allowLocalhost?: boolean;
+  /** Opt-in to allow corporate/private intranet targets (inherited from `page.getNavigationSecurityPolicy()` when omitted). */
+  allowPrivateNetwork?: boolean;
+  /** Fine-grained corporate intranet allowlist (inherited from `page.getNavigationSecurityPolicy()` when omitted). */
+  allowedPrivateOrigins?: readonly string[];
+  /** Self-signed corporate TLS opt-in (inherited from `page.getNavigationSecurityPolicy()` when omitted). */
+  ignoreHTTPSErrors?: boolean;
   /** Verify SHA-256 `doc.integrity` fail-closed (default `true`; pass `false` explicitly for unsigned in-memory fixtures). */
   verifyIntegrity?: boolean;
   /** Optional trusted Ed25519 publisher public keys (PEM); when non-empty, require a valid signature. */
@@ -88,6 +94,13 @@ export interface WebMcpExecutionResult {
   error?: string;
 }
 
+const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+function safeOwnProp<T>(obj: Record<string, T>, key: string): T | undefined {
+  if (FORBIDDEN_PATH_KEYS.has(key)) return undefined;
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function interpolateTemplate(
   raw: unknown,
   args: Record<string, unknown>,
@@ -97,11 +110,11 @@ function interpolateTemplate(
   const fullRe = /^\{\{\s*(input|secret)[.:]([a-zA-Z0-9_.-]+)\s*\}\}$/;
   const fm = fullRe.exec(raw.trim());
   if (fm) {
-    if (fm[1] === 'secret') return secrets[fm[2]] ?? '';
-    return args[fm[2]] ?? '';
+    if (fm[1] === 'secret') return safeOwnProp(secrets, fm[2]) ?? '';
+    return safeOwnProp(args, fm[2]) ?? '';
   }
   return raw.replace(/\{\{\s*(input|secret)[.:]([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, kind, key) => {
-    const v = kind === 'secret' ? secrets[key] : args[key];
+    const v = kind === 'secret' ? safeOwnProp(secrets, key) : safeOwnProp(args, key);
     return v === undefined || v === null ? '' : String(v);
   });
 }
@@ -116,7 +129,7 @@ function interpolateUrlTemplate(
     return String(interpolateTemplate(rawUrl, args, secrets));
   }
   return rawUrl.replace(/\{\{\s*(input|secret)[.:]([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, kind, key) => {
-    const v = kind === 'secret' ? secrets[key] : args[key];
+    const v = kind === 'secret' ? safeOwnProp(secrets, key) : safeOwnProp(args, key);
     if (v === undefined || v === null) return '';
     return encodeURIComponent(String(v));
   });
@@ -139,8 +152,9 @@ async function resolveSecrets(
     }
   };
   for (const r of roots) scan(r);
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const a of aliases) {
+    if (FORBIDDEN_PATH_KEYS.has(a)) continue;
     const v = resolver ? await resolver(a) : null;
     if (v === null || v === undefined) {
       throw new Error(`Required secret "{{secret:${a}}}" not found in local secret resolver.`);
@@ -149,8 +163,6 @@ async function resolveSecrets(
   }
   return out;
 }
-
-const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 
 function getByDotPath(root: unknown, fieldPath: string): unknown {
   if (!fieldPath) return root;
@@ -320,6 +332,7 @@ function runExtractStep(
   const failedRequiredFields: string[] = [];
 
   for (const [fieldName, spec] of Object.entries(step.fields)) {
+    if (FORBIDDEN_PATH_KEYS.has(fieldName)) continue;
     let val: unknown = undefined;
     for (const src of spec.sources) {
       if (src.kind === 'page_meta') {
@@ -639,6 +652,7 @@ function redactReplaySecretsInValue(val: unknown, secretValues: readonly string[
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
       if (FORBIDDEN_REDACT_KEYS.has(k)) continue;
       const safeKey = redactReplaySecretsInString(k, secretValues);
+      if (FORBIDDEN_REDACT_KEYS.has(safeKey)) continue;
       out[safeKey] = redactReplaySecretsInValue(v, secretValues, depth + 1);
     }
     return out;
@@ -998,19 +1012,55 @@ export async function executeWebMcpTool(
     activeOverlay = ov;
   }
 
-  const args: Record<string, unknown> = { ...(rawArgs || {}) };
+  const args: Record<string, unknown> = {};
+  if (rawArgs && typeof rawArgs === 'object') {
+    for (const [rk, rv] of Object.entries(rawArgs)) {
+      if (FORBIDDEN_PATH_KEYS.has(rk)) continue;
+      args[rk] = rv;
+    }
+  }
   const schemaProps = (tool.inputSchema as { properties?: Record<string, { default?: unknown }> } | undefined)?.properties;
   if (schemaProps && typeof schemaProps === 'object') {
     for (const [pk, pv] of Object.entries(schemaProps)) {
-      if (args[pk] === undefined && pv && pv.default !== undefined) args[pk] = pv.default;
+      if (FORBIDDEN_PATH_KEYS.has(pk)) continue;
+      if (!Object.prototype.hasOwnProperty.call(args, pk) && pv && pv.default !== undefined) {
+        args[pk] = pv.default;
+      }
     }
   }
 
   const page = ctx.page;
-  const pageNavPolicy =
-    typeof page.getNavigationSecurityPolicy === 'function' ? page.getNavigationSecurityPolicy() : undefined;
+  const pageNavPolicy = (
+    typeof page.getNavigationSecurityPolicy === 'function' ? page.getNavigationSecurityPolicy() : undefined
+  ) as
+    | (NavigationGuardOptions & {
+        allowLocalhost?: boolean;
+        ignoreHTTPSErrors?: boolean;
+      })
+    | undefined;
   const allowLocalhost =
     ctx.allowLocalhost !== undefined ? Boolean(ctx.allowLocalhost) : Boolean(pageNavPolicy?.allowLocalhost);
+  const effectiveAllowPrivateNetwork =
+    ctx.allowPrivateNetwork !== undefined
+      ? Boolean(ctx.allowPrivateNetwork)
+      : Boolean(pageNavPolicy?.allowPrivateNetwork);
+  const effectiveAllowedPrivateOrigins =
+    ctx.allowedPrivateOrigins !== undefined
+      ? ctx.allowedPrivateOrigins
+      : pageNavPolicy?.allowedPrivateOrigins;
+  const effectiveNavGuardOpts: NavigationGuardOptions | undefined =
+    pageNavPolicy || effectiveAllowPrivateNetwork || effectiveAllowedPrivateOrigins
+      ? {
+          ...(pageNavPolicy?.allowedLoopbackOrigins
+            ? { allowedLoopbackOrigins: pageNavPolicy.allowedLoopbackOrigins }
+            : {}),
+          ...(pageNavPolicy?.blockedLoopbackPorts
+            ? { blockedLoopbackPorts: pageNavPolicy.blockedLoopbackPorts }
+            : {}),
+          ...(effectiveAllowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+          ...(effectiveAllowedPrivateOrigins ? { allowedPrivateOrigins: effectiveAllowedPrivateOrigins } : {}),
+        }
+      : undefined;
   const steps: WebMcpStepTrace[] = [];
   const outputs: Record<string, unknown> = {};
   const warnings: string[] = [];
@@ -1019,7 +1069,22 @@ export async function executeWebMcpTool(
     if (!isUrlConfinedToOrigins(urlStr, doc.origins)) {
       throw new Error(`.webmcp domain confinement violated: "${urlStr}" is outside [${doc.origins.join(', ')}]`);
     }
-    assertSafeNavigationUrl(urlStr, isTrustedEntry ? '' : (page.world?.url || ''), allowLocalhost, pageNavPolicy);
+    assertSafeNavigationUrl(
+      urlStr,
+      isTrustedEntry ? '' : (page.world?.url || ''),
+      allowLocalhost,
+      effectiveNavGuardOpts,
+    );
+  };
+
+  const checkMidChainOrigin = (prevUrl: string, nextUrl: string | undefined) => {
+    if (!nextUrl || nextUrl === prevUrl || !/^https?:\/\//i.test(nextUrl)) return;
+    if (!isUrlConfinedToOrigins(nextUrl, doc.origins)) {
+      throw new Error(
+        `.webmcp domain confinement violated: mid-chain navigation to "${nextUrl}" escaped [${doc.origins.join(', ')}]`,
+      );
+    }
+    assertSafeNavigationUrl(nextUrl, prevUrl, allowLocalhost, effectiveNavGuardOpts);
   };
 
   const hasSecretPlaceholder = (raw: unknown): boolean =>
@@ -1102,8 +1167,23 @@ export async function executeWebMcpTool(
     }
     effectiveSteps = [...frag.steps, ...tool.steps];
   }
+  if (effectiveSteps.length > 150) {
+    return {
+      ok: false,
+      status: 'error',
+      speed: 2,
+      siteId: doc.id,
+      toolName,
+      outputs,
+      steps,
+      elapsedMs: Date.now() - t0,
+      llmTokens: 0,
+      url: '',
+      error: `Refused to execute "${doc.id}/${toolName}": expanded step count (${effectiveSteps.length}) exceeds maximum 150`,
+    };
+  }
 
-  // Reject `{{secret:*}}` in `entry.url` or `anchor.relativeTo.containsDynamic` BEFORE resolving any secrets
+  // Reject `{{secret:*}}` in `entry.url`, `navigate` step URLs, or `anchor.relativeTo.containsDynamic` BEFORE resolving any secrets
   if (tool.entry.kind === 'url' && hasSecretPlaceholder(tool.entry.url)) {
     return {
       ok: false,
@@ -1117,6 +1197,22 @@ export async function executeWebMcpTool(
       llmTokens: 0,
       url: '',
       error: `Refused to execute "${doc.id}/${toolName}": {{secret:*}} placeholders are forbidden in entry.url`,
+    };
+  }
+  const forbiddenNavSecretStep = effectiveSteps.find((st) => st.kind === 'navigate' && hasSecretPlaceholder(st.url));
+  if (forbiddenNavSecretStep) {
+    return {
+      ok: false,
+      status: 'error',
+      speed: 2,
+      siteId: doc.id,
+      toolName,
+      outputs,
+      steps,
+      elapsedMs: Date.now() - t0,
+      llmTokens: 0,
+      url: '',
+      error: `Refused to execute "${doc.id}/${toolName}": {{secret:*}} placeholders are forbidden in navigate step "${forbiddenNavSecretStep.id}".url`,
     };
   }
   const forbiddenRelSecret = findForbiddenSecretInAnchorRelativeTo(effectiveSteps);
@@ -1305,6 +1401,7 @@ export async function executeWebMcpTool(
       const mappedArgs: Record<string, unknown> = {};
       if (nativeFast.argMap && Object.keys(nativeFast.argMap).length > 0) {
         for (const [k, tpl] of Object.entries(nativeFast.argMap)) {
+          if (FORBIDDEN_PATH_KEYS.has(k)) continue;
           if (hasSecretPlaceholder(tpl) && obs.world.url) checkOrigin(obs.world.url);
           mappedArgs[k] = interpolateTemplate(tpl, args, secrets);
         }
@@ -1319,7 +1416,10 @@ export async function executeWebMcpTool(
             tool.annotations?.untrustedContentHint,
         );
         if (nativeRes.result && typeof nativeRes.result === 'object' && !Array.isArray(nativeRes.result)) {
-          Object.assign(outputs, nativeRes.result as Record<string, unknown>);
+          for (const [nk, nv] of Object.entries(nativeRes.result as Record<string, unknown>)) {
+            if (FORBIDDEN_PATH_KEYS.has(nk)) continue;
+            outputs[nk] = nv;
+          }
         } else {
           outputs.result = nativeRes.result;
         }
@@ -1349,25 +1449,153 @@ export async function executeWebMcpTool(
 
     // 2) Exécution des étapes déclaratives Vitesse 2 (0 LLM)
     let prevStepMayMountOverlay = false;
+    let prevStepChangedView = false;
+    let midChainDismissCount = 0;
+
+    const tryMidChainObstacleDismiss = async (anchor: SemanticAnchor): Promise<boolean> => {
+      if (
+        !doc.obstacles?.autoDismiss ||
+        midChainDismissCount >= 3 ||
+        !obs.world.blockingOverlay ||
+        anchor.zoneHint === 'overlay' ||
+        anchor.matchMode === 'dynamic_option'
+      ) {
+        return false;
+      }
+      const prefer = doc.obstacles.prefer ?? 'reject';
+      const exitNode = findObstacleDismissNode(obs.world, prefer);
+      if (!exitNode) return false;
+      const tObs = Date.now();
+      const prevObsUrl = obs.world.url || '';
+      obs = await page.click(exitNode.idx, commitActionOpts(false));
+      checkMidChainOrigin(prevObsUrl, obs.world.url);
+      midChainDismissCount++;
+      steps.push({
+        stepId: `auto_dismiss_mid_chain_${midChainDismissCount}`,
+        kind: 'dismiss_obstacles',
+        ok: true,
+        speed: 2,
+        note: `mid-chain auto-dismissed @${exitNode.idx} (${prefer})`,
+        elapsedMs: Date.now() - tObs,
+      });
+      return true;
+    };
+
+    const resolveAnchorResilient = async (anchor: SemanticAnchor, isTemplatedLabel: boolean, allowViewSettle: boolean) => {
+      let r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
+      if (!r.resolved || r.nodeIdx < 0) {
+        if (await tryMidChainObstacleDismiss(anchor)) {
+          r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
+        }
+      }
+      const isDynamicOption =
+        anchor.matchMode === 'dynamic_option' ||
+        (isTemplatedLabel && (anchor.zoneHint === 'overlay' || anchor.roleHint === 'option'));
+      const mayWaitOverlay =
+        prevStepMayMountOverlay || anchor.zoneHint === 'overlay' || hasEmptyBlockingOverlay(obs.world);
+      const effectiveMinScore = clampedMinScore ?? 0.78;
+      const missingAfterViewChange =
+        allowViewSettle &&
+        prevStepChangedView &&
+        (r.candidates.length === 0 || r.score < effectiveMinScore);
+      if (
+        (!r.resolved || r.nodeIdx < 0) &&
+        (isDynamicOption || mayWaitOverlay || missingAfterViewChange) &&
+        typeof page.wait === 'function'
+      ) {
+        const retryMs = isDynamicOption || missingAfterViewChange ? 350 : 300;
+        for (let attempt = 0; attempt < 2 && (!r.resolved || r.nodeIdx < 0); attempt++) {
+          obs = await page.wait(retryMs);
+          if (await tryMidChainObstacleDismiss(anchor)) {
+            r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
+            if (r.resolved && r.nodeIdx >= 0) break;
+          }
+          r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
+        }
+      }
+      return r;
+    };
+
+    const actionOutcomeOf = (res: unknown): { failed: boolean; blocked?: string; unlockedBy?: string[] } => {
+      const o = res as { ok?: boolean; blocked?: string; unlockedBy?: string[] } | null | undefined;
+      return {
+        failed: o?.ok === false,
+        ...(o?.blocked ? { blocked: o.blocked } : {}),
+        ...(Array.isArray(o?.unlockedBy) ? { unlockedBy: o.unlockedBy } : {}),
+      };
+    };
+
     for (const step of effectiveSteps) {
       const tStep = Date.now();
       const patch = activeOverlay?.anchorPatches?.[`${toolName}:${step.id}`];
 
+      if (step.kind === 'navigate') {
+        const prevUrl = obs.world.url || '';
+        const navUrl = interpolateUrlTemplate(step.url, args, {});
+        checkOrigin(navUrl, false);
+        obs = await page.goto(navUrl);
+        checkMidChainOrigin(prevUrl, obs.world.url);
+        const navAntiBot = getWorldAntiBot(obs.world);
+        if (navAntiBot) {
+          return {
+            ok: false,
+            status: 'error',
+            speed: 2,
+            siteId: doc.id,
+            toolName,
+            outputs,
+            steps,
+            elapsedMs: Date.now() - t0,
+            llmTokens: 0,
+            url: obs.world.url,
+            antiBot: navAntiBot,
+            error: `Access blocked by anti-bot/WAF challenge (${navAntiBot.reason})`,
+          };
+        }
+        const navExp = verifyStepExpectation(step.expect, obs.world);
+        if (!navExp.ok) {
+          return {
+            ok: false,
+            status: navExp.status ?? 'error',
+            speed: 2,
+            siteId: doc.id,
+            toolName,
+            outputs,
+            steps,
+            elapsedMs: Date.now() - t0,
+            llmTokens: 0,
+            url: obs.world.url,
+            error: navExp.reason,
+          };
+        }
+        prevStepMayMountOverlay = false;
+        prevStepChangedView = true;
+        lastFocusRect = null;
+        steps.push({ stepId: step.id, kind: 'navigate', ok: true, speed: 2, note: `navigate ${navUrl}`, elapsedMs: Date.now() - tStep });
+        continue;
+      }
+
       if (step.kind === 'wait') {
+        const prevUrl = obs.world.url || '';
         const boundedMs = Math.min(10_000, Math.max(0, Number(step.ms) || 0));
         obs = await page.wait(boundedMs);
+        checkMidChainOrigin(prevUrl, obs.world.url);
         prevStepMayMountOverlay = false;
+        prevStepChangedView = false;
         steps.push({ stepId: step.id, kind: 'wait', ok: true, speed: 2, note: `wait ${boundedMs}ms`, elapsedMs: Date.now() - tStep });
         continue;
       }
 
       if (step.kind === 'dismiss_obstacles') {
         prevStepMayMountOverlay = false;
+        prevStepChangedView = false;
         const prefer = step.prefer ?? doc.obstacles?.prefer ?? 'reject';
         const hintAnchor = step.anchor ? mergeAnchorPatch(step.anchor, patch, args).anchor : undefined;
         const exitNode = findObstacleDismissNode(obs.world, prefer, hintAnchor);
         if (exitNode) {
+          const prevUrl = obs.world.url || '';
           obs = await page.click(exitNode.idx, commitActionOpts(false));
+          checkMidChainOrigin(prevUrl, obs.world.url);
           steps.push({
             stepId: step.id,
             kind: 'dismiss_obstacles',
@@ -1401,6 +1629,32 @@ export async function executeWebMcpTool(
       }
 
       if (step.kind === 'act') {
+        if (step.action === 'back') {
+          const prevUrl = obs.world.url || '';
+          obs = typeof page.back === 'function' ? await page.back() : await page.observe();
+          checkMidChainOrigin(prevUrl, obs.world.url);
+          const backExp = verifyStepExpectation(step.expect, obs.world);
+          if (!backExp.ok) {
+            return {
+              ok: false,
+              status: backExp.status ?? 'error',
+              speed: 2,
+              siteId: doc.id,
+              toolName,
+              outputs,
+              steps,
+              elapsedMs: Date.now() - t0,
+              llmTokens: 0,
+              url: obs.world.url,
+              error: backExp.reason,
+            };
+          }
+          prevStepMayMountOverlay = false;
+          prevStepChangedView = true;
+          lastFocusRect = null;
+          steps.push({ stepId: step.id, kind: 'act', ok: true, speed: 2, note: 'back', elapsedMs: Date.now() - tStep });
+          continue;
+        }
         if (step.action === 'scroll') {
           const valStr = String(step.value ?? 'down').toLowerCase();
           const dir =
@@ -1410,10 +1664,12 @@ export async function executeWebMcpTool(
           const numY = typeof step.value === 'number' && Number.isFinite(step.value) ? step.value : undefined;
           obs = await page.scroll(dir, undefined, numY);
           prevStepMayMountOverlay = false;
+          prevStepChangedView = false;
           steps.push({ stepId: step.id, kind: 'act', ok: true, speed: 2, note: `scroll ${numY !== undefined ? `y=${numY}` : dir}`, elapsedMs: Date.now() - tStep });
           continue;
         }
         if ((step.action === 'press_enter' || step.action === 'press') && !step.anchor) {
+          const prevUrl = obs.world.url || '';
           const rawKey =
             step.action === 'press_enter'
               ? 'Enter'
@@ -1485,6 +1741,7 @@ export async function executeWebMcpTool(
             }
             throw e;
           }
+          checkMidChainOrigin(prevUrl, obs.world.url);
           const expRes = verifyStepExpectation(step.expect, obs.world);
           if (!expRes.ok) {
             return {
@@ -1502,6 +1759,7 @@ export async function executeWebMcpTool(
             };
           }
           prevStepMayMountOverlay = !isEnterKey && !/^(?:escape|esc|tab|arrow)/i.test(rawKey);
+          prevStepChangedView = isEnterKey;
           steps.push({ stepId: step.id, kind: 'act', ok: true, speed: 2, note: `press ${rawKey}`, elapsedMs: Date.now() - tStep });
           continue;
         }
@@ -1509,21 +1767,7 @@ export async function executeWebMcpTool(
           throw new Error(`Step "${step.id}" (${step.action}) is missing an anchor`);
         }
         const { anchor, isTemplatedLabel } = mergeAnchorPatch(step.anchor, patch, args);
-        let r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
-
-        // Reactive bounded settle for async autocomplete suggestions OR modal/overlay animations (up to 2 retries)
-        const isDynamicOption =
-          anchor.matchMode === 'dynamic_option' ||
-          (isTemplatedLabel && (anchor.zoneHint === 'overlay' || anchor.roleHint === 'option'));
-        const mayWaitOverlay =
-          prevStepMayMountOverlay || anchor.zoneHint === 'overlay' || hasEmptyBlockingOverlay(obs.world);
-        if ((!r.resolved || r.nodeIdx < 0) && (isDynamicOption || mayWaitOverlay) && typeof page.wait === 'function') {
-          const retryMs = isDynamicOption ? 350 : 300;
-          for (let attempt = 0; attempt < 2 && (!r.resolved || r.nodeIdx < 0); attempt++) {
-            obs = await page.wait(retryMs);
-            r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
-          }
-        }
+        let r = await resolveAnchorResilient(anchor, isTemplatedLabel, true);
 
         if (!r.resolved || r.nodeIdx < 0) {
           if (step.optional) {
@@ -1643,6 +1887,7 @@ export async function executeWebMcpTool(
             };
           }
         }
+        const prevUrlBeforeAct = worldBeforeAct.url || '';
         try {
           if (step.action === 'fill') {
             lastFocusRect = node.atom.docRect;
@@ -1665,6 +1910,37 @@ export async function executeWebMcpTool(
             obs = await page.press(String(val ?? 'Enter'), commitActionOpts(stepApproved));
           } else {
             obs = await page.click(r.nodeIdx, commitActionOpts(stepApproved));
+            if (actionOutcomeOf(obs).blocked === 'disabled' && typeof page.wait === 'function') {
+              for (let retry = 0; retry < 2 && actionOutcomeOf(obs).blocked === 'disabled'; retry++) {
+                obs = await page.wait(350);
+                const reRes = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
+                if (!reRes.resolved || reRes.nodeIdx < 0) break;
+                const reNode = obs.world.nodes[reRes.nodeIdx];
+                if (reNode.atom.disabled) continue;
+                const reGuard = evaluateEffectiveCommitGuard(obs.world, reNode);
+                if (reGuard.requiresConfirmation && !stepApproved) {
+                  stepApproved = await checkCommitApproval('click', anchor.label, reGuard.reason, obs.world.url);
+                  if (!stepApproved) {
+                    return {
+                      ok: false,
+                      status: 'commit_gate_blocked',
+                      speed: 2,
+                      siteId: doc.id,
+                      toolName,
+                      outputs,
+                      steps,
+                      elapsedMs: Date.now() - t0,
+                      llmTokens: 0,
+                      url: obs.world.url,
+                      commitGate: { stepId: step.id, label: anchor.label, reason: reGuard.reason, message: `Commit Gate blocked "${anchor.label}" (${reGuard.reason})` },
+                      error: `Commit Gate blocked "${anchor.label}" (${reGuard.reason})`,
+                    };
+                  }
+                }
+                r = reRes;
+                obs = await page.click(r.nodeIdx, commitActionOpts(stepApproved));
+              }
+            }
             lastFocusRect = null;
           }
         } catch (e) {
@@ -1686,6 +1962,36 @@ export async function executeWebMcpTool(
           }
           throw e;
         }
+        const actOutcome = actionOutcomeOf(obs);
+        if (actOutcome.failed) {
+          const hint = actOutcome.blocked
+            ? `${actOutcome.blocked}${actOutcome.unlockedBy?.length ? ` (unlockedBy: ${actOutcome.unlockedBy.join(', ')})` : ''}`
+            : 'action returned ok=false';
+          steps.push({
+            stepId: step.id,
+            kind: 'act',
+            ok: false,
+            speed: 2,
+            score: r.score,
+            margin: r.margin,
+            note: `${step.action} @${r.nodeIdx} failed: ${hint}`,
+            elapsedMs: Date.now() - tStep,
+          });
+          return {
+            ok: false,
+            status: 'error',
+            speed: 2,
+            siteId: doc.id,
+            toolName,
+            outputs,
+            steps,
+            elapsedMs: Date.now() - t0,
+            llmTokens: 0,
+            url: obs.world.url,
+            error: `Step "${step.id}" (${step.action} "${anchor.label}") failed: ${hint}`,
+          };
+        }
+        checkMidChainOrigin(prevUrlBeforeAct, obs.world.url);
         const expRes = verifyStepExpectation(step.expect, obs.world);
         if (!expRes.ok) {
           return {
@@ -1720,11 +2026,13 @@ export async function executeWebMcpTool(
                   hasEmptyBlockingOverlay(obs.world),
               )
             : step.action === 'press' && !/^(?:escape|esc|tab|arrow)/i.test(String(val ?? ''));
+        prevStepChangedView = step.action === 'click' || isEnterLikePress;
         steps.push({ stepId: step.id, kind: 'act', ok: true, speed: 2, score: r.score, margin: r.margin, note: `${step.action} @${r.nodeIdx}`, elapsedMs: Date.now() - tStep });
         continue;
       }
 
       if (step.kind === 'fill_form') {
+        const prevUrlBeforeForm = obs.world.url || '';
         // Re-verify post-redirect origin before injecting any secrets in fill_form fields!
         if (step.fields.some((f) => hasSecretPlaceholder(f.value)) && obs.world.url) {
           checkOrigin(obs.world.url);
@@ -1756,20 +2064,9 @@ export async function executeWebMcpTool(
           const f = step.fields[fi];
           const fieldPatch =
             activeOverlay?.anchorPatches?.[`${toolName}:${step.id}:${fi}`] ??
-            (step.fields.length === 1 ? patch : undefined);
+            (step.fields.length === 1 && !step.submitAnchor ? patch : undefined);
           const { anchor, isTemplatedLabel } = mergeAnchorPatch(f.anchor, fieldPatch, args);
-          let r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
-          if (
-            (!r.resolved || r.nodeIdx < 0) &&
-            fi === 0 &&
-            typeof page.wait === 'function' &&
-            (prevStepMayMountOverlay || anchor.zoneHint === 'overlay' || hasEmptyBlockingOverlay(obs.world))
-          ) {
-            for (let attempt = 0; attempt < 2 && (!r.resolved || r.nodeIdx < 0); attempt++) {
-              obs = await page.wait(300);
-              r = resolveSemanticAnchor(anchor, obs.world, anchorOpts(anchor, isTemplatedLabel));
-            }
-          }
+          const r = await resolveAnchorResilient(anchor, isTemplatedLabel, fi === 0);
           if (!r.resolved || r.nodeIdx < 0) {
             return {
               ok: false,
@@ -1896,10 +2193,36 @@ export async function executeWebMcpTool(
             }
             throw e;
           }
+          const fieldOutcome = actionOutcomeOf(obs);
+          if (fieldOutcome.failed) {
+            const hint = fieldOutcome.blocked || 'field interaction returned ok=false';
+            steps.push({
+              stepId: step.id,
+              kind: 'fill_form',
+              ok: false,
+              speed: 2,
+              note: `field[${fi}] "${anchor.label}" failed: ${hint}`,
+              elapsedMs: Date.now() - tStep,
+            });
+            return {
+              ok: false,
+              status: 'error',
+              speed: 2,
+              siteId: doc.id,
+              toolName,
+              outputs,
+              steps,
+              elapsedMs: Date.now() - t0,
+              llmTokens: 0,
+              url: obs.world.url,
+              error: `Step "${step.id}" field "${anchor.label}" failed: ${hint}`,
+            };
+          }
         }
         if (step.submit && step.submitAnchor) {
-          const { anchor: sAnchor, isTemplatedLabel: sTemplated } = mergeAnchorPatch(step.submitAnchor, patch, args);
-          const sr = resolveSemanticAnchor(sAnchor, obs.world, anchorOpts(sAnchor, sTemplated));
+          const submitPatch = activeOverlay?.anchorPatches?.[`${toolName}:${step.id}:submit`] ?? patch;
+          const { anchor: sAnchor, isTemplatedLabel: sTemplated } = mergeAnchorPatch(step.submitAnchor, submitPatch, args);
+          let sr = resolveSemanticAnchor(sAnchor, obs.world, anchorOpts(sAnchor, sTemplated));
           if (!sr.resolved || sr.nodeIdx < 0) {
             return {
               ok: false,
@@ -1913,7 +2236,7 @@ export async function executeWebMcpTool(
               llmTokens: 0,
               url: obs.world.url,
               healRequest: sr.healRequest
-                ? { ...sr.healRequest, stepId: step.id, patchKey: `${toolName}:${step.id}` }
+                ? { ...sr.healRequest, stepId: step.id, patchKey: `${toolName}:${step.id}:submit` }
                 : undefined,
               error: sr.healRequest?.reason || `Unresolved submit button: ${sAnchor.label}`,
             };
@@ -1942,6 +2265,37 @@ export async function executeWebMcpTool(
           }
           try {
             obs = await page.click(sr.nodeIdx, commitActionOpts(submitApproved));
+            if (actionOutcomeOf(obs).blocked === 'disabled' && typeof page.wait === 'function') {
+              for (let retry = 0; retry < 2 && actionOutcomeOf(obs).blocked === 'disabled'; retry++) {
+                obs = await page.wait(350);
+                const reSr = resolveSemanticAnchor(sAnchor, obs.world, anchorOpts(sAnchor, sTemplated));
+                if (!reSr.resolved || reSr.nodeIdx < 0) break;
+                const reNode = obs.world.nodes[reSr.nodeIdx];
+                if (reNode.atom.disabled) continue;
+                const reGuard = evaluateEffectiveCommitGuard(obs.world, reNode);
+                if (reGuard.requiresConfirmation && !submitApproved) {
+                  submitApproved = await checkCommitApproval('click', sAnchor.label, reGuard.reason, obs.world.url);
+                  if (!submitApproved) {
+                    return {
+                      ok: false,
+                      status: 'commit_gate_blocked',
+                      speed: 2,
+                      siteId: doc.id,
+                      toolName,
+                      outputs,
+                      steps,
+                      elapsedMs: Date.now() - t0,
+                      llmTokens: 0,
+                      url: obs.world.url,
+                      commitGate: { stepId: step.id, label: sAnchor.label, reason: reGuard.reason, message: `Commit Gate blocked "${sAnchor.label}" (${reGuard.reason})` },
+                      error: `Commit Gate blocked "${sAnchor.label}" (${reGuard.reason})`,
+                    };
+                  }
+                }
+                sr = reSr;
+                obs = await page.click(sr.nodeIdx, commitActionOpts(submitApproved));
+              }
+            }
             lastFocusRect = null;
           } catch (e) {
             if (e instanceof CommitGateError) {
@@ -1962,7 +2316,35 @@ export async function executeWebMcpTool(
             }
             throw e;
           }
+          const subOutcome = actionOutcomeOf(obs);
+          if (subOutcome.failed) {
+            const hint = subOutcome.blocked
+              ? `${subOutcome.blocked}${subOutcome.unlockedBy?.length ? ` (unlockedBy: ${subOutcome.unlockedBy.join(', ')})` : ''}`
+              : 'submit returned ok=false';
+            steps.push({
+              stepId: step.id,
+              kind: 'fill_form',
+              ok: false,
+              speed: 2,
+              note: `submit "${sAnchor.label}" failed: ${hint}`,
+              elapsedMs: Date.now() - tStep,
+            });
+            return {
+              ok: false,
+              status: 'error',
+              speed: 2,
+              siteId: doc.id,
+              toolName,
+              outputs,
+              steps,
+              elapsedMs: Date.now() - t0,
+              llmTokens: 0,
+              url: obs.world.url,
+              error: `Step "${step.id}" submit "${sAnchor.label}" failed: ${hint}`,
+            };
+          }
         }
+        checkMidChainOrigin(prevUrlBeforeForm, obs.world.url);
         const formExp = verifyStepExpectation(step.expect, obs.world);
         if (!formExp.ok) {
           return {
@@ -1980,6 +2362,7 @@ export async function executeWebMcpTool(
           };
         }
         prevStepMayMountOverlay = false;
+        prevStepChangedView = Boolean(step.submit && step.submitAnchor);
         steps.push({
           stepId: step.id,
           kind: 'fill_form',
@@ -1995,6 +2378,7 @@ export async function executeWebMcpTool(
 
       if (step.kind === 'extract') {
         prevStepMayMountOverlay = false;
+        prevStepChangedView = false;
         const extAntiBot = getWorldAntiBot(obs.world);
         if (extAntiBot) {
           return {
@@ -2018,7 +2402,21 @@ export async function executeWebMcpTool(
           page,
           args,
         );
-        Object.assign(outputs, extracted);
+        for (const [fk, fv] of Object.entries(extracted)) {
+          if (FORBIDDEN_PATH_KEYS.has(fk)) continue;
+          if (step.fields[fk]?.merge === 'append') {
+            const existingVal = Object.prototype.hasOwnProperty.call(outputs, fk) ? outputs[fk] : undefined;
+            const prevArr = Array.isArray(existingVal)
+              ? (existingVal as unknown[])
+              : existingVal !== undefined && existingVal !== ''
+                ? [existingVal]
+                : [];
+            const nextArr = Array.isArray(fv) ? fv : fv !== undefined && fv !== '' ? [fv] : [];
+            outputs[fk] = [...prevArr, ...nextArr];
+          } else {
+            outputs[fk] = fv;
+          }
+        }
         if (emptyFields.length > 0) {
           warnings.push(
             `extract step "${step.id}" matched 0 values for field(s): ${emptyFields.join(', ')}`,

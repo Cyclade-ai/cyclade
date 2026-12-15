@@ -22,15 +22,65 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 
 const ACTIVE_PEEK_HANDLES = new Set();
 
-function killChildTree(child, signal = 'SIGKILL') {
+function safeChmodSync(targetPath, mode) {
+  if (process.platform === 'win32') return;
+  try {
+    fs.chmodSync(targetPath, mode);
+  } catch {
+    /* ignore non-POSIX filesystem / SMB / FAT32 errors */
+  }
+}
+
+function isEdgeBinaryPath(binPath) {
+  const base = (String(binPath || '').split(/[\\/]/).pop() || '').toLowerCase();
+  return base === 'msedge' || base === 'msedge.exe' || base.startsWith('microsoft-edge') || base.includes('microsoft edge');
+}
+
+/** Build Chromium/Edge launch flags for Peek windows (suppresses Edge Startup Boost & background residency). */
+export function buildPeekBrowserArgs({ url, userDataDir, windowSize = '1140,800', chromeBinary = '', ignoreHTTPSErrors = false }) {
+  const args = [
+    `--app=${url}`,
+    `--user-data-dir=${userDataDir}`,
+    `--window-size=${windowSize}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-mode',
+    '--no-service-autorun',
+    '--disable-extensions',
+    '--disable-sync',
+  ];
+  if (isEdgeBinaryPath(chromeBinary)) {
+    args.push('--disable-features=msEdgeSidebarV2,EdgeCollections,msEdgeOnRamp');
+  }
+  if (ignoreHTTPSErrors) {
+    args.push('--ignore-certificate-errors');
+  }
+  return args;
+}
+
+/** Terminate a spawned Peek browser process tree across POSIX (`-pid`) and Windows (`taskkill /PID /T /F`). */
+export function killChildTree(child, signal = 'SIGKILL', opts = {}) {
   if (!child || !child.pid) return;
-  if (child.exitCode !== null) return;
-  if (process.platform !== 'win32') {
+  if (child.exitCode !== null && child.exitCode !== undefined) return;
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32') {
+    const runSync = typeof opts.spawnSyncImpl === 'function' ? opts.spawnSyncImpl : spawnSync;
+    try {
+      runSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 4_000,
+      });
+      return;
+    } catch {
+      /* fall through to direct child.kill() */
+    }
+  } else {
     try {
       process.kill(-child.pid, signal);
       return;
@@ -47,8 +97,14 @@ function killChildTree(child, signal = 'SIGKILL') {
 
 function rmDirRobustSync(dirPath) {
   if (!dirPath) return;
+  const isWin = process.platform === 'win32';
   try {
-    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 });
+    fs.rmSync(dirPath, {
+      recursive: true,
+      force: true,
+      maxRetries: isWin ? 12 : 4,
+      retryDelay: isWin ? 80 : 25,
+    });
   } catch {
     /* ignore */
   }
@@ -212,21 +268,21 @@ function renderPeekHtml(nonce, opts) {
  * Open a native Chrome `--app=<loginUrl>` window on the persistent profile
  * (required for Passkey / Touch ID / Windows Hello / Google SSO).
  */
-export async function openNativeLoginWindow({ chromeBinary, userDataDir, url, timeoutMs = 180_000, signal }) {
-  if (!chromeBinary) throw new Error('No Chrome/Chromium binary available for native login mode');
+export async function openNativeLoginWindow({ chromeBinary, userDataDir, url, timeoutMs = 180_000, signal, ignoreHTTPSErrors = false }) {
+  if (!chromeBinary) throw new Error('No Chrome/Chromium/Edge binary available for native login mode');
   if (signal?.aborted) return { status: 'aborted', url: url || 'about:blank' };
   const targetUrl = url || 'about:blank';
   return new Promise((resolve) => {
     const child = spawn(
       chromeBinary,
-      [
-        `--app=${targetUrl}`,
-        `--user-data-dir=${userDataDir}`,
-        '--window-size=1120,780',
-        '--no-first-run',
-        '--no-default-browser-check',
-      ],
-      { stdio: 'ignore', detached: process.platform !== 'win32' },
+      buildPeekBrowserArgs({
+        url: targetUrl,
+        userDataDir,
+        windowSize: '1120,780',
+        chromeBinary,
+        ignoreHTTPSErrors: Boolean(ignoreHTTPSErrors),
+      }),
+      { stdio: 'ignore', detached: process.platform !== 'win32', windowsHide: false },
     );
     let settled = false;
     const handle = {
@@ -289,7 +345,7 @@ export async function openPeekSession(cdp, opts = {}) {
   });
 
   const peekTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-peek-'));
-  fs.chmodSync(peekTempDir, 0o700);
+  safeChmodSync(peekTempDir, 0o700);
   const peekProfileDir = path.join(peekTempDir, 'profile');
   const launchHtmlPath = path.join(peekTempDir, 'launch.html');
 
@@ -305,7 +361,14 @@ export async function openPeekSession(cdp, opts = {}) {
   let serverPort = 0;
 
   const server = http.createServer((req, res) => {
-    const u = new URL(req.url || '/', 'http://127.0.0.1');
+    let u;
+    try {
+      u = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+      res.end('Bad Request');
+      return;
+    }
 
     if (req.method === 'POST' && u.pathname === '/auth') {
       let body = '';
@@ -353,7 +416,13 @@ export async function openPeekSession(cdp, opts = {}) {
 
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
-    const u = new URL(req.url || '/', 'http://127.0.0.1');
+    let u;
+    try {
+      u = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      socket.destroy();
+      return;
+    }
     const expectedOrigin = `http://127.0.0.1:${serverPort}`;
     const cookies = parseCookies(req.headers.cookie);
     if (
@@ -420,7 +489,7 @@ export async function openPeekSession(cdp, opts = {}) {
   const baseUrl = `http://127.0.0.1:${serverPort}/`;
   const authUrl = `http://127.0.0.1:${serverPort}/auth`;
   fs.writeFileSync(launchHtmlPath, renderBootstrapHtml(authUrl, oneTimeToken), { encoding: 'utf8', mode: 0o600 });
-  fs.chmodSync(launchHtmlPath, 0o600);
+  safeChmodSync(launchHtmlPath, 0o600);
 
   const unsub = typeof cdp.onEvent === 'function'
     ? cdp.onEvent((method, params) => {
@@ -452,14 +521,14 @@ export async function openPeekSession(cdp, opts = {}) {
       fs.mkdirSync(peekProfileDir, { recursive: true, mode: 0o700 });
       child = spawn(
         opts.chromeBinary,
-        [
-          `--app=${pathToFileURL(launchHtmlPath).href}`,
-          `--user-data-dir=${peekProfileDir}`,
-          '--window-size=1140,800',
-          '--no-first-run',
-          '--no-default-browser-check',
-        ],
-        { stdio: 'ignore', detached: process.platform !== 'win32' },
+        buildPeekBrowserArgs({
+          url: pathToFileURL(launchHtmlPath).href,
+          userDataDir: peekProfileDir,
+          windowSize: '1140,800',
+          chromeBinary: opts.chromeBinary,
+          ignoreHTTPSErrors: false,
+        }),
+        { stdio: 'ignore', detached: process.platform !== 'win32', windowsHide: false },
       );
       child.once('exit', () => resolveDone({ status: 'window_closed', approved: !isCommitGate }));
     } catch {

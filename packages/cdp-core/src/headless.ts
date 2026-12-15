@@ -106,53 +106,183 @@ export interface HeadlessShadowView {
   destroy(): void;
 }
 
-const CANDIDATE_BINARIES: Record<string, string[]> = {
-  darwin: [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
-  ],
-  linux: [
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-    '/snap/bin/chromium',
-  ],
-  win32: [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  ],
-};
+export type BrowserBrand = 'chrome' | 'edge' | 'brave' | 'chromium';
 
-export function findChromiumBinary(explicitPath?: string): string {
+export interface FindChromiumBinaryOptions {
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  existsSync?: (candidatePath: string) => boolean;
+  whereLookup?: (names: readonly string[]) => string | null;
+}
+
+const UNSUPPORTED_BROWSER_BASE_RE =
+  /^(?:firefox|librewolf|waterfox|zen(?:-browser)?|floorp|palemoon|seamonkey|safari|epiphany|gnome-web|webkit)(?:[._-].*)?$/i;
+const UNSUPPORTED_BROWSER_PATH_RE =
+  /(?:^|[\\/])(?:firefox|mozilla\s+firefox|librewolf|waterfox|zen(?:\s+browser)?|safari)(?:\.app)?(?:[\\/]|$)/i;
+
+/** Detects the Chromium browser brand from an executable path (`chrome`, `edge`, `brave`, or `chromium`). */
+export function detectBrowserBrand(binPath: string): BrowserBrand {
+  const norm = String(binPath || '').trim().replace(/^["']|["']$/g, '');
+  const parts = norm.split(/[\\/]/);
+  const base = (parts[parts.length - 1] || '').toLowerCase().replace(/\.exe$/i, '');
+  const fullLow = norm.toLowerCase();
+  if (base === 'msedge' || base.includes('microsoft edge') || base.includes('edge') || fullLow.includes('microsoft edge') || fullLow.includes('\\edge\\')) {
+    return 'edge';
+  }
+  if (base.includes('brave') || fullLow.includes('brave-browser') || fullLow.includes('brave browser')) {
+    return 'brave';
+  }
+  if (base.includes('chromium') || fullLow.includes('chromium')) {
+    return 'chromium';
+  }
+  return 'chrome';
+}
+
+function assertChromiumCompatibleBinary(binPath: string, sourceLabel?: string): void {
+  const norm = String(binPath || '').trim().replace(/^["']|["']$/g, '');
+  const parts = norm.split(/[\\/]/);
+  const base = (parts[parts.length - 1] || '').toLowerCase().replace(/\.exe$/i, '');
+  if (UNSUPPORTED_BROWSER_BASE_RE.test(base) || UNSUPPORTED_BROWSER_PATH_RE.test(norm)) {
+    throw new Error(
+      `Unsupported browser "${norm}"${sourceLabel ? ` (${sourceLabel})` : ''}: Cyclade requires a Chromium-based browser with full CDP support (Google Chrome, Microsoft Edge, Chromium, or Brave). Firefox and Safari are not supported.`,
+    );
+  }
+}
+
+function defaultWindowsWhereLookup(names: readonly string[]): string | null {
+  for (const name of names) {
+    try {
+      const out = execFileSync('where.exe', [name], {
+        encoding: 'utf8',
+        timeout: 2_000,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      for (const line of out.split(/\r?\n/)) {
+        const hit = line.trim();
+        if (hit && fs.existsSync(hit)) return hit;
+      }
+    } catch { /* not found on PATH */ }
+  }
+  return null;
+}
+
+/** Builds platform-ordered Chromium candidate paths (supports Windows `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%`, `%LOCALAPPDATA%` Chrome/Edge64/Edge86/Chromium/Brave). */
+export function getCandidateChromiumBinaries(
+  platform: string = process.platform,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  if (platform === 'darwin') {
+    return [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    ];
+  }
+  if (platform === 'linux') {
+    return [
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/microsoft-edge',
+      '/usr/bin/microsoft-edge-stable',
+      '/usr/bin/brave-browser',
+      '/snap/bin/chromium',
+    ];
+  }
+  if (platform === 'win32') {
+    const pf = env.PROGRAMFILES || env.ProgramFiles || 'C:\\Program Files';
+    const pf86 = env['PROGRAMFILES(X86)'] || env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const localApp = env.LOCALAPPDATA || env.LocalAppData || '';
+    const trimTrailingPathSeps = (s: string): string => {
+      let end = s.length;
+      while (end > 0 && (s[end - 1] === '/' || s[end - 1] === '\\')) end--;
+      return s.slice(0, end);
+    };
+    const winJoin = (root: string, rel: string) => `${trimTrailingPathSeps(root)}\\${rel}`;
+    const raw: string[] = [
+      winJoin(pf, 'Google\\Chrome\\Application\\chrome.exe'),
+      winJoin(pf86, 'Google\\Chrome\\Application\\chrome.exe'),
+      ...(localApp ? [winJoin(localApp, 'Google\\Chrome\\Application\\chrome.exe')] : []),
+      winJoin(pf, 'Microsoft\\Edge\\Application\\msedge.exe'),
+      winJoin(pf86, 'Microsoft\\Edge\\Application\\msedge.exe'),
+      ...(localApp ? [winJoin(localApp, 'Microsoft\\Edge\\Application\\msedge.exe')] : []),
+      ...(localApp ? [winJoin(localApp, 'Chromium\\Application\\chrome.exe')] : []),
+      winJoin(pf, 'Chromium\\Application\\chrome.exe'),
+      winJoin(pf, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'),
+      winJoin(pf86, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'),
+      ...(localApp ? [winJoin(localApp, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe')] : []),
+    ];
+    const seen = new Set<string>();
+    const deduped: string[] = [];
+    for (const p of raw) {
+      const key = p.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(p);
+      }
+    }
+    return deduped;
+  }
+  return [];
+}
+
+export function findChromiumBinary(explicitPath?: string, opts?: FindChromiumBinaryOptions): string {
+  const platform = opts?.platform ?? process.platform;
+  const env = opts?.env ?? process.env;
+  const exists = opts?.existsSync ?? fs.existsSync;
   const configuredSource = explicitPath
     ? { label: 'executablePath', value: explicitPath }
-    : process.env.CYCLADE_CHROMIUM_PATH
-      ? { label: 'CYCLADE_CHROMIUM_PATH', value: process.env.CYCLADE_CHROMIUM_PATH }
-      : process.env.CYCLADE_CHROME_PATH
-        ? { label: 'CYCLADE_CHROME_PATH', value: process.env.CYCLADE_CHROME_PATH }
-        : process.env.CHROME_PATH
-          ? { label: 'CHROME_PATH', value: process.env.CHROME_PATH }
+    : env.CYCLADE_CHROMIUM_PATH
+      ? { label: 'CYCLADE_CHROMIUM_PATH', value: env.CYCLADE_CHROMIUM_PATH }
+      : env.CYCLADE_CHROME_PATH
+        ? { label: 'CYCLADE_CHROME_PATH', value: env.CYCLADE_CHROME_PATH }
+        : env.CHROME_PATH
+          ? { label: 'CHROME_PATH', value: env.CHROME_PATH }
           : null;
   if (configuredSource) {
-    if (!fs.existsSync(configuredSource.value)) {
+    assertChromiumCompatibleBinary(configuredSource.value, configuredSource.label);
+    if (!exists(configuredSource.value)) {
       throw new Error(
         `Configured Chromium binary (${configuredSource.label}="${configuredSource.value}") does not exist.`,
       );
     }
     return configuredSource.value;
   }
-  const list = CANDIDATE_BINARIES[process.platform] ?? [];
+  const list = getCandidateChromiumBinaries(platform, env);
   for (const candidate of list) {
-    if (fs.existsSync(candidate)) return candidate;
+    if (exists(candidate)) return candidate;
+  }
+  if (platform === 'win32') {
+    const lookup = opts?.whereLookup ?? defaultWindowsWhereLookup;
+    const found = lookup(['chrome.exe', 'msedge.exe', 'brave.exe', 'chromium.exe']);
+    if (found) {
+      assertChromiumCompatibleBinary(found, 'PATH');
+      return found;
+    }
   }
   throw new Error(
-    `No Chrome/Chromium binary detected (platform=${process.platform}). Set CYCLADE_CHROMIUM_PATH or install Chrome/Chromium.`,
+    `No Chromium-based browser (Chrome, Edge, Chromium, or Brave) detected (platform=${platform}). Set CYCLADE_CHROMIUM_PATH or install Chrome/Edge (Firefox/Safari are not supported).`,
   );
+}
+
+/** Parses Chromium's `DevToolsActivePort` file (`<port>\n<wsPath>`) into a loopback WebSocket URL (used for dual discovery on Windows/Edge). */
+export function parseDevToolsActivePortContent(content: string): string | null {
+  const lines = String(content || '')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return null;
+  if (!/^\d{1,5}$/.test(lines[0])) return null;
+  const port = Number(lines[0]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const wsPath = lines[1];
+  if (!wsPath.startsWith('/devtools/')) return null;
+  return `ws://127.0.0.1:${port}${wsPath}`;
 }
 
 /** Global zombie-process registry so SIGTERM/SIGINT/SIGHUP/process exit never orphan Chromium or `/tmp/cyclade-*`. */
@@ -208,7 +338,11 @@ function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void 
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 1) return;
   if (process.platform === 'win32') {
     try {
-      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 2_000 });
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 3_000,
+        windowsHide: true,
+      });
       return;
     } catch { /* fallback below */ }
     try { process.kill(pid, signal); } catch { /* ignore */ }
@@ -218,10 +352,16 @@ function killProcessTree(pid: number | undefined, signal: NodeJS.Signals): void 
   try { process.kill(pid, signal); } catch { /* ignore ESRCH/EPERM */ }
 }
 
-function rmDirSyncRobust(dir: string | null | undefined, maxRetries = 4, retryDelay = 25): boolean {
+function rmDirSyncRobust(
+  dir: string | null | undefined,
+  maxRetries = process.platform === 'win32' ? 12 : 4,
+  retryDelay = process.platform === 'win32' ? 80 : 25,
+): boolean {
   if (!dir) return true;
+  const effectiveRetries = process.platform === 'win32' ? Math.max(maxRetries, 12) : maxRetries;
+  const effectiveDelay = process.platform === 'win32' ? Math.max(retryDelay, 80) : retryDelay;
   try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries, retryDelay });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: effectiveRetries, retryDelay: effectiveDelay });
   } catch { /* ignore */ }
   try {
     return !fs.existsSync(dir);
@@ -361,7 +501,7 @@ function readOwnerMeta(dirPath: string): { ownerPid?: number; chromePid?: number
   }
 }
 
-interface LiveChromeEntry {
+export interface LiveChromeEntry {
   pid: number;
   ppid: number;
   profileDir: string;
@@ -370,23 +510,103 @@ interface LiveChromeEntry {
 }
 
 const CHROME_EXEC_BASE_RE =
-  /^(?:google[\s_-]*chrome(?:\s+(?:canary|beta|dev|for\s+testing))?(?:\s+helper(?:\s*\([^)]*\))?)?|chromium(?:-browser)?(?:\s+helper(?:\s*\([^)]*\))?)?|chrome(?:-(?:headless-shell|stable|beta|canary|for-testing))?|headless[_-]shell|msedge|microsoft\s+edge(?:\s+(?:canary|beta|dev))?(?:\s+helper(?:\s*\([^)]*\))?)?|brave(?:\s+browser)?(?:\s+helper(?:\s*\([^)]*\))?)?)(?:\.exe)?$/i;
+  /^(?:google[\s_-]*chrome(?:[\s_-]+(?:stable|canary|beta|dev|for[\s_-]+testing))?(?:\s+helper(?:\s*\([^)]*\))?)?|chromium(?:-browser)?(?:\s+helper(?:\s*\([^)]*\))?)?|chrome(?:-(?:headless-shell|stable|beta|canary|for-testing))?|headless[_-]shell|msedge|microsoft[\s_-]+edge(?:[\s_-]+(?:stable|canary|beta|dev))?(?:\s+helper(?:\s*\([^)]*\))?)?|brave(?:[\s_-]+browser)?(?:[\s_-]+(?:stable|canary|beta|dev|nightly))?(?:\s+helper(?:\s*\([^)]*\))?)?)(?:\.exe)?$/i;
 
-function isChromeExecutableCommand(command: string): boolean {
-  const execSegment = command.split(/\s--/, 1)[0].trim();
-  if (!execSegment) return false;
-  if (!execSegment.startsWith('/') && /\s/.test(execSegment)) {
-    return CHROME_EXEC_BASE_RE.test(execSegment);
+/** Returns `true` iff a process command line invokes a real Chrome/Chromium/Edge/Brave binary (supports POSIX `/` and Windows `\` + quoted paths). */
+export function isChromeExecutableCommand(command: string): boolean {
+  const trimmed = String(command || '').trim();
+  if (!trimmed) return false;
+  let execSegment = '';
+  if (trimmed.startsWith('"')) {
+    const closeIdx = trimmed.indexOf('"', 1);
+    if (closeIdx <= 1) return false;
+    execSegment = trimmed.slice(1, closeIdx).trim();
+  } else {
+    execSegment = trimmed.split(/\s--/, 1)[0].trim();
   }
-  if (/\s+(?:\/|-)/.test(execSegment)) return false;
-  const lastSlash = execSegment.lastIndexOf('/');
-  const base = (lastSlash >= 0 ? execSegment.slice(lastSlash + 1) : execSegment).trim();
+  if (!execSegment) return false;
+  const isWinAbs = /^[a-z]:[\\/]/i.test(execSegment) || execSegment.startsWith('\\\\');
+  const isPosixAbs = execSegment.startsWith('/');
+  if (!isPosixAbs && !isWinAbs && /\s/.test(execSegment)) {
+    return execSegment.length <= 160 && CHROME_EXEC_BASE_RE.test(execSegment);
+  }
+  if (!trimmed.startsWith('"') && /\s(?:\/|\\|-|[a-z]:[\\/])/i.test(execSegment)) return false;
+  const lastSep = Math.max(execSegment.lastIndexOf('/'), execSegment.lastIndexOf('\\'));
+  const base = (lastSep >= 0 ? execSegment.slice(lastSep + 1) : execSegment).trim();
   if (base.length > 160) return false;
   return CHROME_EXEC_BASE_RE.test(base);
 }
 
+const CYCLADE_PROFILE_MARKER_RE = /(?:cyclade-chrome-|cyclade-peek-|prof_cyc_)/i;
+
+function extractCycladeProfileDirFromCommand(command: string): string {
+  const quotedRe = /(?:^|\s)--user-data-dir="([^"]+)"/g;
+  let pm: RegExpExecArray | null;
+  while ((pm = quotedRe.exec(command)) !== null) {
+    const dir = pm[1].trim();
+    if (dir && CYCLADE_PROFILE_MARKER_RE.test(dir)) return dir;
+  }
+  const plainRe = /(?:^|\s)--user-data-dir=([^\s"']+)/g;
+  while ((pm = plainRe.exec(command)) !== null) {
+    const dir = pm[1].trim();
+    if (dir && CYCLADE_PROFILE_MARKER_RE.test(dir)) return dir;
+  }
+  return '';
+}
+
+/** Parses PowerShell `Get-CimInstance Win32_Process | ConvertTo-Json -Compress` output (single object or array) into Cyclade Chromium process entries. */
+export function parseWindowsProcessListJson(stdout: string): LiveChromeEntry[] {
+  const clean = String(stdout || '').replace(/^\uFEFF/, '').trim();
+  if (!clean) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(clean);
+  } catch {
+    return [];
+  }
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  const out: LiveChromeEntry[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = row as { ProcessId?: unknown; ParentProcessId?: unknown; Name?: unknown; CommandLine?: unknown };
+    const pid = Number(rec.ProcessId);
+    const ppid = Number(rec.ParentProcessId ?? 0);
+    const command = typeof rec.CommandLine === 'string' ? rec.CommandLine.trim() : '';
+    const name = typeof rec.Name === 'string' ? rec.Name.trim() : '';
+    if (!Number.isInteger(pid) || pid <= 1 || !command) continue;
+    const validBinary = isChromeExecutableCommand(command) || (name.length > 0 && name.length <= 160 && CHROME_EXEC_BASE_RE.test(name));
+    if (!validBinary) continue;
+    const profileDir = extractCycladeProfileDirFromCommand(command);
+    if (!profileDir) continue;
+    const isHelper = /--type=/.test(command);
+    out.push({ pid, ppid: Number.isInteger(ppid) ? ppid : 0, profileDir, isHelper, command });
+  }
+  return out;
+}
+
 function scanLiveCycladeChromeProcesses(): LiveChromeEntry[] {
-  if (process.platform === 'win32') return [];
+  if (process.platform === 'win32') {
+    try {
+      const raw = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*--user-data-dir=*' } | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress",
+        ],
+        {
+          encoding: 'utf8',
+          timeout: 4_000,
+          maxBuffer: 8 * 1024 * 1024,
+          windowsHide: true,
+        },
+      );
+      return parseWindowsProcessListJson(raw);
+    } catch {
+      return [];
+    }
+  }
   let raw = '';
   try {
     raw = execFileSync('ps', ['-eo', 'pid=,ppid=,command='], {
@@ -398,8 +618,6 @@ function scanLiveCycladeChromeProcesses(): LiveChromeEntry[] {
     return [];
   }
   const out: LiveChromeEntry[] = [];
-  const userDataDirRe = /(?:^|\s)--user-data-dir=([^\s"']+)/g;
-  const cycladeProfileRe = /(?:cyclade-chrome-|cyclade-peek-|prof_cyc_)/;
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -409,15 +627,7 @@ function scanLiveCycladeChromeProcesses(): LiveChromeEntry[] {
     const ppid = Number(m[2]);
     const command = m[3];
     if (!isChromeExecutableCommand(command)) continue;
-    userDataDirRe.lastIndex = 0;
-    let profileDir = '';
-    let pm: RegExpExecArray | null;
-    while ((pm = userDataDirRe.exec(command)) !== null) {
-      if (cycladeProfileRe.test(pm[1])) {
-        profileDir = pm[1];
-        break;
-      }
-    }
+    const profileDir = extractCycladeProfileDirFromCommand(command);
     if (!profileDir) continue;
     const isHelper = /--type=/.test(command);
     out.push({ pid, ppid, profileDir, isHelper, command });
@@ -602,19 +812,29 @@ function ensureProcessCleanupHooks(): void {
   if (processCleanupHooksRegistered) return;
   processCleanupHooksRegistered = true;
   process.on('exit', cleanupAllHeadlessSync);
-  for (const [sig, code] of [
-    ['SIGINT', 130],
-    ['SIGTERM', 143],
-    ['SIGHUP', 129],
-    ['SIGQUIT', 131],
-  ] as const) {
-    process.on(sig, () => {
-      cleanupAllHeadlessSync();
-      // Only exit if no host signal handler is registered beyond ours
-      if (process.listenerCount(sig) <= 1) {
-        process.exit(code);
-      }
-    });
+  const signals: ReadonlyArray<readonly [NodeJS.Signals, number]> =
+    process.platform === 'win32'
+      ? [
+          ['SIGINT', 130],
+          ['SIGTERM', 143],
+          ['SIGBREAK', 131],
+        ]
+      : [
+          ['SIGINT', 130],
+          ['SIGTERM', 143],
+          ['SIGHUP', 129],
+          ['SIGQUIT', 131],
+        ];
+  for (const [sig, code] of signals) {
+    try {
+      process.on(sig, () => {
+        cleanupAllHeadlessSync();
+        // Only exit if no host signal handler is registered beyond ours
+        if (process.listenerCount(sig) <= 1) {
+          process.exit(code);
+        }
+      });
+    } catch { /* ignore unsupported platform signal */ }
   }
 }
 
@@ -649,6 +869,7 @@ export class HeadlessBrowser {
   private readonly openTransports = new Set<WebSocketCdpTransport>();
   private readonly pagesByTarget = new Map<string, { cdp: CdpSession; browserContextId?: string }>();
   private readonly contextDownloadDirs = new Map<string, string>();
+  private readonly contextIgnoreHttpsErrors = new Map<string, boolean>();
   private readonly tempContextDownloadDirs = new Set<string>();
   private readonly activeDownloads = new Map<string, { guid: string; filename: string; url: string; dir: string; targetId?: string; browserContextId?: string; at: number }>();
   private readonly popupListeners = new Set<(info: PopupTargetInfo) => void>();
@@ -656,6 +877,8 @@ export class HeadlessBrowser {
   private readonly cleanupHandle: { cleanupSync: () => void };
   private readonly reaper: ChildProcess | null;
   private readonly extraDirsFile: string | null;
+  private readonly liveBrowserPid: number | undefined;
+  private readonly launcherHandedOff: boolean;
   private closed = false;
   private cleanedUp = false;
 
@@ -675,6 +898,8 @@ export class HeadlessBrowser {
     defaultUserAgent?: string,
     reaper: ChildProcess | null = null,
     extraDirsFile: string | null = null,
+    liveBrowserPid?: number,
+    launcherHandedOff = false,
   ) {
     this.proc = proc;
     this.browserTransport = browserTransport;
@@ -691,9 +916,12 @@ export class HeadlessBrowser {
     this.defaultUserAgent = defaultUserAgent;
     this.reaper = reaper;
     this.extraDirsFile = extraDirsFile;
+    this.liveBrowserPid = liveBrowserPid ?? proc.pid;
+    this.launcherHandedOff = launcherHandedOff;
 
     ensureProcessCleanupHooks();
     if (typeof this.proc.pid === 'number' && this.proc.pid > 1) ACTIVE_CHROME_PIDS.add(this.proc.pid);
+    if (typeof this.liveBrowserPid === 'number' && this.liveBrowserPid > 1) ACTIVE_CHROME_PIDS.add(this.liveBrowserPid);
     if (this.tempProfileDir) ACTIVE_TEMP_DIRS.add(path.resolve(this.tempProfileDir));
     if (this.tempDownloadDir) ACTIVE_TEMP_DIRS.add(path.resolve(this.tempDownloadDir));
 
@@ -703,8 +931,11 @@ export class HeadlessBrowser {
         this.cleanedUp = true;
         disarmReaper(this.reaper);
         if (typeof this.proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(this.proc.pid);
+        if (typeof this.liveBrowserPid === 'number') ACTIVE_CHROME_PIDS.delete(this.liveBrowserPid);
         try {
-          if (this.proc.exitCode === null && !this.proc.killed) {
+          if (this.launcherHandedOff && typeof this.liveBrowserPid === 'number' && this.liveBrowserPid > 1) {
+            killProcessTree(this.liveBrowserPid, 'SIGKILL');
+          } else if (this.proc.exitCode === null && !this.proc.killed) {
             killProcessTree(this.proc.pid, 'SIGKILL');
           }
         } catch { /* ignore */ }
@@ -714,41 +945,63 @@ export class HeadlessBrowser {
           rmDirSyncRobust(d, 4, 25);
         }
         this.tempContextDownloadDirs.clear();
+        this.contextIgnoreHttpsErrors.clear();
         ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
       },
     };
     ACTIVE_HEADLESS_BROWSERS.add(this.cleanupHandle);
 
-    this.proc.once('exit', () => {
-      const wasOpen = !this.closed;
-      this.closed = true;
-      disarmReaper(this.reaper);
-      if (typeof this.proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(this.proc.pid);
-      // Always clean up temporary profile/download directories even on unexpected SIGKILL/OOM exit
-      for (const d of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
-        if (!d) continue;
-        ACTIVE_TEMP_DIRS.delete(path.resolve(d));
-        rmDirSyncRobust(d, 5, 35);
-      }
-      this.tempContextDownloadDirs.clear();
-      this.cleanedUp = true;
-      ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
-      if (wasOpen) {
-        for (const fn of [...this.disconnectListeners]) {
-          try { fn(); } catch { /* ignore */ }
+    if (!this.launcherHandedOff) {
+      this.proc.once('exit', () => {
+        const wasOpen = !this.closed;
+        this.closed = true;
+        disarmReaper(this.reaper);
+        if (typeof this.proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(this.proc.pid);
+        if (typeof this.liveBrowserPid === 'number') ACTIVE_CHROME_PIDS.delete(this.liveBrowserPid);
+        // Always clean up temporary profile/download directories even on unexpected SIGKILL/OOM exit
+        for (const d of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
+          if (!d) continue;
+          ACTIVE_TEMP_DIRS.delete(path.resolve(d));
+          rmDirSyncRobust(d, 5, 35);
         }
-      }
-    });
+        this.tempContextDownloadDirs.clear();
+        this.contextIgnoreHttpsErrors.clear();
+        this.cleanedUp = true;
+        ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
+        if (wasOpen) {
+          for (const fn of [...this.disconnectListeners]) {
+            try { fn(); } catch { /* ignore */ }
+          }
+        }
+      });
+    }
 
     // Listen for downloads (`Browser.downloadWillBegin` / `downloadProgress`) and popups (`Target.targetCreated`)
     this.browserTransport.onMessage((method, p) => {
       if (method === 'Browser.downloadWillBegin') {
+        const now = Date.now();
+        // Evict stale/abandoned active downloads (>10 min or >200 entries) so long-running sessions stay bounded.
+        if (this.activeDownloads.size > 0) {
+          for (const [k, v] of this.activeDownloads.entries()) {
+            if (now - v.at > 600_000 || this.activeDownloads.size >= 200) {
+              this.activeDownloads.delete(k);
+            }
+          }
+        }
         const guid = String(p.guid ?? '');
-        const filename = path.basename(String(p.suggestedFilename || `download-${Date.now()}`));
+        const filename = path.basename(String(p.suggestedFilename || `download-${now}`));
         const url = String(p.url ?? '');
         const frameId = typeof p.frameId === 'string' ? p.frameId : undefined;
-        // Strict cross-context isolation: NEVER attribute an unknown-frame download across isolated browser contexts!
+        // Strict cross-context isolation: match by targetId OR page's live `mainFrameId` before safe default-context fallback.
         let pageEntry = frameId ? this.pagesByTarget.get(frameId) : undefined;
+        if (!pageEntry && frameId) {
+          for (const entry of this.pagesByTarget.values()) {
+            if (entry.cdp.getMainFrameId() === frameId) {
+              pageEntry = entry;
+              break;
+            }
+          }
+        }
         if (!pageEntry && this.contextDownloadDirs.size === 0 && this.pagesByTarget.size > 0) {
           const defaultPages = [...this.pagesByTarget.values()].filter((e) => !e.browserContextId);
           if (defaultPages.length === this.pagesByTarget.size) {
@@ -764,7 +1017,7 @@ export class HeadlessBrowser {
             dir,
             targetId: frameId,
             browserContextId: pageEntry?.browserContextId,
-            at: Date.now(),
+            at: now,
           });
         }
       } else if (method === 'Browser.downloadProgress') {
@@ -797,6 +1050,14 @@ export class HeadlessBrowser {
             site: info.url,
           };
           let targetPage = info.targetId ? this.pagesByTarget.get(info.targetId) : undefined;
+          if (!targetPage && info.targetId) {
+            for (const entry of this.pagesByTarget.values()) {
+              if (entry.cdp.getMainFrameId() === info.targetId) {
+                targetPage = entry;
+                break;
+              }
+            }
+          }
           if (!targetPage && info.browserContextId) {
             // Only match a page within the SAME isolated browserContextId
             targetPage = [...this.pagesByTarget.values()].find((e) => e.browserContextId === info.browserContextId);
@@ -871,6 +1132,27 @@ export class HeadlessBrowser {
         ? ['--use-gl=angle', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader']
         : [];
 
+    const brand = detectBrowserBrand(bin);
+    const activePortPath = path.join(profileDir, 'DevToolsActivePort');
+    try { if (fs.existsSync(activePortPath)) fs.unlinkSync(activePortPath); } catch { /* ignore stale DevToolsActivePort */ }
+
+    const disabledFeatures = [
+      'Translate',
+      'BackForwardCache',
+      'AcceptCHFrame',
+      'OptimizationHints',
+      'OptimizationGuideModelDownloading',
+      'OptimizationHintsFetching',
+      'OptimizationTargetPrediction',
+      'MediaRouter',
+      'AutofillServerCommunication',
+      'InterestFeedContentSuggestions',
+      'CertificateTransparencyComponentUpdater',
+      ...(brand === 'edge'
+        ? ['msEdgeSidebarV2', 'msHubApps', 'msUndersideButton', 'msImplicitSignIn', 'msAutoImportOnFirstRun']
+        : []),
+    ];
+
     const args = [
       ...(headless ? ['--headless=new'] : []),
       '--remote-debugging-port=0',
@@ -880,14 +1162,13 @@ export class HeadlessBrowser {
       ...(cleanLocale ? [`--lang=${cleanLocale}`] : []),
       ...(opts.proxy?.server ? [`--proxy-server=${opts.proxy.server}`] : []),
       ...(opts.proxy?.bypass ? [`--proxy-bypass-list=${opts.proxy.bypass}`] : []),
-      ...(opts.ignoreHTTPSErrors ? ['--ignore-certificate-errors'] : []),
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
       '--disable-blink-features=AutomationControlled',
-      '--disable-features=Translate,BackForwardCache,AcceptCHFrame,OptimizationHints,OptimizationGuideModelDownloading,OptimizationHintsFetching,OptimizationTargetPrediction,MediaRouter,AutofillServerCommunication,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater',
+      `--disable-features=${disabledFeatures.join(',')}`,
       '--disable-component-update',
       '--disable-extensions',
       '--disable-sync',
@@ -900,11 +1181,12 @@ export class HeadlessBrowser {
       '--media-cache-size=8388608',
       '--disable-popup-blocking',
       ...gpuArgs,
-      '--disable-dev-shm-usage',
       '--disable-background-networking',
       '--renderer-process-limit=6',
-      '--password-store=basic',
-      '--use-mock-keychain',
+      ...(brand === 'edge' ? ['--disable-background-mode', '--no-service-autorun'] : []),
+      ...(process.platform === 'linux' ? ['--disable-dev-shm-usage', '--password-store=basic'] : []),
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+      ...(process.platform === 'win32' ? ['--enable-logging=stderr', '--v=0'] : []),
       ...(shouldAddLinuxNoSandbox(userExtraArgs) ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
       ...userExtraArgs,
       'about:blank',
@@ -913,6 +1195,7 @@ export class HeadlessBrowser {
     const proc = spawn(bin, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: process.platform !== 'win32',
+      windowsHide: true,
     });
     if (typeof proc.pid === 'number' && proc.pid > 1) {
       ACTIVE_CHROME_PIDS.add(proc.pid);
@@ -945,38 +1228,100 @@ export class HeadlessBrowser {
     ACTIVE_HEADLESS_BROWSERS.add(provisionalHandle);
 
     let wsBrowserUrl: string;
+    let launcherHandedOff = false;
     try {
       wsBrowserUrl = await new Promise<string>((resolve, reject) => {
         let buf = '';
         let done = false;
-        const timer = setTimeout(() => {
+        let handoffTimer: ReturnType<typeof setTimeout> | null = null;
+        const finishOk = (wsUrl: string): void => {
           if (done) return;
           done = true;
+          clearTimeout(timer);
+          clearInterval(portPoller);
+          if (handoffTimer) clearTimeout(handoffTimer);
+          resolve(wsUrl);
+        };
+        const finishErr = (err: Error): void => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          clearInterval(portPoller);
+          if (handoffTimer) clearTimeout(handoffTimer);
+          reject(err);
+        };
+        const pollActivePort = (): void => {
+          if (done) return;
+          try {
+            if (!fs.existsSync(activePortPath)) return;
+            const wsUrl = parseDevToolsActivePortContent(fs.readFileSync(activePortPath, 'utf8'));
+            if (wsUrl) finishOk(wsUrl);
+          } catch { /* file still being written */ }
+        };
+        const timer = setTimeout(() => {
           killProcessTree(proc.pid, 'SIGKILL');
-          reject(new Error(`Headless Chromium launch timed out (${timeoutMs} ms). stderr:\n${buf.slice(-800)}`));
+          finishErr(new Error(`Headless Chromium (${brand}) launch timed out (${timeoutMs} ms). stderr:\n${buf.slice(-800)}`));
         }, timeoutMs);
         timer.unref?.();
+        const portPoller = setInterval(pollActivePort, 60);
+        portPoller.unref?.();
 
         proc.stderr?.on('data', (chunk: Buffer) => {
           buf += chunk.toString('utf8');
           const m = /DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\/[^\s]+)/.exec(buf);
-          if (m && !done) {
-            done = true;
-            clearTimeout(timer);
-            resolve(m[1]);
-          }
+          if (m) finishOk(m[1]);
+        });
+
+        proc.once('error', (err) => {
+          finishErr(new Error(`Failed to spawn Chromium (${brand}: "${bin}"): ${err.message}`));
         });
 
         proc.once('exit', (code, signal) => {
           if (done) return;
-          done = true;
-          clearTimeout(timer);
-          reject(new Error(`Chromium exited prematurely (code=${code}, signal=${signal}). stderr:\n${buf.slice(-800)}`));
+          // On Windows, Edge/Chrome launcher may exit(0) after handing off to a child browser process that writes DevToolsActivePort.
+          if (process.platform === 'win32' && code === 0 && !signal) {
+            launcherHandedOff = true;
+            pollActivePort();
+            if (done) return;
+            handoffTimer = setTimeout(() => {
+              pollActivePort();
+              finishErr(
+                new Error(`Chromium (${brand}) exited prematurely (code=${code}, signal=${signal}). stderr:\n${buf.slice(-800)}`),
+              );
+            }, 800);
+            handoffTimer.unref?.();
+            return;
+          }
+          pollActivePort();
+          if (done) return;
+          finishErr(
+            new Error(`Chromium (${brand}) exited prematurely (code=${code}, signal=${signal}). stderr:\n${buf.slice(-800)}`),
+          );
         });
       });
     } catch (err) {
       cleanupOnLaunchError();
       throw err;
+    }
+
+    // When Windows launcher exits(0) during Edge/Chrome handoff, resolve the live browser PID owning `profileDir`
+    // so `cleanupSync()` / `close()` always reaps the handed-off browser process cleanly.
+    let resolvedBrowserPid: number | undefined = proc.pid;
+    if (launcherHandedOff || proc.exitCode !== null) {
+      launcherHandedOff = true;
+      try {
+        const normTargetDir = path.resolve(profileDir).toLowerCase();
+        const liveEntries = scanLiveCycladeChromeProcesses();
+        const matched =
+          liveEntries.find((e) => !e.isHelper && path.resolve(e.profileDir).toLowerCase() === normTargetDir) ??
+          liveEntries.find((e) => path.resolve(e.profileDir).toLowerCase() === normTargetDir);
+        if (matched && matched.pid > 1) {
+          resolvedBrowserPid = matched.pid;
+          ACTIVE_CHROME_PIDS.add(resolvedBrowserPid);
+          writeOwnerMeta(tempDir, 'profile', resolvedBrowserPid);
+          writeOwnerMeta(tempDlDir, 'download', resolvedBrowserPid);
+        }
+      } catch { /* best-effort handoff PID resolution */ }
     }
 
     const portMatch = /:(\d+)\//.exec(wsBrowserUrl);
@@ -1011,6 +1356,8 @@ export class HeadlessBrowser {
         defaultUa,
         reaper,
         extraDirsFile,
+        resolvedBrowserPid,
+        launcherHandedOff,
       );
       ACTIVE_HEADLESS_BROWSERS.delete(provisionalHandle);
       return inst;
@@ -1043,6 +1390,14 @@ export class HeadlessBrowser {
   /** Returns the live local TCP port bound by Chromium's `--remote-debugging-port`. */
   get cdpPort(): number {
     return this.debugPort;
+  }
+
+  /** Returns the effective `ignoreHTTPSErrors` policy for a `browserContextId` (or the default browser context). */
+  getContextIgnoreHTTPSErrors(browserContextId?: string): boolean {
+    if (browserContextId && this.contextIgnoreHttpsErrors.has(browserContextId)) {
+      return Boolean(this.contextIgnoreHttpsErrors.get(browserContextId));
+    }
+    return this.ignoreHTTPSErrors;
   }
 
   /** Applies default/per-page locale, timezone, geolocation, and proxy-only Fetch auth to a page session. */
@@ -1120,6 +1475,8 @@ export class HeadlessBrowser {
       cdp.attach();
       this.pagesByTarget.set(targetId, { cdp, browserContextId });
       await cdp.enableDomains();
+      const effectiveIgnoreHttps = this.getContextIgnoreHTTPSErrors(browserContextId);
+      await cdp.setIgnoreHTTPSErrors(effectiveIgnoreHttps).catch(() => {});
       await this.applyPageEmulation(transport, cdp, { browserContextId });
     } catch (err) {
       this.pagesByTarget.delete(targetId);
@@ -1163,6 +1520,9 @@ export class HeadlessBrowser {
     }
     fs.mkdirSync(dlDir, { recursive: true });
     this.contextDownloadDirs.set(browserContextId, dlDir);
+    const ctxIgnoreHttps =
+      ctxOpts.ignoreHTTPSErrors !== undefined ? Boolean(ctxOpts.ignoreHTTPSErrors) : this.ignoreHTTPSErrors;
+    this.contextIgnoreHttpsErrors.set(browserContextId, ctxIgnoreHttps);
     await this.browserTransport
       .sendCommand('Browser.setDownloadBehavior', {
         behavior: 'allowAndName',
@@ -1185,7 +1545,7 @@ export class HeadlessBrowser {
           timezoneId: ctxOpts.timezoneId,
           geolocation: ctxOpts.geolocation,
           extraHTTPHeaders: ctxOpts.extraHTTPHeaders,
-          ignoreHTTPSErrors: ctxOpts.ignoreHTTPSErrors,
+          ignoreHTTPSErrors: ctxIgnoreHttps,
           ...pageOpts,
           browserContextId,
           storageState: pageOpts.storageState ?? (!storageApplied ? ctxOpts.storageState : undefined),
@@ -1199,6 +1559,7 @@ export class HeadlessBrowser {
         for (const p of ctxPages) await p.close().catch(() => {});
         ctxPages.clear();
         this.contextDownloadDirs.delete(browserContextId);
+        this.contextIgnoreHttpsErrors.delete(browserContextId);
         await this.browserTransport
           .sendCommand('Target.disposeBrowserContext', { browserContextId }, undefined, 3_000)
           .catch(() => {});
@@ -1216,32 +1577,70 @@ export class HeadlessBrowser {
     if (this.closed) throw new Error('HeadlessBrowser is already closed');
     const width = opts.width ?? this.defaultViewport.width;
     const height = opts.height ?? this.defaultViewport.height;
-    const created = (await this.browserTransport.sendCommand('Target.createTarget', {
-      url: 'about:blank',
-      ...(opts.browserContextId ? { browserContextId: opts.browserContextId } : {}),
-    })) as { targetId: string };
-    const targetId = created.targetId;
-    const pageWsUrl = `ws://127.0.0.1:${this.debugPort}/devtools/page/${targetId}`;
+    let effectiveContextId = opts.browserContextId;
+    let autoIsolatedContextId: string | undefined;
+    const effectiveIgnoreHttps =
+      opts.ignoreHTTPSErrors !== undefined
+        ? Boolean(opts.ignoreHTTPSErrors)
+        : this.getContextIgnoreHTTPSErrors(effectiveContextId);
+
+    // Chromium scopes `Security.setIgnoreCertificateErrors` per BrowserContext (`StoragePartition`).
+    // When `newPage({ ignoreHTTPSErrors })` differs from the default context's policy, isolate that page
+    // inside an auto-disposed BrowserContext so it NEVER poisons concurrent or future default-context pages!
+    if (!effectiveContextId && opts.ignoreHTTPSErrors !== undefined && effectiveIgnoreHttps !== this.ignoreHTTPSErrors) {
+      const isoCtx = (await this.browserTransport.sendCommand('Target.createBrowserContext', {
+        disposeOnDetach: true,
+      })) as { browserContextId: string };
+      autoIsolatedContextId = isoCtx.browserContextId;
+      effectiveContextId = autoIsolatedContextId;
+      this.contextIgnoreHttpsErrors.set(autoIsolatedContextId, effectiveIgnoreHttps);
+      this.contextDownloadDirs.set(autoIsolatedContextId, this.downloadDir);
+      await this.browserTransport
+        .sendCommand('Browser.setDownloadBehavior', {
+          behavior: 'allowAndName',
+          browserContextId: autoIsolatedContextId,
+          downloadPath: this.downloadDir,
+          eventsEnabled: true,
+        })
+        .catch(() => {});
+    }
+
+    const disposeAutoContext = async (): Promise<void> => {
+      if (!autoIsolatedContextId) return;
+      const cid = autoIsolatedContextId;
+      autoIsolatedContextId = undefined;
+      this.contextIgnoreHttpsErrors.delete(cid);
+      this.contextDownloadDirs.delete(cid);
+      await this.browserTransport
+        .sendCommand('Target.disposeBrowserContext', { browserContextId: cid }, undefined, 2_500)
+        .catch(() => {});
+    };
+
+    let targetId = '';
     let transport: WebSocketCdpTransport | null = null;
     let cdp: CdpSession | null = null;
     try {
+      const created = (await this.browserTransport.sendCommand('Target.createTarget', {
+        url: 'about:blank',
+        ...(effectiveContextId ? { browserContextId: effectiveContextId } : {}),
+      })) as { targetId: string };
+      targetId = created.targetId;
+      const pageWsUrl = `ws://127.0.0.1:${this.debugPort}/devtools/page/${targetId}`;
       transport = await WebSocketCdpTransport.connect(pageWsUrl, 'about:blank');
       this.openTransports.add(transport);
       cdp = new CdpSession(transport);
       cdp.attach();
-      this.pagesByTarget.set(targetId, { cdp, browserContextId: opts.browserContextId });
+      this.pagesByTarget.set(targetId, { cdp, browserContextId: effectiveContextId });
       await cdp.enableDomains();
       if (opts.captureConsole) await cdp.ensureRuntime().catch(() => {});
-      if (opts.ignoreHTTPSErrors ?? this.ignoreHTTPSErrors) {
-        await cdp.send('Security.setIgnoreCertificateErrors', { ignore: true }).catch(() => {});
-      }
+      await cdp.setIgnoreHTTPSErrors(effectiveIgnoreHttps).catch(() => {});
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width,
         height,
         deviceScaleFactor: 1,
         mobile: false,
       }).catch(() => {});
-      await this.applyPageEmulation(transport, cdp, opts);
+      await this.applyPageEmulation(transport, cdp, { ...opts, browserContextId: effectiveContextId });
       if (opts.extraHTTPHeaders) await cdp.setExtraHTTPHeaders(opts.extraHTTPHeaders).catch(() => {});
       if (opts.storageState) await cdp.importStorageState(opts.storageState).catch(() => {});
 
@@ -1249,13 +1648,16 @@ export class HeadlessBrowser {
         await cdp.navigate(opts.url);
       }
     } catch (err) {
-      this.pagesByTarget.delete(targetId);
+      if (targetId) this.pagesByTarget.delete(targetId);
       if (transport) {
         this.openTransports.delete(transport);
         try { cdp?.detach(); } catch { /* ignore */ }
         try { transport.detach(); } catch { /* ignore */ }
       }
-      await this.browserTransport.sendCommand('Target.closeTarget', { targetId }, undefined, 2_000).catch(() => {});
+      if (targetId) {
+        await this.browserTransport.sendCommand('Target.closeTarget', { targetId }, undefined, 2_000).catch(() => {});
+      }
+      await disposeAutoContext();
       throw err;
     }
 
@@ -1264,8 +1666,9 @@ export class HeadlessBrowser {
       this.openTransports.delete(transport!);
       cdp!.detach();
       await this.browserTransport.sendCommand('Target.closeTarget', { targetId }, undefined, 2_500).catch(() => {});
+      await disposeAutoContext();
     };
-    return { targetId, browserContextId: opts.browserContextId, transport, cdp, close };
+    return { targetId, browserContextId: effectiveContextId, transport, cdp, close };
   }
 
   /**
@@ -1373,33 +1776,48 @@ export class HeadlessBrowser {
       }
       this.browserTransport.detach();
       try { this.proc.stderr?.destroy(); } catch { /* ignore */ }
-      await new Promise<void>((resolve) => {
-        if (this.proc.exitCode !== null || this.proc.killed) {
-          resolve();
-          return;
+      if (this.launcherHandedOff && typeof this.liveBrowserPid === 'number' && this.liveBrowserPid > 1) {
+        killProcessTree(this.liveBrowserPid, 'SIGTERM');
+        const deadline = Date.now() + 700;
+        while (Date.now() < deadline && isPidAlive(this.liveBrowserPid)) {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, 60);
+            t.unref?.();
+          });
         }
-        let settled = false;
-        const finish = (): void => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(killTimer);
-          clearTimeout(hardTimer);
-          resolve();
-        };
-        let hardTimer: ReturnType<typeof setTimeout> | undefined;
-        const killTimer = setTimeout(() => {
-          killProcessTree(this.proc.pid, 'SIGKILL');
-          hardTimer = setTimeout(finish, 400);
-          hardTimer.unref?.();
-        }, 700);
-        killTimer.unref?.();
-        this.proc.once('exit', finish);
-        killProcessTree(this.proc.pid, 'SIGTERM');
-      });
+        if (isPidAlive(this.liveBrowserPid)) {
+          killProcessTree(this.liveBrowserPid, 'SIGKILL');
+        }
+      } else {
+        await new Promise<void>((resolve) => {
+          if (this.proc.exitCode !== null || this.proc.killed) {
+            resolve();
+            return;
+          }
+          let settled = false;
+          const finish = (): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(killTimer);
+            clearTimeout(hardTimer);
+            resolve();
+          };
+          let hardTimer: ReturnType<typeof setTimeout> | undefined;
+          const killTimer = setTimeout(() => {
+            killProcessTree(this.proc.pid, 'SIGKILL');
+            hardTimer = setTimeout(finish, 400);
+            hardTimer.unref?.();
+          }, 700);
+          killTimer.unref?.();
+          this.proc.once('exit', finish);
+          killProcessTree(this.proc.pid, 'SIGTERM');
+        });
+      }
       this.proc.unref?.();
     } finally {
       disarmReaper(this.reaper);
       if (typeof this.proc.pid === 'number') ACTIVE_CHROME_PIDS.delete(this.proc.pid);
+      if (typeof this.liveBrowserPid === 'number') ACTIVE_CHROME_PIDS.delete(this.liveBrowserPid);
       for (const dir of [this.tempProfileDir, this.tempDownloadDir, ...this.tempContextDownloadDirs]) {
         if (!dir) continue;
         ACTIVE_TEMP_DIRS.delete(path.resolve(dir));
@@ -1407,6 +1825,7 @@ export class HeadlessBrowser {
       }
       this.tempContextDownloadDirs.clear();
       this.contextDownloadDirs.clear();
+      this.contextIgnoreHttpsErrors.clear();
       this.cleanedUp = true;
       ACTIVE_HEADLESS_BROWSERS.delete(this.cleanupHandle);
       for (const fn of [...this.disconnectListeners]) {

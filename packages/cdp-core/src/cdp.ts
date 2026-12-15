@@ -314,10 +314,16 @@ export class CdpSession {
   private readonly eventListeners = new Map<keyof CdpSessionEventMap, Set<(payload: unknown) => void>>();
   private readonly routes: Array<{ matcher: RouteMatcher; test: (url: string, method: string) => boolean; handler: RouteHandler }> = [];
   private navigationGuard: NavigationGuard | null = null;
+  private socketSsrfProtection: { blockedUrlPatterns: string[]; guardScript: string } | null = null;
+  private socketGuardScriptId: string | null = null;
   private handleProxyAuth = false;
+  private ignoreHttpsErrors = false;
   private fetchEnabled = false;
   private fetchMode: 'off' | 'auth' | 'doc' | 'all' = 'off';
   private closeEmitted = false;
+  private readonly consumedDownloads = new WeakSet<DownloadRecord>();
+  private readonly pendingStorageOrigins = new Map<string, StorageOriginState>();
+  private storageHydrationScriptId: string | null = null;
   /** Last HTTP status observed on main-frame document responses (cleared before new navigation). */
   lastMainDocStatus: number | null = null;
   /** Ouvertures d'ONGLET/POPUP interceptées (window.open / target=_blank) —
@@ -532,9 +538,82 @@ export class CdpSession {
     }
   }
 
+  /** Returns the main top-level frame ID tracked by `Page.frameNavigated` (if known). */
+  getMainFrameId(): string | null {
+    return this.mainFrameId;
+  }
+
+  /** Enables or disables TLS certificate error bypass across the main frame and all attached/future OOPIFs (for self-signed corporate intranet certs). */
+  async setIgnoreHTTPSErrors(enabled: boolean): Promise<void> {
+    this.ignoreHttpsErrors = Boolean(enabled);
+    await this.send('Security.setIgnoreCertificateErrors', { ignore: this.ignoreHttpsErrors }).catch(() => {});
+    for (const sid of this.oopif.keys()) {
+      void this.sendTo(sid, 'Security.setIgnoreCertificateErrors', { ignore: this.ignoreHttpsErrors }, OOPIF_PROBE_MS).catch(() => {});
+    }
+  }
+
+  /** Returns whether this session currently bypasses TLS certificate errors. */
+  getIgnoreHTTPSErrors(): boolean {
+    return this.ignoreHttpsErrors;
+  }
+
+  /**
+   * Installs CDP-layer `Network.setBlockedURLs` (Tier-0 IMDS + debugger ports) AND a hardened pre-document
+   * `WebSocket` / `WebTransport` SSRF guard across the main frame and all existing/future OOPIFs.
+   */
+  async setSocketSsrfProtection(
+    config: { blockedUrlPatterns: string[]; guardScript: string } | null,
+  ): Promise<void> {
+    this.socketSsrfProtection = config;
+    if (this.socketGuardScriptId) {
+      const prevId = this.socketGuardScriptId;
+      this.socketGuardScriptId = null;
+      await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: prevId }).catch(() => {});
+    }
+    if (!config) {
+      await this.send('Network.setBlockedURLs', { urls: [] }).catch(() => {});
+      for (const sid of this.oopif.keys()) {
+        void this.sendTo(sid, 'Network.setBlockedURLs', { urls: [] }, OOPIF_PROBE_MS).catch(() => {});
+      }
+      return;
+    }
+    const urls = config.blockedUrlPatterns;
+    await this.send('Network.enable', {}).catch(() => {});
+    await this.send('Network.setBlockedURLs', { urls }).catch(() => {});
+    if (config.guardScript) {
+      const added = (await this.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: config.guardScript,
+      }).catch(() => null)) as { identifier?: string } | null;
+      if (added?.identifier) this.socketGuardScriptId = added.identifier;
+      // Also apply immediately to any already-loaded document (e.g. attachPopup / connectPage).
+      await this.send('Runtime.evaluate', { expression: config.guardScript, silent: true }, 1_500).catch(() => {});
+    }
+    for (const sid of this.oopif.keys()) {
+      void this.sendTo(sid, 'Network.enable', {}, OOPIF_PROBE_MS)
+        .then(() => this.sendTo(sid, 'Network.setBlockedURLs', { urls }, OOPIF_PROBE_MS))
+        .catch(() => {});
+      if (config.guardScript) {
+        void this.sendTo(sid, 'Page.addScriptToEvaluateOnNewDocument', { source: config.guardScript }, OOPIF_PROBE_MS).catch(() => {});
+        void this.sendTo(sid, 'Runtime.evaluate', { expression: config.guardScript, silent: true }, OOPIF_PROBE_MS).catch(() => {});
+      }
+    }
+  }
+
   /** Attend le prochain téléchargement terminé (QA, export CSV/PDF/factures). */
   waitForDownload(timeoutMs = 15_000): Promise<DownloadRecord> {
     const startedAt = Date.now();
+    // Resolve immediately if a download just completed during the triggering click's settle window (eliminates post-click race).
+    for (let i = this.downloads.length - 1; i >= 0; i--) {
+      const existing = this.downloads[i];
+      if (
+        existing.state === 'completed' &&
+        !this.consumedDownloads.has(existing) &&
+        existing.at >= startedAt - 2_500
+      ) {
+        this.consumedDownloads.add(existing);
+        return Promise.resolve(existing);
+      }
+    }
     return new Promise<DownloadRecord>((resolve, reject) => {
       const timer = setTimeout(() => {
         unsub();
@@ -542,7 +621,8 @@ export class CdpSession {
       }, timeoutMs);
       timer.unref?.();
       const unsub = this.on('download', (dl) => {
-        if (dl.at >= startedAt - 250 && dl.state === 'completed') {
+        if (dl.at >= startedAt - 2_500 && dl.state === 'completed' && !this.consumedDownloads.has(dl)) {
+          this.consumedDownloads.add(dl);
           clearTimeout(timer);
           unsub();
           resolve(dl);
@@ -614,14 +694,33 @@ export class CdpSession {
         : matcher instanceof RegExp
           ? (u: string) => matcher.test(u)
           : (() => {
-              const escaped = matcher
+              if (!matcher.includes('*')) {
+                const sub = matcher.toLowerCase();
+                return (u: string) => sub.length > 0 && u.toLowerCase().includes(sub);
+              }
+              // Linear collapse of repeated '*' (>2) and adjacent '**' segments to prevent polynomial glob backtracking.
+              let normalizedGlob = '';
+              let starRun = 0;
+              for (let gi = 0; gi < matcher.length; gi++) {
+                const ch = matcher[gi];
+                if (ch === '*') {
+                  starRun++;
+                  if (starRun <= 2) normalizedGlob += '*';
+                } else {
+                  starRun = 0;
+                  normalizedGlob += ch;
+                }
+              }
+              while (normalizedGlob.includes('**/**')) {
+                normalizedGlob = normalizedGlob.split('**/**').join('**');
+              }
+              const escaped = normalizedGlob
                 .replace(/[.+^${}()|[\]\\]/g, '\\$&')
                 .replace(/\*\*/g, '\u0000')
                 .replace(/\*/g, '[^/]*')
                 .replace(/\u0000/g, '.*');
               const re = new RegExp(`^${escaped}$`, 'i');
-              const sub = matcher.replace(/\*/g, '').toLowerCase();
-              return (u: string) => re.test(u) || (sub.length > 0 && u.toLowerCase().includes(sub));
+              return (u: string) => re.test(u) || re.test(u.split('?')[0]);
             })();
     const entry = { matcher, test, handler };
     this.routes.push(entry);
@@ -698,28 +797,60 @@ export class CdpSession {
     return { cookies, origins };
   }
 
-  /** Restaure un instantané `StorageState` (cookies + hydratation `localStorage`/`sessionStorage` avant le 1er script). */
+  private buildStorageHydrationScript(origins: StorageOriginState[]): string {
+    const payload = JSON.stringify(origins);
+    return `(() => {
+      try {
+        const list = ${payload};
+        const hit = list.find((o) => o && o.origin === location.origin);
+        if (!hit) return null;
+        if (Array.isArray(hit.localStorage)) {
+          for (const kv of hit.localStorage) localStorage.setItem(kv.name, kv.value);
+        }
+        if (Array.isArray(hit.sessionStorage)) {
+          for (const kv of hit.sessionStorage) sessionStorage.setItem(kv.name, kv.value);
+        }
+        return hit.origin;
+      } catch { return null; }
+    })();`;
+  }
+
+  private async syncStorageHydrationScript(): Promise<void> {
+    if (this.storageHydrationScriptId) {
+      const prevId = this.storageHydrationScriptId;
+      this.storageHydrationScriptId = null;
+      await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: prevId }).catch(() => {});
+    }
+    if (this.pendingStorageOrigins.size === 0) return;
+    const source = this.buildStorageHydrationScript([...this.pendingStorageOrigins.values()]);
+    const res = (await this.send('Page.addScriptToEvaluateOnNewDocument', { source }).catch(() => null)) as {
+      identifier?: string;
+    } | null;
+    if (res?.identifier) {
+      this.storageHydrationScriptId = res.identifier;
+    }
+  }
+
+  /** Restaure un instantané `StorageState` (cookies + hydratation one-shot `localStorage`/`sessionStorage` par origine sans écraser les mutations ultérieures). */
   async importStorageState(state: StorageState): Promise<void> {
     if (Array.isArray(state.cookies) && state.cookies.length > 0) {
       await this.setCookies(state.cookies);
     }
     if (Array.isArray(state.origins) && state.origins.length > 0) {
-      const payload = JSON.stringify(state.origins);
-      const hydrateExpr = `(() => {
-        try {
-          const list = ${payload};
-          const hit = list.find((o) => o && o.origin === location.origin);
-          if (!hit) return;
-          if (Array.isArray(hit.localStorage)) {
-            for (const kv of hit.localStorage) localStorage.setItem(kv.name, kv.value);
-          }
-          if (Array.isArray(hit.sessionStorage)) {
-            for (const kv of hit.sessionStorage) sessionStorage.setItem(kv.name, kv.value);
-          }
-        } catch {}
-      })();`;
-      await this.send('Page.addScriptToEvaluateOnNewDocument', { source: hydrateExpr }).catch(() => {});
-      await this.send('Runtime.evaluate', { expression: hydrateExpr, returnByValue: true }).catch(() => {});
+      for (const o of state.origins) {
+        if (o && typeof o.origin === 'string' && o.origin) {
+          this.pendingStorageOrigins.set(o.origin, o);
+        }
+      }
+      const immediateExpr = this.buildStorageHydrationScript([...this.pendingStorageOrigins.values()]);
+      const evalRes = (await this.send('Runtime.evaluate', { expression: immediateExpr, returnByValue: true }).catch(() => null)) as {
+        result?: { value?: string | null };
+      } | null;
+      const hydratedOrigin = typeof evalRes?.result?.value === 'string' ? evalRes.result.value : '';
+      if (hydratedOrigin) {
+        this.pendingStorageOrigins.delete(hydratedOrigin);
+      }
+      await this.syncStorageHydrationScript();
     }
   }
 
@@ -983,6 +1114,17 @@ export class CdpSession {
         // taper dans un champ D'IFRAME (login tiers, widget) resterait perdu.
         this.sendTo(sid, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
         this.sendTo(sid, 'Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
+        this.sendTo(sid, 'Security.setIgnoreCertificateErrors', { ignore: this.ignoreHttpsErrors }, OOPIF_PROBE_MS).catch(() => {});
+        if (this.socketSsrfProtection) {
+          const { blockedUrlPatterns, guardScript } = this.socketSsrfProtection;
+          this.sendTo(sid, 'Network.enable', {}, OOPIF_PROBE_MS)
+            .then(() => this.sendTo(sid, 'Network.setBlockedURLs', { urls: blockedUrlPatterns }, OOPIF_PROBE_MS))
+            .catch(() => {});
+          if (guardScript) {
+            this.sendTo(sid, 'Page.addScriptToEvaluateOnNewDocument', { source: guardScript }, OOPIF_PROBE_MS).catch(() => {});
+            this.sendTo(sid, 'Runtime.evaluate', { expression: guardScript, silent: true }, OOPIF_PROBE_MS).catch(() => {});
+          }
+        }
         if (this.fetchMode !== 'off') {
           this.sendTo(
             sid,
@@ -1040,6 +1182,16 @@ export class CdpSession {
         this.lastUrl = frame.url ?? this.lastUrl;
         this.mainFrameId = frame.id ?? this.mainFrameId; // l'identité du frame page
         this.deadOopifSessions.clear(); // le registre d'ids repart de zéro avec la page
+        // Disarm one-shot `importStorageState` for this origin once its first document navigation has committed,
+        // so live `localStorage`/`sessionStorage` mutations are NEVER overwritten on subsequent navigations/reloads.
+        if (this.pendingStorageOrigins.size > 0 && frame.url) {
+          try {
+            const navOrigin = new URL(frame.url).origin;
+            if (this.pendingStorageOrigins.delete(navOrigin)) {
+              void this.syncStorageHydrationScript().catch(() => {});
+            }
+          } catch { /* ignore non-origin URLs like about:blank */ }
+        }
         try { this.networkTap?.onNavigation(); } catch { /* non bloquant */ }
         this.emit('navigation', { url: this.lastUrl, hard: true });
       }
@@ -1082,9 +1234,16 @@ export class CdpSession {
       const resourceType = String(p.resourceType ?? 'Other').toLowerCase();
       const isRedirect = Boolean(p.redirectedRequestId);
       const proceedAfterGuard = () => {
-        const matched = this.routes.find((r) => {
-          try { return r.test(url, httpMethod); } catch { return false; }
-        });
+        // LIFO matching so newer QA fault-injection routes override earlier routes cleanly.
+        let matched: (typeof this.routes)[number] | undefined;
+        for (let i = this.routes.length - 1; i >= 0; i--) {
+          try {
+            if (this.routes[i].test(url, httpMethod)) {
+              matched = this.routes[i];
+              break;
+            }
+          } catch { /* ignore matcher error */ }
+        }
         if (!matched) {
           sendFetch('Fetch.continueRequest', { requestId }).catch(() => {});
           return;
@@ -1092,6 +1251,9 @@ export class CdpSession {
         let settled = false;
         const toHeaderArr = (h?: Record<string, string>) =>
           h ? Object.entries(h).map(([name, value]) => ({ name, value: String(value) })) : undefined;
+        const fidForRoute = typeof p.frameId === 'string' ? p.frameId : '';
+        const isMainFrameForRoute =
+          resourceType === 'document' && !sessionId && (!this.mainFrameId || !fidForRoute || fidForRoute === this.mainFrameId);
         const intercepted: InterceptedRequest = {
           requestId,
           url,
@@ -1120,6 +1282,20 @@ export class CdpSession {
           continue: async (overrides) => {
             if (settled) return;
             settled = true;
+            if (overrides?.url && this.navigationGuard) {
+              try {
+                await this.navigationGuard({
+                  url: overrides.url,
+                  resourceType,
+                  method: overrides.method ?? httpMethod,
+                  isRedirect: true,
+                  isMainFrame: isMainFrameForRoute,
+                });
+              } catch (err) {
+                await sendFetch('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+                throw err;
+              }
+            }
             await sendFetch('Fetch.continueRequest', {
               requestId,
               ...(overrides?.url ? { url: overrides.url } : {}),
@@ -1141,7 +1317,7 @@ export class CdpSession {
             if (!settled) sendFetch('Fetch.continueRequest', { requestId }).catch(() => {});
           });
       };
-      const isHttpLike = /^https?:/i.test(url);
+      const isHttpLike = /^(?:https?|wss?):/i.test(url);
       if (this.navigationGuard && (resourceType === 'document' || isHttpLike)) {
         const guard = this.navigationGuard;
         const fid = typeof p.frameId === 'string' ? p.frameId : '';
@@ -1330,7 +1506,7 @@ export class CdpSession {
   // ---------------- navigation & readiness ----------------
 
   async evaluate(expression: string): Promise<unknown> {
-    const r = (await this.send('Runtime.evaluate', { expression, returnByValue: true })) as {
+    const r = (await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })) as {
       result?: { value?: unknown };
     };
     return r?.result?.value ?? null;

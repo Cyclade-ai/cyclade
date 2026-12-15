@@ -12,6 +12,8 @@
 
 import { Buffer } from 'node:buffer';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import * as path from 'node:path';
 import {
   HeadlessBrowser,
@@ -61,6 +63,7 @@ import {
   waitForDocumentReady,
   waitForFirstContentHydration,
   waitForOverlayContentMount,
+  waitForSpaMainContentReady,
   waitWhileBusy,
 } from '../hands/stabilizer';
 import { assertSafeNavigationUrl, assertSafeNavigationUrlWithDns, type NavigationGuardOptions } from './security';
@@ -115,6 +118,12 @@ export interface CycladePageOptions {
   allowLocalhost?: boolean;
   /** Explicit loopback origins (e.g. `['http://localhost:4001']`) allowed for cross-port local OOPIF/subresource dev & QA. */
   allowedLoopbackOrigins?: string[];
+  /** Opt-in to allow corporate/private intranet targets (RFC1918, ULA, `.local`/`.internal`/`.corp`, corporate DNS->RFC1918). NEVER unlocks IMDS, link-local, loopback, debugger ports, or public->private pivots! */
+  allowPrivateNetwork?: boolean;
+  /** Fine-grained corporate intranet allowlist (exact origins, `*.suffix` wildcards, RFC1918 CIDRs, or exact intranet IPs). */
+  allowedPrivateOrigins?: string[];
+  /** Self-signed corporate TLS opt-in (`Security.setIgnoreCertificateErrors`). */
+  ignoreHTTPSErrors?: boolean;
   captureCrops?: boolean;
   confirmCommit?: boolean;
   trace?: CausalTraceBuffer;
@@ -137,8 +146,21 @@ export interface CycladeBrowserLaunchOptions extends HeadlessLaunchOptions {
   allowLocalhost?: boolean;
   /** Explicit loopback origins allowed for cross-port local OOPIF/subresource dev & QA. */
   allowedLoopbackOrigins?: string[];
+  /** Opt-in to allow corporate/private intranet targets (RFC1918, ULA, `.local`/`.internal`/`.corp`, corporate DNS->RFC1918). */
+  allowPrivateNetwork?: boolean;
+  /** Fine-grained corporate intranet allowlist (exact origins, `*.suffix` wildcards, RFC1918 CIDRs, or exact intranet IPs). */
+  allowedPrivateOrigins?: string[];
   captureCrops?: boolean;
   confirmCommit?: boolean;
+}
+
+export interface ScrollPageOptions {
+  amountPx?: number;
+  toY?: number;
+  /** Optional target element handle or label inside a specific scrollable pane (e.g. `'Filters'` or `'Invoices'`). */
+  target?: string | number;
+  /** Optional page region to scroll (`'LEFT_RAIL'`, `'MAIN'`, `'MAIN_STAGE'`, `'RIGHT_RAIL'`, `'OVERLAY'`). */
+  region?: Cyclade1Region8 | 'MAIN';
 }
 
 export interface ResolveNodeOptions {
@@ -177,6 +199,55 @@ export interface CycladeContext {
 export interface CycladeBrowserEventMap {
   popup: PopupTargetInfo;
   disconnected: void;
+}
+
+function safeUrlPathname(raw: string): string {
+  try {
+    return new URL(raw).pathname;
+  } catch {
+    return '';
+  }
+}
+
+/** Direct loopback-safe JSON GET (uses `agent: false` so corporate `HTTP_PROXY`/`NODE_USE_ENV_PROXY` never intercepts `http://127.0.0.1:<port>/json/list`). */
+function fetchCdpJsonDirect(urlStr: string, timeoutMs = 5_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      reject(new Error(`Invalid CDP endpoint URL: ${urlStr}`));
+      return;
+    }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const req = mod.get(
+      parsed,
+      { agent: false, timeout: timeoutMs },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 4 * 1024 * 1024) {
+            req.destroy(new Error('CDP /json/list response too large'));
+          }
+        });
+        res.on('end', () => {
+          if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+            reject(new Error(`CDP /json/list HTTP ${res.statusCode ?? 0}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error(`CDP /json/list timeout (${timeoutMs} ms)`)));
+    req.on('error', (err) => reject(err));
+  });
 }
 
 function parseHandle(raw: string | number): number {
@@ -245,24 +316,270 @@ export class CycladePage {
         if (Number.isInteger(p) && p > 0) blockedPorts.add(p);
       }
     }
+    const allowedPrivateList = (opts.allowedPrivateOrigins ?? [])
+      .map((s) => String(s ?? '').trim())
+      .filter(Boolean);
     this.navGuardOpts = {
       ...(allowedSet.size > 0 ? { allowedLoopbackOrigins: allowedSet } : {}),
+      ...(opts.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(allowedPrivateList.length > 0 ? { allowedPrivateOrigins: allowedPrivateList } : {}),
       blockedLoopbackPorts: blockedPorts,
     };
     this.network = new PassiveNetworkObserver(cdp);
     this.navGuardPromise = this.installPreSocketNavigationGuard();
   }
 
+  private buildSocketSsrfGuardScript(): string {
+    const cfg = {
+      allowLocalhost: Boolean(this.opts.allowLocalhost),
+      allowedLoopbackOrigins: [...(this.navGuardOpts.allowedLoopbackOrigins ?? [])].map((s) => s.toLowerCase()),
+      allowPrivateNetwork: Boolean(this.navGuardOpts.allowPrivateNetwork),
+      allowedPrivateOrigins: [...(this.navGuardOpts.allowedPrivateOrigins ?? [])].map((s) => String(s).trim().toLowerCase()).filter(Boolean),
+      blockedPorts: [...(this.navGuardOpts.blockedLoopbackPorts ?? new Set([9222, 9229]))],
+    };
+    return `(() => {
+      const CFG = ${JSON.stringify(cfg)};
+      const g = globalThis;
+      const _URL = g.URL;
+      const _DOMException = g.DOMException || Error;
+      const _ReflectConstruct = Reflect.construct;
+      const _defProp = Object.defineProperty;
+      const _trimDots = (s) => {
+        let h = String(s || '').trim().toLowerCase();
+        if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+        while (h.endsWith('.')) h = h.slice(0, -1);
+        return h;
+      };
+      const _parseV4 = (h) => {
+        const m = /^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/.exec(h);
+        if (!m) return null;
+        const o = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+        return o.every((x) => x >= 0 && x <= 255) ? o : null;
+      };
+      const _isCloudImds = (h) => {
+        if (!h) return true;
+        if (/^(?:0x[0-9a-f]+|\\d+)$/.test(h)) return true;
+        const v4 = _parseV4(h);
+        if (v4) {
+          if (v4[0] === 0) return true;
+          if (v4[0] === 169 && v4[1] === 254) return true;
+          if (v4[0] === 100 && v4[1] === 100 && v4[2] === 100 && v4[3] === 200) return true;
+          return false;
+        }
+        if (h.includes(':')) {
+          if (h === '::' || h === '0:0:0:0:0:0:0:0') return true;
+          if (h === 'fd00:ec2::254') return true;
+          if (/^fe[89ab][0-9a-f]:/i.test(h)) return true;
+          if (/^::ffff:(?:169\\.254\\.|0\\.|100\\.100\\.100\\.200$)/i.test(h)) return true;
+          return false;
+        }
+        return (
+          h === 'metadata' ||
+          h === 'metadata.google.internal' ||
+          h === 'metadata.goog' ||
+          h === 'instance-data' ||
+          h === 'instance-data.ec2.internal' ||
+          h === 'metadata.ec2.internal' ||
+          h === 'metadata.azure.internal' ||
+          h === 'metadata.nic.internal' ||
+          h === 'metadata.tencentyun.com' ||
+          h.endsWith('.metadata.google.internal') ||
+          h.endsWith('.metadata.goog') ||
+          h.endsWith('.metadata.tencentyun.com') ||
+          ((h.startsWith('metadata.') || h.startsWith('instance-data.')) && (h.endsWith('.internal') || h.endsWith('.local')))
+        );
+      };
+      const _isLoopback = (h) => {
+        if (!h) return false;
+        if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+        if (/^::ffff:(?:127\\.|7f[0-9a-f]{2}:)/i.test(h)) return true;
+        if (/^(?:127|0177|0x7f)(?:\\.|$)/i.test(h)) return true;
+        const v4 = _parseV4(h);
+        return Boolean(v4 && v4[0] === 127);
+      };
+      const _isLoopbackOrUnspec = (h) => _isLoopback(h) || h === '::' || /^0(?:\\.|$)/.test(h) || /^::ffff:0\\./i.test(h);
+      const _isIntranet = (h) => {
+        if (!h || _isCloudImds(h) || _isLoopback(h)) return false;
+        const v4 = _parseV4(h);
+        if (v4) {
+          if (v4[0] === 10) return true;
+          if (v4[0] === 172 && v4[1] >= 16 && v4[1] <= 31) return true;
+          if (v4[0] === 192 && v4[1] === 168) return true;
+          if (v4[0] === 100 && v4[1] >= 64 && v4[1] <= 127) return true;
+          return false;
+        }
+        if (h.includes(':')) return /^f[cd][0-9a-f]{2}:/i.test(h);
+        if (
+          h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan') || h.endsWith('.corp') ||
+          h.endsWith('.intranet') || h.endsWith('.private') || h.endsWith('.localdomain') || h.endsWith('.home.arpa')
+        ) return true;
+        return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(h);
+      };
+      const _effPort = (u) => {
+        if (u.port) { const n = Number(u.port); if (Number.isInteger(n) && n > 0 && n <= 65535) return n; }
+        return (u.protocol === 'wss:' || u.protocol === 'https:') ? 443 : 80;
+      };
+      const _matchesPrivateAllow = (h, port, isTls) => {
+        const proto = isTls ? 'https:' : 'http:';
+        const v4 = _parseV4(h);
+        const u32 = v4 ? ((((v4[0] << 24) >>> 0) + ((v4[1] << 16) >>> 0) + ((v4[2] << 8) >>> 0) + v4[3]) >>> 0) : null;
+        for (const entry of CFG.allowedPrivateOrigins) {
+          if (entry.includes('/') && !entry.includes('://')) {
+            const cm = /^(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})\\/(\\d{1,2})$/.exec(entry);
+            if (cm && u32 !== null) {
+              const co = _parseV4(cm[1]);
+              const pref = Number(cm[2]);
+              if (co && pref >= 8 && pref <= 32) {
+                const okRange = (co[0] === 10) || (co[0] === 172 && co[1] >= 16 && co[1] <= 31 && pref >= 12) || (co[0] === 192 && co[1] === 168 && pref >= 16) || (co[0] === 100 && co[1] >= 64 && co[1] <= 127 && pref >= 10);
+                if (okRange) {
+                  const mask = pref === 32 ? 0xffffffff : ((0xffffffff << (32 - pref)) >>> 0);
+                  const net = (((((co[0] << 24) >>> 0) + ((co[1] << 16) >>> 0) + ((co[2] << 8) >>> 0) + co[3]) >>> 0) & mask) >>> 0;
+                  if (((u32 & mask) >>> 0) === net) return true;
+                }
+              }
+            }
+            continue;
+          }
+          const wm = /^(?:(https?):\\/\\/)?\\*\\.([a-z0-9.-]+)(?::(\\d{1,5}))?$/.exec(entry);
+          if (wm) {
+            const rProto = wm[1] ? wm[1] + ':' : null;
+            const suf = _trimDots(wm[2]);
+            const rPort = wm[3] ? Number(wm[3]) : null;
+            if (suf && !suf.includes('*') && !_isCloudImds(suf) && !_isLoopback(suf)) {
+              if ((!rProto || rProto === proto) && (rPort === null || rPort === port) && h.endsWith('.' + suf)) return true;
+            }
+            continue;
+          }
+          if (/^https?:\\/\\//.test(entry)) {
+            try {
+              const pu = new _URL(entry);
+              const ph = _trimDots(pu.hostname);
+              if (ph === h && _effPort(pu) === port) return true;
+            } catch {}
+            continue;
+          }
+          const bare = _trimDots(entry.split(':')[0]);
+          if (bare && bare === h && _isIntranet(bare)) return true;
+        }
+        return false;
+      };
+      const _assertSocketUrl = (rawUrl, kind) => {
+        let u;
+        try {
+          u = new _URL(String(rawUrl), g.location ? g.location.href : undefined);
+        } catch {
+          throw new _DOMException('Blocked invalid ' + kind + ' URL', 'SecurityError');
+        }
+        if (kind === 'WebTransport') {
+          if (u.protocol !== 'https:') throw new _DOMException('Blocked non-https WebTransport URL', 'SecurityError');
+        } else if (u.protocol !== 'ws:' && u.protocol !== 'wss:' && u.protocol !== 'http:' && u.protocol !== 'https:') {
+          throw new _DOMException('Blocked forbidden WebSocket scheme: ' + u.protocol, 'SecurityError');
+        }
+        const host = _trimDots(u.hostname);
+        const port = _effPort(u);
+        const isTls = u.protocol === 'wss:' || u.protocol === 'https:';
+        if (_isLoopbackOrUnspec(host) && CFG.blockedPorts.includes(port)) {
+          throw new _DOMException('Blocked ' + kind + ' to local debugger port :' + port, 'SecurityError');
+        }
+        if (_isCloudImds(host)) {
+          throw new _DOMException('Blocked ' + kind + ' to cloud metadata / link-local host ' + host, 'SecurityError');
+        }
+        let curHost = '';
+        let curPort = 0;
+        let curHttp = false;
+        try {
+          if (g.location && g.location.href) {
+            const cu = new _URL(g.location.href);
+            if (cu.protocol === 'http:' || cu.protocol === 'https:') {
+              curHttp = true;
+              curHost = _trimDots(cu.hostname);
+              curPort = _effPort(cu);
+            }
+          }
+        } catch {}
+        if (curHttp && curHost === host && curPort === port) return;
+        if (_isLoopback(host)) {
+          const httpOrigin = (isTls ? 'https://' : 'http://') + (host.includes(':') ? '[' + host + ']' : host) + ((isTls && port === 443) || (!isTls && port === 80) ? '' : ':' + port);
+          if (CFG.allowLocalhost && curHttp && _isLoopback(curHost) && CFG.allowedLoopbackOrigins.includes(httpOrigin)) {
+            return;
+          }
+          throw new _DOMException('Blocked cross-origin loopback ' + kind + ' to ' + host + ':' + port, 'SecurityError');
+        }
+        if (_isIntranet(host)) {
+          const curIsPublic = curHttp && !_isLoopback(curHost) && !_isIntranet(curHost) && !_isCloudImds(curHost);
+          if (curIsPublic) {
+            throw new _DOMException('Blocked public-to-private ' + kind + ' pivot to ' + host, 'SecurityError');
+          }
+          if (CFG.allowPrivateNetwork || _matchesPrivateAllow(host, port, isTls)) return;
+          throw new _DOMException('Blocked private intranet ' + kind + ' to ' + host, 'SecurityError');
+        }
+      };
+      if (typeof g.WebSocket === 'function' && !g.WebSocket.__cycladeGuarded) {
+        const OrigWS = g.WebSocket;
+        const GuardedWS = new Proxy(OrigWS, {
+          construct(target, args, newTarget) {
+            _assertSocketUrl(args[0], 'WebSocket');
+            return _ReflectConstruct(target, args, newTarget === GuardedWS ? target : newTarget);
+          },
+          get(target, prop, receiver) {
+            if (prop === '__cycladeGuarded') return true;
+            return Reflect.get(target, prop, target);
+          },
+        });
+        try {
+          _defProp(g, 'WebSocket', { value: GuardedWS, writable: false, configurable: false, enumerable: true });
+        } catch {
+          try { g.WebSocket = GuardedWS; } catch {}
+        }
+      }
+      if (typeof g.WebTransport === 'function' && !g.WebTransport.__cycladeGuarded) {
+        const OrigWT = g.WebTransport;
+        const GuardedWT = new Proxy(OrigWT, {
+          construct(target, args, newTarget) {
+            _assertSocketUrl(args[0], 'WebTransport');
+            return _ReflectConstruct(target, args, newTarget === GuardedWT ? target : newTarget);
+          },
+          get(target, prop, receiver) {
+            if (prop === '__cycladeGuarded') return true;
+            return Reflect.get(target, prop, target);
+          },
+        });
+        try {
+          _defProp(g, 'WebTransport', { value: GuardedWT, writable: false, configurable: false, enumerable: true });
+        } catch {
+          try { g.WebTransport = GuardedWT; } catch {}
+        }
+      }
+    })();`;
+  }
+
   private installPreSocketNavigationGuard(): Promise<void> {
     if (typeof this.cdp.setNavigationGuard !== 'function') return Promise.resolve();
-    return this.cdp
+    const blockedUrlPatterns = [
+      '*://169.254.*',
+      '*://100.100.100.200/*',
+      '*://metadata.google.internal/*',
+      '*://metadata.goog/*',
+      '*://*.metadata.goog/*',
+      '*://instance-data*',
+      '*://metadata.ec2.internal/*',
+      '*://metadata.azure.internal/*',
+      '*://metadata.nic.internal/*',
+      '*://metadata.tencentyun.com/*',
+      '*://[fd00:ec2::254]/*',
+    ];
+    for (const p of this.navGuardOpts.blockedLoopbackPorts ?? new Set([9222, 9229])) {
+      blockedUrlPatterns.push(`*://*:${p}/*`, `*://*:${p}`);
+    }
+    const navP = this.cdp
       .setNavigationGuard(async ({ url, isMainFrame }) => {
         const raw = (url || '').trim();
         if (!raw || raw === 'about:blank' || raw === 'about:srcdoc') return;
+        const checkUrl = raw.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:');
         const activeCur = this.guardOriginUrl || this.lastWorld?.url || '';
         try {
           await assertSafeNavigationUrlWithDns(
-            raw,
+            checkUrl,
             activeCur,
             Boolean(this.opts.allowLocalhost),
             this.navGuardOpts,
@@ -275,6 +592,16 @@ export class CycladePage {
         }
       })
       .catch(() => {});
+    const sockP =
+      typeof this.cdp.setSocketSsrfProtection === 'function'
+        ? this.cdp
+            .setSocketSsrfProtection({
+              blockedUrlPatterns,
+              guardScript: this.buildSocketSsrfGuardScript(),
+            })
+            .catch(() => {})
+        : Promise.resolve();
+    return Promise.all([navP, sockP]).then(() => undefined);
   }
 
   private async ensureNavigationGuardReady(): Promise<void> {
@@ -426,16 +753,24 @@ export class CycladePage {
   getNavigationSecurityPolicy(): {
     allowLocalhost: boolean;
     allowedLoopbackOrigins?: ReadonlySet<string>;
+    allowPrivateNetwork?: boolean;
+    allowedPrivateOrigins?: readonly string[];
     blockedLoopbackPorts?: ReadonlySet<number>;
+    ignoreHTTPSErrors?: boolean;
   } {
     return {
       allowLocalhost: Boolean(this.opts.allowLocalhost),
       ...(this.navGuardOpts.allowedLoopbackOrigins
         ? { allowedLoopbackOrigins: this.navGuardOpts.allowedLoopbackOrigins }
         : {}),
+      ...(this.navGuardOpts.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+      ...(Array.isArray(this.navGuardOpts.allowedPrivateOrigins) && this.navGuardOpts.allowedPrivateOrigins.length > 0
+        ? { allowedPrivateOrigins: this.navGuardOpts.allowedPrivateOrigins }
+        : {}),
       ...(this.navGuardOpts.blockedLoopbackPorts
         ? { blockedLoopbackPorts: this.navGuardOpts.blockedLoopbackPorts }
         : {}),
+      ...(this.opts.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
     };
   }
 
@@ -746,19 +1081,114 @@ export class CycladePage {
       return candidates[0].nd;
     }
 
-    // Repli zero-shot multilingue `iconAlign256` pour boutons-icônes sans texte
+    // Repli zero-shot multilingue `iconAlign256` STRICTEMENT réservé aux boutons-icônes sans texte visible
+    // (ne JAMAIS cliquer un bouton textuel différent comme "Page 2" lorsqu'on cherche "Next Page" !).
     if (!fieldsOnly) {
-      const occludedMask = world.nodes.map((n) => Boolean(n.atom.occluded));
-      const interactiveMask = world.nodes.map((n) => n.interactive && matchesFilters(n));
-      const hit = this.engine.findBestIcons256(q, world.perception, {
-        limit: 1,
-        minScore: 0.36,
-        occludedMask,
-        interactiveMask,
-      })[0];
-      if (hit && world.nodes[hit.idx]) return world.nodes[hit.idx];
+      const hasVisibleText = (n: CycladeNode): boolean => {
+        const lbl = (world.labelOf(n.idx) || '').trim();
+        const own = (n.atom.texte || '').trim();
+        const combined = lbl || own;
+        return (
+          combined.length > 0 &&
+          !/^[\uE000-\uF8FF\uFE00-\uFE0F\u200B-\u200D\uFFF0-\uFFFF]+$/.test(combined)
+        );
+      };
+      const occludedMask = world.nodes.map((n) => Boolean(n.atom.occluded || n.atom.opticallyInvisible));
+      const interactiveMask = world.nodes.map(
+        (n) => n.interactive && !hasVisibleText(n) && matchesFilters(n),
+      );
+      if (interactiveMask.some(Boolean)) {
+        const hit = this.engine.findBestIcons256(q, world.perception, {
+          limit: 1,
+          minScore: 0.36,
+          occludedMask,
+          interactiveMask,
+        })[0];
+        if (hit && world.nodes[hit.idx]) return world.nodes[hit.idx];
+      }
     }
     return null;
+  }
+
+  /**
+   * When a named target control (`'Sort By'`, `'Status'`, etc.) is currently scrolled out of view inside an inner
+   * `overflow-y: auto|scroll` pane (so Retina overflow-clipping omitted it), smoothly scroll that inner pane to
+   * reveal the visible control and re-observe via Retina + Cyclade-1 (zero Anti-IPI leakage — never returns raw DOM text).
+   */
+  private async revealClippedControlInInnerPane(
+    target: string | number,
+    world: CycladeWorld,
+    resolveOpts?: ResolveNodeOptions,
+  ): Promise<{ world: CycladeWorld; node: CycladeNode } | null> {
+    if (typeof target !== 'string' || parseHandle(target) >= 0) return null;
+    const q = target.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (q.length < 2) return null;
+    const hasScrollablePane = world.retina.champ.boites.some((b) => b.scrollable);
+    if (!hasScrollablePane) return null;
+    const fieldsOnly = Boolean(resolveOpts?.fieldsOnly);
+    const expr = `(() => {
+      const q = ${JSON.stringify(q)};
+      const fieldsOnly = ${JSON.stringify(fieldsOnly)};
+      const scrollers = [];
+      for (const el of document.querySelectorAll('*')) {
+        if (el.scrollHeight <= el.clientHeight + 16) continue;
+        const cs = getComputedStyle(el);
+        if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll' && cs.overflowY !== 'overlay') continue;
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.1) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width >= 120 && r.height >= 120 && r.bottom > 0 && r.top < window.innerHeight) {
+          scrollers.push({ el, r });
+        }
+      }
+      if (scrollers.length === 0) return false;
+      const sel = fieldsOnly
+        ? 'input:not([type="hidden"]), select, textarea, [role="combobox"], [role="listbox"], [role="textbox"], [role="searchbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"]'
+        : 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="combobox"], [role="listbox"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemradio"]';
+      const labelTextOf = (ctrl) => {
+        const parts = [];
+        const al = ctrl.getAttribute('aria-label');
+        if (al) parts.push(al);
+        const ph = ctrl.getAttribute('placeholder');
+        if (ph) parts.push(ph);
+        if (ctrl.id) {
+          const lb = document.querySelector('label[for="' + CSS.escape(ctrl.id) + '"]');
+          if (lb && lb.innerText) parts.push(lb.innerText);
+        }
+        const wrapLb = ctrl.closest && ctrl.closest('label');
+        if (wrapLb && wrapLb.innerText) parts.push(wrapLb.innerText);
+        if (ctrl.tagName !== 'SELECT' && ctrl.innerText) parts.push(ctrl.innerText);
+        return parts.join(' ').replace(/\\s+/g, ' ').trim().toLowerCase();
+      };
+      for (const sc of scrollers) {
+        for (const ctrl of sc.el.querySelectorAll(sel)) {
+          const cs = getComputedStyle(ctrl);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.1) continue;
+          if (ctrl.getAttribute('aria-hidden') === 'true') continue;
+          const cr = ctrl.getBoundingClientRect();
+          const clippedOutside = cr.bottom <= sc.r.top + 4 || cr.top >= sc.r.bottom - 4;
+          if (!clippedOutside) continue;
+          const hay = labelTextOf(ctrl);
+          if (hay && (hay === q || hay.includes(q))) {
+            try { ctrl.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); } catch {}
+            return true;
+          }
+        }
+      }
+      return false;
+    })()`;
+    const scrolled = Boolean(
+      await this.cdp
+        .send('Runtime.evaluate', { expression: expr, returnByValue: true }, 1_200)
+        .then((r) => (r as { result?: { value?: boolean } })?.result?.value)
+        .catch(() => false),
+    );
+    if (!scrolled) return null;
+    await this.sleepAbortable(45);
+    const freshObs = await this.observe();
+    const freshNode =
+      (fieldsOnly ? this.resolveNode(target, freshObs.world, resolveOpts) : null) ??
+      this.resolveNode(target, freshObs.world, { ...resolveOpts, fieldsOnly: false });
+    return freshNode ? { world: freshObs.world, node: freshNode } : null;
   }
 
   // ── 1. OBSERVE (Retina → Cyclade-1 → Cyclade-1D) ──
@@ -800,6 +1230,7 @@ export class CycladePage {
     before: CycladeWorld,
     after: CycladeWorld,
     targetNode?: CycladeNode,
+    clientErrorTriggered = false,
   ): {
     openedOverlay: boolean;
     revealedNodesCount: number;
@@ -807,11 +1238,31 @@ export class CycladePage {
     noOp: boolean;
     wasBlockingOverlay: boolean;
     targetInOverlay: boolean;
+    validationErrorAppeared: boolean;
   } {
-    const countOverlayNodes = (w: CycladeWorld): number => {
+    const countOverlayNodes = (w: CycladeWorld, interactiveOnly = false): number => {
       let c = 0;
       for (const n of w.nodes) {
-        if (!n.atom.occluded && !n.atom.opticallyInvisible && (n.atom.zPlane >= 1 || n.region8 === 'OVERLAY' || n.region8 === 'POPOVER')) {
+        if (n.atom.occluded || n.atom.opticallyInvisible) continue;
+        // Never count transient validation alerts (`role="alert"` / `ALERT_ERROR`) as opening a new overlay!
+        if (n.atom.roleAttr === 'alert' || n.role40 === 'ALERT_ERROR') continue;
+        if (interactiveOnly && !n.interactive) continue;
+        if (n.atom.zPlane >= 1 || n.region8 === 'OVERLAY' || n.region8 === 'POPOVER') {
+          c++;
+        }
+      }
+      return c;
+    };
+    const countValidationSignals = (w: CycladeWorld): number => {
+      let c = 0;
+      for (const n of w.nodes) {
+        if (n.atom.occluded || n.atom.opticallyInvisible) continue;
+        if (
+          (n.role40 === 'ALERT_ERROR' && n.roleConf >= 0.45) ||
+          n.atom.roleAttr === 'alert' ||
+          n.guard.isInvalid ||
+          n.atom.invalid
+        ) {
           c++;
         }
       }
@@ -819,23 +1270,32 @@ export class CycladePage {
     };
     const beforeOverlayCount = countOverlayNodes(before);
     const afterOverlayCount = countOverlayNodes(after);
-    const openedOverlay =
-      (!before.blockingOverlay && after.blockingOverlay) ||
-      afterOverlayCount > beforeOverlayCount;
+    const beforeInteractiveOverlay = countOverlayNodes(before, true);
+    const afterInteractiveOverlay = countOverlayNodes(after, true);
 
     let revealedNodesCount = 0;
     let unlockedControl = false;
+    let deltaErrorAppeared = false;
     if (after.temporalMode) {
       for (const n of after.nodes) {
         if (n.atom.occluded || n.atom.opticallyInvisible) continue;
         if (n.delta8 === 'NODE_REVEALED' && n.deltaConf >= 0.45) revealedNodesCount++;
         if (n.delta8 === 'STATE_UNLOCKED' && n.deltaConf >= 0.50) unlockedControl = true;
+        if (n.delta8 === 'ERROR_APPEARED' && n.deltaConf >= 0.45) deltaErrorAppeared = true;
       }
     } else {
       const beforeVis = before.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible).length;
       const afterVis = after.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible).length;
       revealedNodesCount = Math.max(0, afterVis - beforeVis);
     }
+    const validationErrorAppeared =
+      Boolean(clientErrorTriggered) ||
+      deltaErrorAppeared ||
+      countValidationSignals(after) > countValidationSignals(before);
+    const openedOverlay =
+      (!before.blockingOverlay && after.blockingOverlay) ||
+      (afterOverlayCount > beforeOverlayCount &&
+        !(validationErrorAppeared && before.blockingOverlay && afterInteractiveOverlay <= beforeInteractiveOverlay));
 
     return {
       openedOverlay,
@@ -849,6 +1309,7 @@ export class CycladePage {
             targetNode.region8 === 'OVERLAY' ||
             targetNode.region8 === 'POPOVER'),
       ),
+      validationErrorAppeared,
     };
   }
 
@@ -989,6 +1450,8 @@ export class CycladePage {
     const t0 = Date.now();
     await this.guardPolicy(opName);
     const prevUrl = this.lastWorld?.url || '';
+    const prevTitle = this.lastWorld?.title || '';
+    const prevPath = safeUrlPathname(prevUrl);
     const wasBlockingOverlay = Boolean(this.lastWorld?.blockingOverlay);
     const hardEpochBefore = this.cdp.hardNavEpoch;
     const navEpochBefore = this.cdp.navEpoch;
@@ -1085,6 +1548,13 @@ export class CycladePage {
     if (isCrossDoc) {
       await waitWhileBusy(this.cdp, 2_200);
     }
+    const backPathChanged = Boolean(targetUrl && safeUrlPathname(targetUrl) !== prevPath);
+    await waitForSpaMainContentReady(this.cdp, {
+      getInflightRequests: () => this.network.inflightAppCount,
+      previousTitle: prevTitle,
+      urlPathChanged: backPathChanged,
+      maxMs: 2_200,
+    }).catch(() => false);
     await this.enforceLandedUrlSafe(opName, prevUrl, t0);
     let obs = await this.observe();
     if (isCrossDoc && obs.view1d.visibleNodes <= 1 && !obs.world.pageSignals?.antiBot?.blocked) {
@@ -1129,15 +1599,44 @@ export class CycladePage {
     const prevUrl = this.lastWorld?.url || '';
     this.lastFocusedBackendId = 0;
     this.lastInteractedPoint = null;
+    // Clear pre-reload network responses so stale pre-reload errors (e.g. a previously fault-injected 503)
+    // do not pollute post-reload `networkJson()` diagnostics.
+    this.network.clear();
     try {
       await this.cdp.send('Page.reload', {});
     } catch (err) {
       this.notifyDone('reload', t0, false);
       throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
     }
-    await waitForDocumentReady(this.cdp, 2000);
+    await waitForDocumentReady(this.cdp, 4_000);
+    await settleAfterAction(this.cdp, {
+      mode: 'navigation',
+      getInflightRequests: () => this.network.inflightAppCount,
+      maxMs: 2_600,
+    }).catch(() => {});
+    await waitWhileBusy(this.cdp, 2_400);
+    await waitForSpaMainContentReady(this.cdp, {
+      getInflightRequests: () => this.network.inflightAppCount,
+      maxMs: 2_000,
+    }).catch(() => false);
     await this.enforceLandedUrlSafe('reload', prevUrl, t0);
-    const obs = await this.observe();
+    let obs = await this.observe();
+    if (obs.view1d.visibleNodes <= 1 && !obs.world.pageSignals?.antiBot?.blocked) {
+      const hydrated = await waitForFirstContentHydration(this.cdp, {
+        getInflightRequests: () => this.network.inflightAppCount,
+        maxMs: 2_000,
+      }).catch(() => false);
+      if (hydrated || this.network.inflightAppCount > 0) {
+        await settleAfterAction(this.cdp, {
+          mode: 'navigation',
+          getInflightRequests: () => this.network.inflightAppCount,
+          maxMs: 1_200,
+        }).catch(() => {});
+        await waitWhileBusy(this.cdp, 1_500);
+        await this.enforceLandedUrlSafe('reload', prevUrl, t0);
+        obs = await this.observe();
+      }
+    }
     this.notifyDone('reload', t0, true, obs.world.url);
     return { ok: true, url: obs.world.url, ...obs };
   }
@@ -1150,8 +1649,15 @@ export class CycladePage {
     const t0 = Date.now();
     await this.guardPolicy('click', String(target));
     await this.ensureNavigationGuardReady();
-    const world = await this.ensureWorld();
-    const node = this.resolveNode(target, world, clickOpts);
+    let world = await this.ensureWorld();
+    let node = this.resolveNode(target, world, clickOpts);
+    if (!node) {
+      const revealed = await this.revealClippedControlInInnerPane(target, world, clickOpts);
+      if (revealed) {
+        world = revealed.world;
+        node = revealed.node;
+      }
+    }
     if (!node) {
       this.notifyDone('click', t0, false, String(target));
       throw new TargetNotFoundError(target, 'click target not found');
@@ -1198,7 +1704,10 @@ export class CycladePage {
 
     const anchor = buildSemanticAnchorFromNode(world, node.idx);
     const urlBefore = world.url;
+    const titleBefore = world.title || '';
+    const pathBefore = safeUrlPathname(urlBefore);
     const appSeqBefore = this.network.appRequestSeq;
+    const errSeqBefore = this.network.clientErrorSeq;
     const isDismissClick =
       node.causal8 === 'DISMISS_OVERLAY' ||
       node.role40 === 'OBSTACLE_EXIT' ||
@@ -1209,6 +1718,14 @@ export class CycladePage {
         node.role40 === 'DISCLOSURE_TOGGLE' ||
         node.role40 === 'SEARCH_INPUT' ||
         node.atom.expanded === false);
+    const isNavOrAsyncViewClick =
+      !isDismissClick &&
+      (node.atom.isNativeLink ||
+        node.causal8 === 'NAVIGATE' ||
+        node.role40 === 'PAGINATION' ||
+        node.role40 === 'TAB' ||
+        node.role40 === 'NAV_LINK' ||
+        node.role40 === 'FILTER_OPTION');
     this.lastBlockedSsrf = null;
     this.guardOriginUrl = urlBefore || '';
     this.pendingAction = { kind: 'click', targetIdx: node.idx, url: urlBefore };
@@ -1216,13 +1733,13 @@ export class CycladePage {
     const res = await performClick(this.cdp, world, node);
     await settleAfterAction(this.cdp, {
       mode: 'action',
-      predictedCausal: node.causal8,
+      predictedCausal: isNavOrAsyncViewClick && node.causal8 === 'NO_EFFECT' ? 'NAVIGATE' : node.causal8,
       watchExitAnimations: isDismissClick,
       watchOverlayMount: isOverlayOpenClick,
       getInflightRequests: () => this.network.inflightAppCount,
       getAppRequestSeq: () => this.network.appRequestSeq,
       appRequestSeqBefore: appSeqBefore,
-      maxMs: clickOpts?.timeoutMs ?? 1800,
+      maxMs: clickOpts?.timeoutMs ?? (isNavOrAsyncViewClick ? 2_600 : 1_800),
     }).catch(() => {});
     const landedAfterClick = await this.enforceLandedUrlSafe('click', urlBefore, t0);
     const navigated = Boolean(landedAfterClick && landedAfterClick !== urlBefore);
@@ -1230,6 +1747,17 @@ export class CycladePage {
       await waitForDocumentReady(this.cdp, Math.min(3500, clickOpts?.timeoutMs ?? 3500));
       await waitWhileBusy(this.cdp, clickOpts?.timeoutMs ?? 3500);
       await this.enforceLandedUrlSafe('click', urlBefore, t0);
+    }
+    if (navigated || isNavOrAsyncViewClick || this.network.inflightAppCount > 0) {
+      const spaWaited = await waitForSpaMainContentReady(this.cdp, {
+        getInflightRequests: () => this.network.inflightAppCount,
+        previousTitle: titleBefore,
+        urlPathChanged: navigated && safeUrlPathname(landedAfterClick) !== pathBefore,
+        maxMs: Math.min(2_400, clickOpts?.timeoutMs ?? 2_400),
+      }).catch(() => false);
+      if (spaWaited) {
+        await this.enforceLandedUrlSafe('click', urlBefore, t0);
+      }
     }
     let obs = await this.observe();
     if (!navigated && !isDismissClick) {
@@ -1242,7 +1770,7 @@ export class CycladePage {
       succeeded: res.ok,
       anchor,
       commit: verdict.requiresConfirmation,
-      ...this.computeTraceTransition(world, obs.world, node),
+      ...this.computeTraceTransition(world, obs.world, node, this.network.clientErrorSeq > errSeqBefore),
     });
     this.notifyDone('click', t0, res.ok, label);
     return { ok: res.ok, clicked: `@${node.idx}`, label, method: res.method, ...obs };
@@ -1265,10 +1793,17 @@ export class CycladePage {
     const t0 = Date.now();
     this.checkAborted();
     await this.ensureNavigationGuardReady();
-    const world = await this.ensureWorld();
-    const node =
+    let world = await this.ensureWorld();
+    let node =
       this.resolveNode(target, world, { ...typeOpts, fieldsOnly: true }) ??
       this.resolveNode(target, world, typeOpts);
+    if (!node) {
+      const revealed = await this.revealClippedControlInInnerPane(target, world, { ...typeOpts, fieldsOnly: true });
+      if (revealed) {
+        world = revealed.world;
+        node = revealed.node;
+      }
+    }
     const label = node ? (world.labelOf(node.idx) || `@${node.idx}`) : String(target);
     const strText = String(text);
     const isSensitive = Boolean(
@@ -1387,10 +1922,17 @@ export class CycladePage {
   ): Promise<PageActionOutcome & { target: string; label: string; value: string; method: string }> {
     const t0 = Date.now();
     await this.guardPolicy('select', String(target), option);
-    const world = await this.ensureWorld();
-    const node =
+    let world = await this.ensureWorld();
+    let node =
       this.resolveNode(target, world, { ...selectOpts, fieldsOnly: true }) ??
       this.resolveNode(target, world, selectOpts);
+    if (!node) {
+      const revealed = await this.revealClippedControlInInnerPane(target, world, { ...selectOpts, fieldsOnly: true });
+      if (revealed) {
+        world = revealed.world;
+        node = revealed.node;
+      }
+    }
     if (!node) {
       this.notifyDone('select', t0, false, String(target));
       throw new TargetNotFoundError(target, 'select control not found');
@@ -1445,10 +1987,17 @@ export class CycladePage {
   ): Promise<PageActionOutcome & { target: string; label: string; checked: boolean; method: string }> {
     const t0 = Date.now();
     await this.guardPolicy('toggle', String(target), desired);
-    const world = await this.ensureWorld();
-    const node =
+    let world = await this.ensureWorld();
+    let node =
       this.resolveNode(target, world, { ...toggleOpts, fieldsOnly: true }) ??
       this.resolveNode(target, world, toggleOpts);
+    if (!node) {
+      const revealed = await this.revealClippedControlInInnerPane(target, world, { ...toggleOpts, fieldsOnly: true });
+      if (revealed) {
+        world = revealed.world;
+        node = revealed.node;
+      }
+    }
     if (!node) {
       this.notifyDone('toggle', t0, false, String(target));
       throw new TargetNotFoundError(target, 'toggle control not found');
@@ -1666,23 +2215,119 @@ export class CycladePage {
 
   async scroll(
     direction: 'down' | 'up' | 'top' | 'bottom' = 'down',
-    amountPx?: number,
+    amountPxOrOpts?: number | ScrollPageOptions,
     toY?: number,
+    scrollOpts?: ScrollPageOptions,
   ): Promise<PageActionOutcome & { scrollY: number; docHeight: number }> {
     const t0 = Date.now();
-    await this.guardPolicy('scroll', toY !== undefined ? `y=${toY}` : direction, amountPx);
+    const mergedOpts: ScrollPageOptions =
+      typeof amountPxOrOpts === 'object' && amountPxOrOpts !== null
+        ? { ...amountPxOrOpts, ...scrollOpts }
+        : {
+            ...(typeof amountPxOrOpts === 'number' ? { amountPx: amountPxOrOpts } : {}),
+            ...(toY !== undefined ? { toY } : {}),
+            ...scrollOpts,
+          };
+    const effAmount = mergedOpts.amountPx;
+    const effToY = mergedOpts.toY;
+    const targetDesc =
+      effToY !== undefined
+        ? `y=${effToY}`
+        : mergedOpts.target !== undefined
+          ? `${direction}@${String(mergedOpts.target)}`
+          : mergedOpts.region
+            ? `${direction}@${mergedOpts.region}`
+            : direction;
+    await this.guardPolicy('scroll', targetDesc, effAmount);
     this.pendingAction = null;
-    const vh = this.lastWorld?.viewport.height ?? 800;
-    const closedScrollHints = (this.lastWorld?.retina.champ.boites ?? [])
+    const world = this.lastWorld;
+    const urlBefore = world?.url || '';
+    const vh = world?.viewport.height ?? 800;
+    const vw = world?.viewport.width ?? 1280;
+
+    let anchorPoint: [number, number] | null = this.lastInteractedPoint;
+    let explicitTarget = false;
+    if (world && mergedOpts.target !== undefined) {
+      let matchedNode = this.resolveNode(mergedOpts.target, world, {
+        ...(mergedOpts.region ? { region: mergedOpts.region } : {}),
+      });
+      if (!matchedNode && typeof mergedOpts.target === 'string') {
+        const qLow = mergedOpts.target.replace(/\s+/g, ' ').trim().toLowerCase();
+        if (qLow) {
+          const wantedReg = mergedOpts.region === 'MAIN' ? 'MAIN_STAGE' : mergedOpts.region;
+          matchedNode =
+            world.nodes.find((nd) => {
+              if (nd.atom.occluded || nd.atom.opticallyInvisible) return false;
+              if (wantedReg && nd.region8 !== wantedReg && !(wantedReg === 'OVERLAY' && nd.atom.zPlane >= 1)) return false;
+              const hay = `${world.labelOf(nd.idx)} ${nd.atom.texte}`.toLowerCase();
+              return hay.includes(qLow);
+            }) ?? null;
+        }
+      }
+      if (matchedNode) {
+        const [vx, vy, vww, vhh] = matchedNode.atom.vpRect;
+        if (vww > 0 && vhh > 0) {
+          anchorPoint = [Math.round(vx + vww * 0.5), Math.round(vy + vhh * 0.5)];
+          explicitTarget = true;
+        }
+      }
+    } else if (world && mergedOpts.region) {
+      const wantedReg = mergedOpts.region === 'MAIN' ? 'MAIN_STAGE' : mergedOpts.region;
+      const regNodes = world.nodes.filter(
+        (nd) =>
+          !nd.atom.occluded &&
+          !nd.atom.opticallyInvisible &&
+          nd.atom.inViewport &&
+          (nd.region8 === wantedReg || (wantedReg === 'OVERLAY' && nd.atom.zPlane >= 1)),
+      );
+      if (regNodes.length > 0) {
+        let sx = 0;
+        let sy = 0;
+        for (const nd of regNodes) {
+          sx += nd.atom.vpRect[0] + nd.atom.vpRect[2] * 0.5;
+          sy += nd.atom.vpRect[1] + nd.atom.vpRect[3] * 0.5;
+        }
+        anchorPoint = [Math.round(sx / regNodes.length), Math.round(sy / regNodes.length)];
+        explicitTarget = true;
+      } else {
+        // Spatial fallback when region label wasn't assigned by neural region8
+        const fx =
+          wantedReg === 'LEFT_RAIL' ? Math.round(vw * 0.12) : wantedReg === 'RIGHT_RAIL' ? Math.round(vw * 0.88) : Math.round(vw * 0.55);
+        anchorPoint = [fx, Math.round(vh * 0.5)];
+        explicitTarget = true;
+      }
+    }
+
+    const closedScrollHints = (world?.retina.champ.boites ?? [])
       .filter((b) => b.scrollable && b.backendId > 0)
       .map((b) => ({
         backendId: b.backendId,
         ...(b.frameSessionId ? { frameSessionId: b.frameSessionId } : {}),
         vpRect: b.vpRect,
       }));
-    const sc = await performScroll(this.cdp, direction, vh, amountPx, toY, this.lastInteractedPoint, closedScrollHints);
+    const sc = await performScroll(
+      this.cdp,
+      direction,
+      vh,
+      effAmount,
+      effToY,
+      anchorPoint,
+      closedScrollHints,
+      {
+        explicitTarget,
+        preferOverlay: !explicitTarget && Boolean(world?.blockingOverlay),
+      },
+    );
     const obs = await this.observe();
-    this.notifyDone('scroll', t0, true, toY !== undefined ? `y=${toY}` : direction);
+    this.opts.trace?.record({
+      kind: 'scroll',
+      url: urlBefore || obs.world.url,
+      afterUrl: obs.world.url,
+      scrollDirection: direction,
+      scrollY: sc.scrollY,
+      succeeded: true,
+    });
+    this.notifyDone('scroll', t0, true, targetDesc);
     return { ok: true, ...sc, ...obs };
   }
 
@@ -2253,6 +2898,14 @@ export class CycladePage {
     }).catch(() => {});
     const obs = await this.observe();
     const basenames = resolvedPaths.map((p) => path.basename(p));
+    // Trace-only warning marker (basenames ONLY — local file paths are NEVER emitted into declarative `.webmcp` files!)
+    this.opts.trace?.record({
+      kind: 'upload',
+      url: world.url,
+      afterUrl: obs.world.url,
+      uploadFiles: basenames,
+      succeeded: true,
+    });
     this.notifyDone('upload', t0, true, basenames.join(', '));
     return {
       ok: true,
@@ -2638,6 +3291,9 @@ export class CycladePage {
   ): Promise<WebMcpExecutionResult> {
     return executeWebMcpTool(doc, toolName, args, {
       allowLocalhost: this.opts.allowLocalhost,
+      allowPrivateNetwork: this.opts.allowPrivateNetwork,
+      allowedPrivateOrigins: this.opts.allowedPrivateOrigins,
+      ignoreHTTPSErrors: this.opts.ignoreHTTPSErrors,
       confirmCommit: replayOpts.confirmCommit !== undefined ? replayOpts.confirmCommit : this.opts.confirmCommit,
       onCommitGate: replayOpts.onCommitGate ?? this.getCommitGateHandler(),
       ...replayOpts,
@@ -2659,6 +3315,9 @@ export class CycladePage {
       ...flowCtx,
       replayCtx: {
         allowLocalhost: this.opts.allowLocalhost,
+        allowPrivateNetwork: this.opts.allowPrivateNetwork,
+        allowedPrivateOrigins: this.opts.allowedPrivateOrigins,
+        ignoreHTTPSErrors: this.opts.ignoreHTTPSErrors,
         confirmCommit: replayOpts?.confirmCommit !== undefined ? replayOpts.confirmCommit : effectiveConfirm,
         onCommitGate: replayOpts?.onCommitGate ?? this.getCommitGateHandler(),
         ...replayOpts,
@@ -2756,6 +3415,9 @@ export class CycladeBrowser {
       {
         allowLocalhost: opts.allowLocalhost,
         allowedLoopbackOrigins: opts.allowedLoopbackOrigins,
+        allowPrivateNetwork: opts.allowPrivateNetwork,
+        allowedPrivateOrigins: opts.allowedPrivateOrigins,
+        ignoreHTTPSErrors: opts.ignoreHTTPSErrors,
         captureCrops: opts.captureCrops,
         confirmCommit: opts.confirmCommit,
       },
@@ -2802,9 +3464,13 @@ export class CycladeBrowser {
     }
     let wsUrl = cdpHttpOrWsUrl;
     if (/^https?:\/\//i.test(wsUrl)) {
-      const r = await fetch(`${wsUrl.replace(/\/$/, '')}/json/list`);
-      const targets = (await r.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string; url?: string }>;
-      const pg = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      const listUrl = `${wsUrl.replace(/\/$/, '')}/json/list`;
+      const targets = (await fetchCdpJsonDirect(listUrl)) as Array<{
+        type?: string;
+        webSocketDebuggerUrl?: string;
+        url?: string;
+      }>;
+      const pg = Array.isArray(targets) ? targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl) : undefined;
       if (!pg?.webSocketDebuggerUrl) throw new CycladeError('INTERNAL_ERROR', `No CDP page target found at ${cdpHttpOrWsUrl}`);
       wsUrl = pg.webSocketDebuggerUrl;
     }
@@ -2826,6 +3492,7 @@ export class CycladeBrowser {
     const cdp = new CdpSession(transport);
     cdp.attach();
     await cdp.enableDomains();
+    await cdp.setIgnoreHTTPSErrors(Boolean(opts.ignoreHTTPSErrors)).catch(() => {});
     if (opts.locale) await cdp.setLocale(opts.locale).catch(() => {});
     if (opts.timezoneId) await cdp.setTimezone(opts.timezoneId).catch(() => {});
     if (opts.geolocation) await cdp.setGeolocation(opts.geolocation).catch(() => {});
@@ -2890,6 +3557,8 @@ export class CycladeBrowser {
     if (initialUrl) {
       await assertSafeNavigationUrlWithDns(initialUrl, '', Boolean(mergedPageOpts.allowLocalhost), {
         ...(allowedSet ? { allowedLoopbackOrigins: allowedSet } : {}),
+        ...(mergedPageOpts.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+        ...(mergedPageOpts.allowedPrivateOrigins?.length ? { allowedPrivateOrigins: mergedPageOpts.allowedPrivateOrigins } : {}),
         blockedLoopbackPorts: blockedPorts,
       });
     }
@@ -2920,7 +3589,11 @@ export class CycladeBrowser {
         await handle.close();
       },
       mergedPageOpts,
-      (permissions, origin) => this.headless!.grantPermissions(permissions, { origin }),
+      (permissions, origin) =>
+        this.headless!.grantPermissions(permissions, {
+          ...(handle.browserContextId ? { browserContextId: handle.browserContextId } : {}),
+          origin,
+        }),
       blockedPorts,
     );
     handle.cdp.on('close', () => {
@@ -2943,18 +3616,39 @@ export class CycladeBrowser {
   /** Attaches a first-class `CycladePage` (with Anti-SSRF guard & Commit Gate) to a popup target from `on('popup')`. */
   async attachPopup(info: PopupTargetInfo, opts: CycladePageOptions = {}): Promise<CycladePage> {
     if (!this.headless) throw new CycladeError('BROWSER_CLOSED', 'attachPopup() requires CycladeBrowser.launch()');
-    const mergedPageOpts: CycladePageOptions = { ...this.defaultPageOpts, ...opts };
+    const contextIgnoreHttps = this.headless.getContextIgnoreHTTPSErrors(info.browserContextId);
+    const openerPage = info.openerId ? this.pageByTargetId.get(info.openerId) : undefined;
+    const openerPolicy = openerPage?.getNavigationSecurityPolicy();
+    const effectiveIgnoreHttps =
+      opts.ignoreHTTPSErrors !== undefined ? Boolean(opts.ignoreHTTPSErrors) : contextIgnoreHttps;
+    const mergedPageOpts: CycladePageOptions = {
+      ...this.defaultPageOpts,
+      ...(openerPolicy
+        ? {
+            allowLocalhost: openerPolicy.allowLocalhost,
+            ...(openerPolicy.allowedLoopbackOrigins
+              ? { allowedLoopbackOrigins: [...openerPolicy.allowedLoopbackOrigins] }
+              : {}),
+            ...(openerPolicy.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+            ...(openerPolicy.allowedPrivateOrigins
+              ? { allowedPrivateOrigins: [...openerPolicy.allowedPrivateOrigins] }
+              : {}),
+          }
+        : {}),
+      ...opts,
+      ignoreHTTPSErrors: effectiveIgnoreHttps,
+    };
     const blockedPorts = this.getBlockedLocalPorts();
     const allowedSet = mergedPageOpts.allowedLoopbackOrigins?.length
       ? new Set(mergedPageOpts.allowedLoopbackOrigins)
       : undefined;
-    const openerUrl = info.openerId
-      ? (this.pageByTargetId.get(info.openerId)?.getCurrentKnownUrl() ?? '')
-      : '';
+    const openerUrl = openerPage?.getCurrentKnownUrl() ?? '';
     if (info.url && info.url !== 'about:blank' && info.url !== 'about:srcdoc') {
       try {
         await assertSafeNavigationUrlWithDns(info.url, openerUrl, Boolean(mergedPageOpts.allowLocalhost), {
           ...(allowedSet ? { allowedLoopbackOrigins: allowedSet } : {}),
+          ...(mergedPageOpts.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+          ...(mergedPageOpts.allowedPrivateOrigins?.length ? { allowedPrivateOrigins: mergedPageOpts.allowedPrivateOrigins } : {}),
           blockedLoopbackPorts: blockedPorts,
         });
       } catch (err) {
@@ -2963,6 +3657,9 @@ export class CycladeBrowser {
       }
     }
     const handle = await this.headless.attachPage(info.targetId, info.browserContextId);
+    if (opts.ignoreHTTPSErrors !== undefined) {
+      await handle.cdp.setIgnoreHTTPSErrors(effectiveIgnoreHttps).catch(() => {});
+    }
     const id = `tab_${this.seq++}`;
     const page = new CycladePage(
       id,
@@ -3005,6 +3702,9 @@ export class CycladeBrowser {
       ...this.defaultPageOpts,
       ...(opts.allowLocalhost !== undefined ? { allowLocalhost: opts.allowLocalhost } : {}),
       ...(opts.allowedLoopbackOrigins !== undefined ? { allowedLoopbackOrigins: opts.allowedLoopbackOrigins } : {}),
+      ...(opts.allowPrivateNetwork !== undefined ? { allowPrivateNetwork: opts.allowPrivateNetwork } : {}),
+      ...(opts.allowedPrivateOrigins !== undefined ? { allowedPrivateOrigins: opts.allowedPrivateOrigins } : {}),
+      ...(opts.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: opts.ignoreHTTPSErrors } : {}),
       ...(opts.captureCrops !== undefined ? { captureCrops: opts.captureCrops } : {}),
       ...(opts.confirmCommit !== undefined ? { confirmCommit: opts.confirmCommit } : {}),
       ...(opts.onCommitGate ? { onCommitGate: opts.onCommitGate } : {}),
@@ -3027,6 +3727,8 @@ export class CycladeBrowser {
         if (initialUrl) {
           await assertSafeNavigationUrlWithDns(initialUrl, '', Boolean(mergedPageOpts.allowLocalhost), {
             ...(allowedSet ? { allowedLoopbackOrigins: allowedSet } : {}),
+            ...(mergedPageOpts.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
+            ...(mergedPageOpts.allowedPrivateOrigins?.length ? { allowedPrivateOrigins: mergedPageOpts.allowedPrivateOrigins } : {}),
             blockedLoopbackPorts: blockedPorts,
           });
         }

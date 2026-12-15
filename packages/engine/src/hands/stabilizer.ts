@@ -188,10 +188,10 @@ export async function waitWhileBusy(cdp: CdpSession, maxMs = 3500): Promise<void
         'Runtime.evaluate',
         {
           expression: `(() => {
-          const b = document.querySelector('[aria-busy="true"], [role="progressbar"]');
+          const b = document.querySelector('[aria-busy="true"], [role="progressbar"], .turbo-progress-bar');
           const vis = Boolean(b && b.getBoundingClientRect().width > 2 && getComputedStyle(b).display !== 'none');
           const txt = (document.body?.innerText || '').slice(0, 3000);
-          const hint = /(?:^|\\n)\\s*(?:computing|calculating|loading|chargement|en cours)\\.{0,3}\\s*(?:$|\\n)/i.test(txt);
+          const hint = /(?:^|\\n)[ \\t]*(?:computing|calculating|loading|chargement|en cours|fetching)(?: [a-zA-Z0-9_-]{1,20}){0,3}\\.{0,3}[ \\t]*(?:$|\\n)/i.test(txt);
           return { busy: vis || hint, sig: txt.length + document.querySelectorAll('img[alt]').length * 1000 };
         })()`,
           returnByValue: true,
@@ -282,6 +282,79 @@ export async function waitForOverlayContentMount(cdp: CdpSession, maxMs = 480): 
   );
 }
 
+/**
+ * Waits (bounded by `maxMs`) for an async React/Turbo/SPA transition to finish hydrating `<main>`
+ * (or swapping a stale `document.title` after `history.back()`). Exits in < 5ms on already-hydrated pages.
+ */
+export async function waitForSpaMainContentReady(
+  cdp: CdpSession,
+  opts: {
+    getInflightRequests?: () => number;
+    previousTitle?: string;
+    urlPathChanged?: boolean;
+    maxMs?: number;
+  } = {},
+): Promise<boolean> {
+  const maxMs = Math.max(300, Math.min(3_200, opts.maxMs ?? 2_200));
+  const deadline = Date.now() + maxMs;
+  const inflight = () => opts.getInflightRequests?.() ?? 0;
+  const prevTitle = (opts.previousTitle || '').trim();
+  const urlPathChanged = Boolean(opts.urlPathChanged);
+  let waited = false;
+
+  while (Date.now() < deadline) {
+    const rem = Math.max(300, Math.min(1_000, deadline - Date.now()));
+    const r = (await cdp
+      .send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            const busyEl = document.querySelector('[aria-busy="true"], [role="progressbar"], .turbo-progress-bar, [data-loading="true"]');
+            const isBusy = Boolean(busyEl && busyEl.getBoundingClientRect().width > 2 && getComputedStyle(busyEl).display !== 'none');
+            const mainEl = document.querySelector('main, [role="main"]');
+            let mainEmpty = false;
+            if (mainEl) {
+              const mr = mainEl.getBoundingClientRect();
+              const mainVis = getComputedStyle(mainEl).display !== 'none' && mr.width > 10;
+              if (mainVis) {
+                const mTxt = (mainEl.innerText || '').trim();
+                const mBusy = /(?:^|\\n)[ \\t]*(?:loading|chargement|fetching)(?: [a-zA-Z0-9_-]{1,20}){0,3}\\.{0,3}[ \\t]*(?:$|\\n)/i.test(mTxt.slice(0, 300));
+                if (mBusy) {
+                  mainEmpty = true;
+                } else if (mTxt.length < 24) {
+                  const ctrls = mainEl.querySelectorAll('a, button, input, textarea, select, table, article, h1, h2, h3');
+                  let visCtrls = 0;
+                  for (let i = 0; i < ctrls.length && visCtrls < 2; i++) {
+                    const cr = ctrls[i].getBoundingClientRect();
+                    if (cr.width >= 4 && cr.height >= 4) visCtrls++;
+                  }
+                  if (visCtrls < 2) mainEmpty = true;
+                }
+              }
+            }
+            const title = (document.title || '').trim();
+            return { isBusy, mainEmpty, title };
+          })()`,
+          returnByValue: true,
+        },
+        rem,
+      )
+      .catch(() => null)) as { result?: { value?: { isBusy?: boolean; mainEmpty?: boolean; title?: string } } } | null;
+
+    const st = r?.result?.value;
+    if (!st) break;
+    const netPending = inflight() > 0;
+    const staleTitleAfterPathChange =
+      urlPathChanged && Boolean(prevTitle) && st.title === prevTitle && (netPending || !waited);
+    if (!st.isBusy && !st.mainEmpty && !staleTitleAfterPathChange && (!waited || !netPending)) {
+      return waited;
+    }
+    waited = true;
+    await sleep(90);
+  }
+  return waited;
+}
+
 const FAST_IN_PAGE_CAUSAL = new Set<Cyclade1Causal8>([
   'NO_EFFECT',
   'MUTATE_IN_PAGE',
@@ -348,7 +421,10 @@ export async function settleAfterAction(
               : isFastInPage
                 ? 650
                 : 950;
-  const maxMs = Math.min(opts.maxMs ?? defaultMax, opts.mode === 'navigation' || isCommitControl ? 2800 : 1800);
+  const maxMs = Math.min(
+    opts.maxMs ?? defaultMax,
+    opts.mode === 'navigation' || isCommitControl || isNavCausal ? 3200 : 1800,
+  );
   const hardDomMs = Math.min(
     maxMs,
     isFastInPage ? 420 : opts.mode === 'navigation' ? 1600 : isCommitControl ? 700 : isDismissCausal ? 700 : 900,

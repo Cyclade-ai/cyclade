@@ -52,6 +52,7 @@ export class PassiveNetworkObserver {
   private readonly maxConcurrentBodyFetches = 4;
   private activeBodyFetches = 0;
   private _appRequestSeq = 0;
+  private _clientErrorSeq = 0;
   private detached = false;
 
   constructor(private readonly cdp: CdpSession) {
@@ -79,6 +80,9 @@ export class PassiveNetworkObserver {
           if (!rec) return;
           rec.status = status;
           rec.mime = (mime || '').toLowerCase();
+          if (rec.isApp && status >= 400 && status < 500) {
+            this._clientErrorSeq += 1;
+          }
         },
         onFinished: (requestId) => {
           const rec = this.inflight.get(requestId);
@@ -120,6 +124,11 @@ export class PassiveNetworkObserver {
   /** Monotonic sequence counter of non-telemetry XHR/Fetch/Document app requests observed on this page. */
   get appRequestSeq(): number {
     return this._appRequestSeq;
+  }
+
+  /** Monotonic sequence counter of HTTP 4xx client/validation error responses observed on app requests. */
+  get clientErrorSeq(): number {
+    return this._clientErrorSeq;
   }
 
   /** Count of all non-telemetry requests currently in flight. */

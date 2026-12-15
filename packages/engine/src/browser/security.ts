@@ -3,7 +3,18 @@
  */
 
 import * as dns from 'node:dns';
-import { allowedTarget, isPrivateHost, isPrivateIpAddress } from '@cyclade/cdp-core';
+import {
+  allowedTarget,
+  isCloudMetadataHost,
+  isCloudMetadataIp,
+  isIntranetHost,
+  isIntranetIp,
+  isLoopbackHostName,
+  isLoopbackIp,
+  isPrivateHost,
+  isPrivateIpAddress,
+  parseLooseIPv4,
+} from '@cyclade/cdp-core';
 import { SsrfBlockedError } from './errors';
 
 export interface ReadOnlyFirewallDecision {
@@ -17,18 +28,21 @@ const MUTATION_URL_RE =
   /(?:\/pay\b|\/payment|\/checkout|\/order|\/book\b|\/booking|\/reserve|\/buy\b|\/purchase|\/submit|\/send\b|\/delete|\/remove|\/create\b|\/register|\/signup|\/sign-?up|\/login|\/signin|\/transfer|\/wire|\/confirm|\/publish|\/post\b|\/comment|\/cart\/add|\/basket\/add|\/logout|\/signout|\/unsubscribe|\/apply\b)/i;
 const READ_ONLY_POST_PATH_RE = /(?:\/search|\/query|\/filter|\/facet|\/suggest|\/autocomplete|\/graphql|\/gql|\/rpc\/get|\/list|\/find)\b/i;
 
-function isLoopbackHost(hostname: string): boolean {
-  let h = hostname.toLowerCase();
+function normalizeHost(hostname: string): string {
+  let h = String(hostname || '').toLowerCase().trim();
   if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
   while (h.endsWith('.')) h = h.slice(0, -1);
+  return h;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = normalizeHost(hostname);
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
 /** Matches any loopback/unspecified host alias (127/8, 0.0.0.0, localhost, *.localhost, ::1, ::, ::ffff:127.*, octal/hex 127) for strict debugger port blocking. */
 function isAnyLoopbackOrUnspecifiedHost(hostname: string): boolean {
-  let h = hostname.toLowerCase().trim();
-  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-  while (h.endsWith('.')) h = h.slice(0, -1);
+  const h = normalizeHost(hostname);
   if (!h) return false;
   if (
     h === 'localhost' ||
@@ -45,7 +59,7 @@ function isAnyLoopbackOrUnspecifiedHost(hostname: string): boolean {
   }
   if (/^127(?:\.\d+){1,3}$/.test(h) || /^0(?:\.\d+){1,3}$/.test(h)) return true;
   if (/^(?:0177|0x7f)(?:\.|$)/i.test(h)) return true;
-  return false;
+  return isLoopbackIp(h);
 }
 
 export interface NavigationGuardOptions {
@@ -53,11 +67,35 @@ export interface NavigationGuardOptions {
   allowedLoopbackOrigins?: ReadonlySet<string>;
   /** Local TCP ports that must NEVER be reached (defaults include 9222, 9229, plus the live ephemeral CDP debug port). */
   blockedLoopbackPorts?: ReadonlySet<number>;
+  /** Opt-in to allow corporate/private intranet targets (RFC1918, ULA, `.local`/`.internal`/`.corp`, single-label hosts, corporate DNS->RFC1918). NEVER unlocks IMDS, link-local, loopback, debugger ports, or public->private pivots! */
+  allowPrivateNetwork?: boolean;
+  /** Fine-grained corporate intranet allowlist: exact origins (`https://erp.corp.local:8443`), wildcard suffixes (`*.corp.local`, `https://*.internal.acme.com`), RFC1918 IPv4 CIDRs (`10.0.0.0/8`, `192.168.1.0/24`), or exact RFC1918/ULA IPs. */
+  allowedPrivateOrigins?: readonly string[] | ReadonlySet<string>;
+  /** Optional DNS lookup override (for deterministic unit tests of corporate DNS -> RFC1918 / IMDS resolution). */
+  dnsLookup?: (host: string) => Promise<Array<{ address: string }>>;
 }
 
+/** ONLY caches hostnames whose DNS records resolved 100% to genuinely public IP addresses via TTL-aware DNS (capped <= 5s to prevent DNS rebinding). */
 const DNS_PUBLIC_SAFE_CACHE = new Map<string, number>();
-const DNS_CACHE_TTL_MS = 60_000;
+/** Separate cache tracking hostnames whose DNS resolved 100% to authorized corporate intranet RFC1918/ULA IPs (used strictly for public-vs-intranet origin anti-pivot checks). */
+const DNS_PRIVATE_HOST_CACHE = new Map<string, number>();
+const DNS_PUBLIC_CACHE_MAX_TTL_MS = 5_000;
+const DNS_PRIVATE_CACHE_TTL_MS = 60_000;
+const DNS_RESOLUTION_TIMEOUT_MS = 4_000;
 const DNS_CACHE_MAX_ENTRIES = 512;
+
+function setBoundedCache(cache: Map<string, number>, key: string, exp: number): void {
+  if (cache.size >= DNS_CACHE_MAX_ENTRIES && !cache.has(key)) {
+    const firstKey = cache.keys().next().value;
+    if (firstKey !== undefined) cache.delete(firstKey);
+  }
+  cache.set(key, exp);
+}
+
+function isKnownPrivateDnsHost(host: string): boolean {
+  const exp = DNS_PRIVATE_HOST_CACHE.get(normalizeHost(host));
+  return exp !== undefined && exp > Date.now();
+}
 
 function effectivePort(u: URL): number {
   if (u.port) {
@@ -67,12 +105,147 @@ function effectivePort(u: URL): number {
   return u.protocol === 'https:' ? 443 : 80;
 }
 
+function ipv4ToUint32(o: [number, number, number, number]): number {
+  return (((o[0] << 24) >>> 0) + ((o[1] << 16) >>> 0) + ((o[2] << 8) >>> 0) + (o[3] >>> 0)) >>> 0;
+}
+
+interface SafeIpv4Cidr {
+  network: number;
+  mask: number;
+}
+
+/** Parses an IPv4 CIDR strictly confined within RFC1918 (`10/8`, `172.16/12`, `192.168/16`) or CGNAT (`100.64/10`), rejecting broad/public/IMDS/loopback CIDRs (`0.0.0.0/0`, `169.254.0.0/16`, `127.0.0.0/8`, etc.). */
+function parseSafeIntranetCidr(raw: string): SafeIpv4Cidr | null {
+  const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\/(\d{1,2})$/.exec(raw.trim());
+  if (!m) return null;
+  const octets = parseLooseIPv4(m[1]);
+  const prefix = Number(m[2]);
+  if (!octets || !Number.isInteger(prefix) || prefix < 8 || prefix > 32) return null;
+  const [a, b] = octets;
+  const in10 = a === 10 && prefix >= 8;
+  const in172 = a === 172 && b >= 16 && b <= 31 && prefix >= 12;
+  const in192 = a === 192 && b === 168 && prefix >= 16;
+  const in100 = a === 100 && b >= 64 && b <= 127 && prefix >= 10;
+  if (!in10 && !in172 && !in192 && !in100) return null;
+  const mask = prefix === 32 ? 0xffffffff : ((0xffffffff << (32 - prefix)) >>> 0);
+  const network = (ipv4ToUint32(octets) & mask) >>> 0;
+  return { network, mask };
+}
+
+function matchesIpv4Cidr(ip: string, cidr: SafeIpv4Cidr): boolean {
+  const octets = parseLooseIPv4(ip);
+  if (!octets) return false;
+  return ((ipv4ToUint32(octets) & cidr.mask) >>> 0) === cidr.network;
+}
+
+function iterPrivateEntries(raw?: readonly string[] | ReadonlySet<string>): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    const trimmed = String(item ?? '').trim();
+    if (trimmed) out.push(trimmed);
+  }
+  return out;
+}
+
+/** Matches a parsed HTTP(S) URL against fine-grained `allowedPrivateOrigins` entries (exact origins, strict dot-boundary `*.suffix`, RFC1918 CIDRs, or exact intranet IPs). Always assumes Tier-0 IMDS & Tier-1 loopback were rejected first! */
+function matchesAllowedPrivateOrigin(u: URL, rawList?: readonly string[] | ReadonlySet<string>): boolean {
+  const entries = iterPrivateEntries(rawList);
+  if (entries.length === 0) return false;
+  const targetHost = normalizeHost(u.hostname);
+  if (!targetHost || isCloudMetadataHost(targetHost) || isLoopbackHostName(targetHost)) return false;
+  const targetPort = effectivePort(u);
+  const targetProto = u.protocol;
+
+  for (const entry of entries) {
+    // 1. IPv4 CIDR (e.g. `10.0.0.0/8`, `192.168.1.0/24`)
+    if (entry.includes('/') && !entry.includes('://')) {
+      const cidr = parseSafeIntranetCidr(entry);
+      if (cidr && matchesIpv4Cidr(targetHost, cidr)) return true;
+      continue;
+    }
+    // 2. Wildcard suffix (`*.corp.local`, `https://*.internal.acme.com`, `https://*.corp.local:8443`)
+    const wildMatch = /^(?:(https?):\/\/)?\*\.([a-z0-9.-]+)(?::(\d{1,5}))?$/i.exec(entry);
+    if (wildMatch) {
+      const ruleProto = wildMatch[1] ? `${wildMatch[1].toLowerCase()}:` : null;
+      const suffix = normalizeHost(wildMatch[2]);
+      const rulePort = wildMatch[3] ? Number(wildMatch[3]) : null;
+      if (!suffix || suffix.length < 2 || suffix.includes('*') || isCloudMetadataHost(suffix) || isLoopbackHostName(suffix)) {
+        continue;
+      }
+      if (ruleProto && targetProto !== ruleProto) continue;
+      if (rulePort !== null && targetPort !== rulePort) continue;
+      // Strict dot-boundary match: `erp.corp.local` matches `*.corp.local`, while `evilcorp.local` and `corp.local.evil.com` do NOT!
+      if (targetHost.endsWith(`.${suffix}`)) return true;
+      continue;
+    }
+    // 3. Exact origin (`https://erp.corp.local:8443`, `http://192.168.1.50:8080`, `http://erp:8080`)
+    if (/^https?:\/\//i.test(entry)) {
+      try {
+        const parsed = new URL(entry);
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) continue;
+        const pHost = normalizeHost(parsed.hostname);
+        if (!pHost || isCloudMetadataHost(pHost) || isLoopbackHostName(pHost)) continue;
+        if (parsed.protocol === targetProto && pHost === targetHost && effectivePort(parsed) === targetPort) {
+          return true;
+        }
+      } catch { /* ignore malformed entry */ }
+      continue;
+    }
+    // 4. Exact RFC1918/ULA IP or intranet hostname (optional `:port`)
+    const bareHost = normalizeHost(entry.startsWith('[') ? entry.replace(/\]:\d+$/, ']') : entry.replace(/:\d+$/, ''));
+    const portMatch = entry.startsWith('[') ? /\]:(\d{1,5})$/.exec(entry) : /:(\d{1,5})$/.exec(entry);
+    const rulePort = portMatch ? Number(portMatch[1]) : null;
+    if (!bareHost || isCloudMetadataHost(bareHost) || isLoopbackHostName(bareHost)) continue;
+    if (rulePort !== null && targetPort !== rulePort) continue;
+    if (bareHost === targetHost && (isIntranetIp(bareHost) || isIntranetHost(bareHost))) return true;
+  }
+  return false;
+}
+
+/** Matches a DNS-resolved RFC1918/ULA IP against CIDR or exact-IP entries in `allowedPrivateOrigins`. */
+function matchesAllowedPrivateIp(ip: string, rawList?: readonly string[] | ReadonlySet<string>): boolean {
+  const entries = iterPrivateEntries(rawList);
+  if (entries.length === 0) return false;
+  const normIp = normalizeHost(ip);
+  if (!normIp || isCloudMetadataIp(normIp) || isLoopbackIp(normIp) || !isIntranetIp(normIp)) return false;
+  for (const entry of entries) {
+    if (entry.includes('/') && !entry.includes('://')) {
+      const cidr = parseSafeIntranetCidr(entry);
+      if (cidr && matchesIpv4Cidr(normIp, cidr)) return true;
+      continue;
+    }
+    const bare = normalizeHost(entry);
+    if (bare && bare === normIp && isIntranetIp(bare)) return true;
+  }
+  return false;
+}
+
+/** Returns `true` when `currentUrl` is a public-internet origin (so pivoting to private/intranet targets MUST be blocked even under `allowPrivateNetwork: true`). */
+function isCurrentUrlPublicInternet(currentUrl: string): boolean {
+  const cur = String(currentUrl || '').trim();
+  if (!cur || cur === 'about:blank' || cur === 'about:srcdoc' || cur.startsWith('data:')) return false;
+  let curUrl: URL;
+  try {
+    curUrl = new URL(cur);
+  } catch {
+    return false;
+  }
+  if (curUrl.protocol !== 'http:' && curUrl.protocol !== 'https:') return false;
+  const curHost = normalizeHost(curUrl.hostname);
+  if (!curHost) return false;
+  if (isPrivateHost(curHost) || isIntranetHost(curHost) || isLoopbackHostName(curHost) || isKnownPrivateDnsHost(curHost)) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Synchronously verifies that an HTTP(S) navigation or subresource URL satisfies the Anti-SSRF policy.
- * Even when `allowLocalhost` is `true`, the live CDP debugger port, cross-port loopback pivots
- * (e.g. `127.0.0.1:3000 -> 127.0.0.1:8080`), and public-to-localhost pivots (`https://evil.com -> http://127.0.0.1:3000`)
- * are blocked unless `currentUrl` is empty/`about:blank`/`data:` (initial load), shares the exact same origin,
- * or the target origin is explicitly whitelisted in `opts.allowedLoopbackOrigins` (for loopback-to-loopback dev/QA).
+ * Synchronously verifies that an HTTP(S) navigation or subresource URL satisfies the 4-tier Zero-Trust Anti-SSRF policy:
+ *   - Tier 0 (IMMUTABLE): Cloud IMDS (`169.254/16`, `100.100.100.200`, `fe80::/10`, `fd00:ec2::254`, `metadata*`, `instance-data`, `0/8`, `::`) & debugger ports (`9222`, `9229`, live CDP port) are ALWAYS blocked.
+ *   - Tier 1 (Loopback): `127.0.0.1` / `localhost` / `::1` require `allowLocalhost: true` (`allowPrivateNetwork` NEVER unlocks loopback!).
+ *   - Tier 2 (Corporate Intranet): RFC1918 / ULA / `.local` / `.internal` / `.corp` / single-label intranet hosts require `allowPrivateNetwork: true` or matching `allowedPrivateOrigins` AND NEVER allow public-internet → private-intranet pivots!
+ *   - Tier 3 (Public Internet): Allowed (DNS pre-resolution in `assertSafeNavigationUrlWithDns` verifies public IP).
  */
 export function assertSafeNavigationUrl(
   urlStr: string,
@@ -89,45 +262,163 @@ export function assertSafeNavigationUrl(
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     throw new SsrfBlockedError(urlStr, `forbidden protocol "${u.protocol}" (only http/https allowed)`);
   }
-  if (isAnyLoopbackOrUnspecifiedHost(u.hostname)) {
+  const host = normalizeHost(u.hostname);
+  // Tier 0a: Local debugger ports (9222, 9229, live ephemeral CDP port) — ALWAYS blocked even if opts.blockedLoopbackPorts is omitted!
+  if (isAnyLoopbackOrUnspecifiedHost(host)) {
     const port = effectivePort(u);
-    if (opts?.blockedLoopbackPorts?.has(port)) {
+    if (port === 9222 || port === 9229 || opts?.blockedLoopbackPorts?.has(port)) {
       throw new SsrfBlockedError(urlStr, `blocked local debugger port :${port}`);
     }
   }
-  if (allowLocalhost && isLoopbackHost(u.hostname)) {
-    const cur = (currentUrl || '').trim();
-    if (!cur || cur === 'about:blank' || cur.startsWith('data:')) {
-      return;
-    }
-    let curUrl: URL | null = null;
-    try {
-      curUrl = new URL(cur);
-    } catch {
-      curUrl = null;
-    }
-    if (curUrl && (curUrl.protocol === 'http:' || curUrl.protocol === 'https:')) {
-      if (curUrl.origin === u.origin) return;
-      if (isLoopbackHost(curUrl.hostname) && opts?.allowedLoopbackOrigins?.has(u.origin)) {
+  // Tier 0b: Cloud IMDS / link-local / unspecified / multicast — ALWAYS blocked BEFORE any wildcard or intranet opt-in!
+  if (isCloudMetadataHost(host)) {
+    throw new SsrfBlockedError(urlStr, `cloud metadata / link-local host "${u.hostname}" is permanently blocked`);
+  }
+  // Tier 1: Loopback (`127/8`, `localhost`, `*.localhost`, `::1`) — strictly controlled by `allowLocalhost`, NEVER by `allowPrivateNetwork`
+  if (isLoopbackHostName(host)) {
+    if (allowLocalhost && isLoopbackHost(host)) {
+      const cur = (currentUrl || '').trim();
+      if (!cur || cur === 'about:blank' || cur.startsWith('data:')) {
         return;
       }
-      throw new SsrfBlockedError(
-        urlStr,
-        `cross-origin localhost pivot blocked (${curUrl.origin} -> ${u.origin})`,
-      );
+      let curUrl: URL | null = null;
+      try {
+        curUrl = new URL(cur);
+      } catch {
+        curUrl = null;
+      }
+      if (curUrl && (curUrl.protocol === 'http:' || curUrl.protocol === 'https:')) {
+        if (curUrl.origin === u.origin) return;
+        if (isLoopbackHost(curUrl.hostname) && opts?.allowedLoopbackOrigins?.has(u.origin)) {
+          return;
+        }
+        throw new SsrfBlockedError(
+          urlStr,
+          `cross-origin localhost pivot blocked (${curUrl.origin} -> ${u.origin})`,
+        );
+      }
+      return;
+    }
+    const gate = allowedTarget(urlStr, currentUrl || '');
+    if (!gate.ok) {
+      throw new SsrfBlockedError(urlStr, gate.reason || 'loopback host blocked');
     }
     return;
   }
-  // NEVER fall back `currentUrl` to `urlStr` — a fresh page has `currentUrl === ''` and must still block private IPs!
+  // Tier 2: Corporate Intranet (RFC1918, ULA, CGNAT, `.local`/`.internal`/`.corp`/`.lan`/`.home.arpa`, single-label intranet hostnames)
+  if (isIntranetHost(host)) {
+    const cur = (currentUrl || '').trim();
+    let curUrl: URL | null = null;
+    if (cur && cur !== 'about:blank' && !cur.startsWith('data:')) {
+      try { curUrl = new URL(cur); } catch { curUrl = null; }
+    }
+    // Same-origin continuation on an already-authorized private page stays allowed
+    if (curUrl && curUrl.origin === u.origin) {
+      return;
+    }
+    // Immutable Anti-Pivot: a public-internet origin can NEVER pivot/redirect/fetch into a private intranet origin!
+    if (isCurrentUrlPublicInternet(currentUrl)) {
+      throw new SsrfBlockedError(
+        urlStr,
+        `public-to-private intranet pivot blocked (${curUrl?.origin ?? currentUrl} -> ${u.origin})`,
+      );
+    }
+    if (opts?.allowPrivateNetwork === true || matchesAllowedPrivateOrigin(u, opts?.allowedPrivateOrigins)) {
+      return;
+    }
+    throw new SsrfBlockedError(
+      urlStr,
+      `private intranet host "${u.hostname}" is blocked (enable allowPrivateNetwork / --allow-private-network or allowedPrivateOrigins for corporate intranet targets)`,
+    );
+  }
+  // Tier 3: Public hostname / non-intranet special-use IPs (e.g. TEST-NET 192.0.2.x, 2001:db8::) — fail closed!
   const gate = allowedTarget(urlStr, currentUrl || '');
   if (!gate.ok) {
     throw new SsrfBlockedError(urlStr, gate.reason || 'blocked');
   }
 }
 
+const DNS_TIMEOUT_SENTINEL = Symbol('DNS_TIMEOUT');
+
+async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | typeof DNS_TIMEOUT_SENTINEL> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<typeof DNS_TIMEOUT_SENTINEL>((resolve) => {
+        timer = setTimeout(() => resolve(DNS_TIMEOUT_SENTINEL), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function resolveDnsRecordsWithTtl(
+  host: string,
+  customLookup?: (host: string) => Promise<Array<{ address: string }>>,
+): Promise<{ records: Array<{ address: string }>; cacheableTtlMs: number } | 'timeout' | 'not_found'> {
+  if (customLookup) {
+    const res = await raceWithTimeout(customLookup(host), DNS_RESOLUTION_TIMEOUT_MS);
+    if (res === DNS_TIMEOUT_SENTINEL) return 'timeout';
+    if (!Array.isArray(res) || res.length === 0) return 'not_found';
+    return { records: res, cacheableTtlMs: 0 };
+  }
+  const tStart = Date.now();
+  const ttlRes = await raceWithTimeout(
+    Promise.allSettled([
+      dns.promises.resolve4(host, { ttl: true }),
+      dns.promises.resolve6(host, { ttl: true }),
+    ]),
+    DNS_RESOLUTION_TIMEOUT_MS,
+  );
+  if (ttlRes === DNS_TIMEOUT_SENTINEL) return 'timeout';
+  const records: Array<{ address: string }> = [];
+  let minTtlSec = Number.POSITIVE_INFINITY;
+  for (const settled of ttlRes) {
+    if (settled.status === 'fulfilled' && Array.isArray(settled.value)) {
+      for (const rec of settled.value) {
+        if (rec && typeof rec.address === 'string' && rec.address) {
+          records.push({ address: rec.address });
+          if (typeof rec.ttl === 'number' && Number.isFinite(rec.ttl)) {
+            if (rec.ttl < minTtlSec) minTtlSec = rec.ttl;
+          } else {
+            minTtlSec = 0;
+          }
+        }
+      }
+    }
+  }
+  if (records.length > 0) {
+    const boundedTtlSec = Number.isFinite(minTtlSec) ? Math.max(0, minTtlSec) : 0;
+    const cacheableTtlMs =
+      boundedTtlSec <= 0 ? 0 : Math.min(boundedTtlSec * 1000, DNS_PUBLIC_CACHE_MAX_TTL_MS);
+    return { records, cacheableTtlMs };
+  }
+  // Fallback to OS resolver (`dns.promises.lookup`) for `/etc/hosts`, mDNS, or corporate search suffixes — NEVER cached cross-nav!
+  const remainingMs = Math.max(250, DNS_RESOLUTION_TIMEOUT_MS - (Date.now() - tStart));
+  try {
+    const lookupRes = await raceWithTimeout(
+      dns.promises.lookup(host, { all: true, verbatim: true }),
+      remainingMs,
+    );
+    if (lookupRes === DNS_TIMEOUT_SENTINEL) return 'timeout';
+    if (!Array.isArray(lookupRes) || lookupRes.length === 0) return 'not_found';
+    return { records: lookupRes, cacheableTtlMs: 0 };
+  } catch (err) {
+    const code = String((err as { code?: unknown })?.code ?? '');
+    if (code === 'ETIMEOUT' || code === 'TIMEOUT') return 'timeout';
+    return 'not_found';
+  }
+}
+
 /**
- * Full async Anti-SSRF check including DNS pre-resolution: blocks public domains that resolve to
- * private/loopback/metadata IP ranges (e.g. `169.254.169.254.nip.io` or internal DNS rebinding).
+ * Full async 4-tier Anti-SSRF check including DNS pre-resolution:
+ *   - Always blocks DNS resolving to cloud IMDS / link-local / loopback / special-use IPs.
+ *   - Rejects mixed public + private/loopback DNS responses (anti-DNS-rebinding) and fails CLOSED on DNS timeout!
+ *   - Permits corporate DNS resolving 100% to RFC1918/ULA ONLY when `allowPrivateNetwork: true` or matching `allowedPrivateOrigins` AND `currentUrl` is NOT a public-internet origin!
+ *   - Keeps `DNS_PUBLIC_SAFE_CACHE` strictly separated from `DNS_PRIVATE_HOST_CACHE` and TTL-capped (`<= 5s`, `0` when record TTL=0 or lookup fallback).
  */
 export async function assertSafeNavigationUrlWithDns(
   urlStr: string,
@@ -137,36 +428,105 @@ export async function assertSafeNavigationUrlWithDns(
 ): Promise<void> {
   assertSafeNavigationUrl(urlStr, currentUrl, allowLocalhost, opts);
   const u = new URL(urlStr);
-  let host = u.hostname.toLowerCase();
-  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
-  while (host.endsWith('.')) host = host.slice(0, -1);
+  const host = normalizeHost(u.hostname);
   if (allowLocalhost && isLoopbackHost(host)) return;
-  // Skip DNS check for literal IPs (already validated by `assertSafeNavigationUrl`) or same-origin private host
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) return;
-  if (isPrivateHost(host)) return;
+  // Skip DNS check for literal IPs (already validated synchronously by `assertSafeNavigationUrl`)
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || parseLooseIPv4(host) !== null || host.includes(':')) return;
+  // Snapshot public-origin status BEFORE any cache read/write (prevents self-poisoning!).
+  const curIsPublic = isCurrentUrlPublicInternet(currentUrl);
   const now = Date.now();
-  const cachedExp = DNS_PUBLIC_SAFE_CACHE.get(host);
-  if (cachedExp !== undefined && cachedExp > now) return;
+  if (!opts?.dnsLookup) {
+    const cachedExp = DNS_PUBLIC_SAFE_CACHE.get(host);
+    if (cachedExp !== undefined && cachedExp > now) return;
+  }
   try {
-    const records = await Promise.race([
-      dns.promises.lookup(host, { all: true, verbatim: true }),
-      new Promise<null>((r) => {
-        const t = setTimeout(() => r(null), 2_000);
-        t.unref?.();
-      }),
-    ]);
-    if (Array.isArray(records) && records.length > 0) {
-      for (const rec of records) {
-        if (rec?.address && isPrivateIpAddress(rec.address)) {
-          DNS_PUBLIC_SAFE_CACHE.delete(host);
-          throw new SsrfBlockedError(urlStr, `DNS resolved "${host}" to private IP ${rec.address}`);
+    const resolved = await resolveDnsRecordsWithTtl(host, opts?.dnsLookup);
+    if (resolved === 'timeout') {
+      DNS_PUBLIC_SAFE_CACHE.delete(host);
+      throw new SsrfBlockedError(
+        urlStr,
+        `DNS resolution timed out for "${host}" after ${DNS_RESOLUTION_TIMEOUT_MS}ms (fail-closed)`,
+      );
+    }
+    if (resolved === 'not_found') {
+      // Immediate ENOTFOUND/NXDOMAIN/offline errors are surfaced by Chromium navigation as NavigationError.
+      return;
+    }
+    const { records, cacheableTtlMs } = resolved;
+    let sawPublicIp = false;
+    let sawIntranetIp = false;
+    let sawLoopbackIp = false;
+    const intranetAddrs: string[] = [];
+
+    for (const rec of records) {
+      const addr = rec?.address;
+      if (!addr) continue;
+      // Tier 0: DNS -> IMDS / link-local / unspecified / multicast -> ALWAYS BLOCKED!
+      if (isCloudMetadataIp(addr)) {
+        DNS_PUBLIC_SAFE_CACHE.delete(host);
+        DNS_PRIVATE_HOST_CACHE.delete(host);
+        throw new SsrfBlockedError(urlStr, `DNS resolved "${host}" to permanently blocked metadata/link-local IP ${addr}`);
+      }
+      // Tier 1: DNS -> Loopback -> ALWAYS BLOCKED (even under allowPrivateNetwork: true!)
+      if (isLoopbackIp(addr)) {
+        sawLoopbackIp = true;
+        DNS_PUBLIC_SAFE_CACHE.delete(host);
+        DNS_PRIVATE_HOST_CACHE.delete(host);
+        throw new SsrfBlockedError(urlStr, `DNS resolved "${host}" to blocked loopback IP ${addr}`);
+      }
+      // Tier 2: DNS -> Corporate Intranet (RFC1918 / ULA / CGNAT)
+      if (isIntranetIp(addr)) {
+        sawIntranetIp = true;
+        intranetAddrs.push(addr);
+        continue;
+      }
+      // Any remaining private/special-use IP (e.g. TEST-NET 192.0.2.x, 2001:db8::) -> BLOCKED!
+      if (isPrivateIpAddress(addr)) {
+        DNS_PUBLIC_SAFE_CACHE.delete(host);
+        DNS_PRIVATE_HOST_CACHE.delete(host);
+        throw new SsrfBlockedError(urlStr, `DNS resolved "${host}" to private IP ${addr}`);
+      }
+      sawPublicIp = true;
+    }
+
+    // Reject mixed public + private/loopback dual-record DNS responses (classic DNS rebinding / split-horizon attack!)
+    if (sawPublicIp && (sawIntranetIp || sawLoopbackIp)) {
+      DNS_PUBLIC_SAFE_CACHE.delete(host);
+      DNS_PRIVATE_HOST_CACHE.delete(host);
+      throw new SsrfBlockedError(
+        urlStr,
+        `DNS returned mixed public and private IP records for "${host}" (potential DNS rebinding blocked)`,
+      );
+    }
+
+    if (sawIntranetIp) {
+      DNS_PUBLIC_SAFE_CACHE.delete(host);
+      if (curIsPublic) {
+        throw new SsrfBlockedError(
+          urlStr,
+          `public-to-private intranet pivot blocked via DNS ("${host}" -> ${intranetAddrs[0]})`,
+        );
+      }
+      for (const addr of intranetAddrs) {
+        const allowedByPolicy =
+          opts?.allowPrivateNetwork === true ||
+          matchesAllowedPrivateOrigin(u, opts?.allowedPrivateOrigins) ||
+          matchesAllowedPrivateIp(addr, opts?.allowedPrivateOrigins);
+        if (!allowedByPolicy) {
+          throw new SsrfBlockedError(
+            urlStr,
+            `DNS resolved "${host}" to private intranet IP ${addr} (enable allowPrivateNetwork / --allow-private-network or allowedPrivateOrigins for corporate intranet targets)`,
+          );
         }
       }
-      if (DNS_PUBLIC_SAFE_CACHE.size >= DNS_CACHE_MAX_ENTRIES) {
-        const firstKey = DNS_PUBLIC_SAFE_CACHE.keys().next().value;
-        if (firstKey !== undefined) DNS_PUBLIC_SAFE_CACHE.delete(firstKey);
+      // ONLY cache in `DNS_PRIVATE_HOST_CACHE` AFTER both `curIsPublic` and `allowedByPolicy` succeed
+      // and 100% of resolved IPs are verified intranet!
+      setBoundedCache(DNS_PRIVATE_HOST_CACHE, host, now + DNS_PRIVATE_CACHE_TTL_MS);
+    } else if (sawPublicIp && !opts?.dnsLookup) {
+      DNS_PRIVATE_HOST_CACHE.delete(host);
+      if (cacheableTtlMs > 0) {
+        setBoundedCache(DNS_PUBLIC_SAFE_CACHE, host, now + cacheableTtlMs);
       }
-      DNS_PUBLIC_SAFE_CACHE.set(host, now + DNS_CACHE_TTL_MS);
     }
   } catch (err) {
     if (err instanceof SsrfBlockedError) throw err;

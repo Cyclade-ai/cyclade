@@ -103,7 +103,7 @@ function spawnMcpClient(opts: { tmpHome: string; tmpDir?: string; extraArgs?: st
   const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
   const linkedModels = path.join(opts.tmpHome, 'models');
   if (fs.existsSync(defaultModels) && !fs.existsSync(linkedModels)) {
-    fs.symlinkSync(defaultModels, linkedModels);
+    fs.symlinkSync(defaultModels, linkedModels, process.platform === 'win32' ? 'junction' : 'dir');
   }
   const child = spawn(process.execPath, [MCP_PATH, '--allow-localhost', ...(opts.extraArgs ?? [])], {
     env: {

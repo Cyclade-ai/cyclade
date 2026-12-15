@@ -269,6 +269,8 @@ export class WebSocketCdpTransport implements CdpTransport {
       const ws = new WebSocket(wsUrl, {
         perMessageDeflate: false,
         maxPayload: 256 * 1024 * 1024,
+        // Never route local loopback CDP WebSocket connections through a corporate globalAgent/HTTP_PROXY.
+        agent: false,
       });
       let settled = false;
       const timer = setTimeout(() => {

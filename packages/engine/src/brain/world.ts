@@ -523,6 +523,11 @@ export async function perceiveCycladeWorld(
         atom.isClickable ||
         atom.cursorPointer ||
         atom.hasListener ||
+        atom.roleAttr === 'menuitem' ||
+        atom.roleAttr === 'menuitemradio' ||
+        atom.roleAttr === 'menuitemcheckbox' ||
+        atom.roleAttr === 'option' ||
+        atom.roleAttr === 'treeitem' ||
         (INTERACTIVE_ROLE40.has(role40) && brp >= 0.55),
     );
 
@@ -850,10 +855,29 @@ export async function perceiveCycladeWorld(
   }
 
   const hasScrim = retina.champ.scrim !== null;
+  const vpArea = Math.max(1, (retina.viewport.width || 1280) * (retina.viewport.height || 800));
   const z1BoxIds = new Set<number>();
   const z1OverlayBoxes: Array<readonly [number, number, number, number]> = [];
+  let hasBlockingZ1Box = false;
+  let allZ1BoxesAreTransientDropdown = true;
+  let sawAnyZ1Box = false;
   for (const b of retina.champ.boites) {
     if (b.zPlane >= 1) {
+      // Ignore click-through `pointer-events: none` / `role="status"` / `role="log"` non-blocking toasts!
+      if (b.pointerNone || b.nonBlockingOverlay) continue;
+      sawAnyZ1Box = true;
+      const bAreaFrac = (b.vpRect[2] * b.vpRect[3]) / vpArea;
+      const isTransientDropdownBox =
+        !b.isScrim &&
+        b.roleAttr !== 'dialog' &&
+        b.roleAttr !== 'alertdialog' &&
+        b.tag !== 'DIALOG' &&
+        bAreaFrac <= 0.25 &&
+        (Boolean(b.isAbsolutePopover) || b.roleAttr === 'listbox' || b.roleAttr === 'menu' || b.roleAttr === 'combobox');
+      if (!isTransientDropdownBox) {
+        allZ1BoxesAreTransientDropdown = false;
+        hasBlockingZ1Box = true;
+      }
       if (b.backendId > 0) z1BoxIds.add(b.backendId);
       if (b.vpRect[1] + b.vpRect[3] > 110 && b.vpRect[2] >= 180 && b.vpRect[3] >= 56) {
         z1OverlayBoxes.push(b.vpRect);
@@ -865,9 +889,27 @@ export async function perceiveCycladeWorld(
   let z1MinY = Infinity;
   let z1MaxX = -Infinity;
   let z1MaxY = -Infinity;
+  let z1InteractiveCount = 0;
+  let z1DropdownItemCount = 0;
   for (let i = 0; i < n; i++) {
     const a = nodes[i].atom;
-    if (!a.occluded && a.zPlane >= 1 && a.inViewport) hasVisibleZ1 = true;
+    if (a.pointerNone || a.roleAttr === 'status' || a.roleAttr === 'log') continue;
+    if (!a.occluded && a.zPlane >= 1 && a.inViewport) {
+      hasVisibleZ1 = true;
+      if (nodes[i].interactive) {
+        z1InteractiveCount++;
+        if (
+          a.roleAttr === 'option' ||
+          a.roleAttr === 'menuitem' ||
+          a.roleAttr === 'menuitemradio' ||
+          a.roleAttr === 'menuitemcheckbox' ||
+          a.tag === 'LI' ||
+          a.tag === 'OPTION'
+        ) {
+          z1DropdownItemCount++;
+        }
+      }
+    }
     if (!a.occluded && a.zPlane >= 1 && a.vpRect[1] + a.vpRect[3] > 110) {
       if (a.vpRect[0] < z1MinX) z1MinX = a.vpRect[0];
       if (a.vpRect[1] < z1MinY) z1MinY = a.vpRect[1];
@@ -878,6 +920,7 @@ export async function perceiveCycladeWorld(
   const hasNonHeaderOverlayBox = z1OverlayBoxes.length > 0;
   const hasNonHeaderOverlayUnion =
     Number.isFinite(z1MinX) && z1MaxX - z1MinX >= 180 && z1MaxY - z1MinY >= 56;
+  const z1UnionAreaFrac = hasNonHeaderOverlayUnion ? ((z1MaxX - z1MinX) * (z1MaxY - z1MinY)) / vpArea : 0;
   const rectOverlaps = (a: readonly [number, number, number, number], b: readonly [number, number, number, number]) =>
     a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1];
   const z1UnionRect: readonly [number, number, number, number] | null = hasNonHeaderOverlayUnion
@@ -900,11 +943,20 @@ export async function perceiveCycladeWorld(
       if (a.inViewport) occludedByZ1InVp++;
     }
   }
+  // A compact non-modal autocomplete/suggestion dropdown (`position: absolute` listbox/menu covering <=25% vp & <12 elements,
+  // with NO scrim and NO dialog) is NOT a blocking modal wall that should abort `find()` on the rest of the page!
+  const isNonModalTransientDropdown =
+    !hasScrim &&
+    !visibleDialogZ1 &&
+    occludedByZ1Count < 12 &&
+    ((sawAnyZ1Box && allZ1BoxesAreTransientDropdown && !hasBlockingZ1Box) ||
+      (!hasBlockingZ1Box && z1UnionAreaFrac > 0 && z1UnionAreaFrac <= 0.25 && z1InteractiveCount >= 1 && z1DropdownItemCount >= Math.ceil(z1InteractiveCount * 0.6)));
   const blockingOverlay =
     hasScrim ||
     visibleDialogZ1 ||
-    (occludedByZ1Count >= 12 && hasVisibleZ1) ||
-    (occludedByZ1InVp >= 1 && (hasNonHeaderOverlayBox || hasNonHeaderOverlayUnion));
+    (!isNonModalTransientDropdown &&
+      ((occludedByZ1Count >= 12 && hasVisibleZ1) ||
+        (occludedByZ1InVp >= 1 && (hasNonHeaderOverlayBox || hasNonHeaderOverlayUnion))));
 
   const pageChanged =
     !prev?.world ||
