@@ -347,7 +347,6 @@ async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promi
       promise,
       new Promise<typeof DNS_TIMEOUT_SENTINEL>((resolve) => {
         timer = setTimeout(() => resolve(DNS_TIMEOUT_SENTINEL), timeoutMs);
-        timer.unref?.();
       }),
     ]);
   } finally {
