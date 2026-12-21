@@ -57,7 +57,7 @@
   },
   "dependencies": {
     "@cyclade/shared-types": "workspace:*",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/ws": "^8.5.13"
