@@ -93,6 +93,77 @@ function normCmp(s: string): string {
     .trim();
 }
 
+function charBeforeCodePoint(s: string, pos: number): string {
+  if (pos <= 0) return '';
+  const lo = s.charCodeAt(pos - 1);
+  if (lo >= 0xdc00 && lo <= 0xdfff && pos >= 2) {
+    const hi = s.charCodeAt(pos - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return s.slice(pos - 2, pos);
+  }
+  return s[pos - 1];
+}
+
+function charAtCodePoint(s: string, pos: number): string {
+  if (pos >= s.length) return '';
+  const cp = s.codePointAt(pos);
+  return cp !== undefined ? String.fromCodePoint(cp) : '';
+}
+
+/**
+ * Checks whether `fullNorm.slice(0, visibleNormLen)` covers `labelNorm` on true Unicode code-point word
+ * boundaries in the full untruncated `fullNorm` (including supplementary-plane letters), preventing both
+ * substring hits (`"unpaid"` / `"𐐀paid"` vs `"paid"`) and false boundaries created mid-word by truncation
+ * (`"PaidLater"` cut to `"Paid…"`).
+ */
+function coversLabelTextInPrefix(fullNorm: string, visibleNormLen: number, labelNorm: string): boolean {
+  if (!fullNorm || !labelNorm || visibleNormLen < labelNorm.length) return false;
+  const maxStart = Math.min(visibleNormLen, fullNorm.length) - labelNorm.length;
+  let from = 0;
+  while (from <= maxStart) {
+    const idx = fullNorm.indexOf(labelNorm, from);
+    if (idx < 0 || idx > maxStart) return false;
+    const beforeChar = charBeforeCodePoint(fullNorm, idx);
+    const afterChar = charAtCodePoint(fullNorm, idx + labelNorm.length);
+    const beforeOk = !beforeChar || !/[\p{L}\p{N}]/u.test(beforeChar);
+    const afterOk = !afterChar || !/[\p{L}\p{N}]/u.test(afterChar);
+    if (beforeOk && afterOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+/**
+ * Conservative rendered-label length limit matching `formatInteractiveToken` compact budgets
+ * (`96` for `link`, `80` for all other interactive controls).
+ */
+function renderedLabelMaxLen(nd: CycladeNode): number {
+  return controlKindTag(nd) === 'link' ? 96 : 80;
+}
+
+/**
+ * Checks whether the actually-rendered prefix of `rawFullLabel` (under `maxLen`, matching `cleanInline`)
+ * covers `labelNorm` on true word boundaries in the untruncated cleaned text.
+ */
+function coversRenderedLabelText(rawFullLabel: string, maxLen: number, labelNorm: string): boolean {
+  if (!rawFullLabel || !labelNorm || maxLen <= 0) return false;
+  const fullClean = cleanInline(rawFullLabel, Math.max(maxLen, rawFullLabel.length + 1));
+  if (!fullClean) return false;
+  const fullNorm = normCmp(fullClean);
+  if (!fullNorm) return false;
+  let visibleNormLen = fullNorm.length;
+  if (fullClean.length > maxLen) {
+    let cut = Math.max(1, maxLen - 1);
+    if (cut < fullClean.length) {
+      const prevCode = fullClean.charCodeAt(cut - 1);
+      if (prevCode >= 0xd800 && prevCode <= 0xdbff) cut = Math.max(0, cut - 1);
+    }
+    const prefixNorm = normCmp(fullClean.slice(0, cut).trimEnd());
+    if (!prefixNorm || !fullNorm.startsWith(prefixNorm)) return false;
+    visibleNormLen = prefixNorm.length;
+  }
+  return coversLabelTextInPrefix(fullNorm, visibleNormLen, labelNorm);
+}
+
 function quoteShort(s: string, maxLen = 96): string {
   return JSON.stringify(cleanInline(s, maxLen));
 }
@@ -728,6 +799,7 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
   // JAMAIS un bouton atomique — il est dissous afin que chaque contrôle enfant conserve son propre `@id` !
   const isContainerRole = (ra: string): boolean =>
     /^(?:dialog|alertdialog|listbox|menu|menubar|combobox|radiogroup|group|region|navigation|main|search|list)$/i.test(ra);
+  const preservedWrapperLabelIds = new Set<number>();
   for (const pid of byAreaDesc) {
     if (absorbed.has(pid)) continue;
     const p = world.nodes[pid];
@@ -752,6 +824,7 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
     const pArea = areaOf(pRect);
     let formChildCount = 0;
     let realChildCount = 0;
+    const enclosedFormIds: number[] = [];
     for (const cid of inViewIds) {
       if (cid === pid || absorbed.has(cid)) continue;
       const c = world.nodes[cid];
@@ -760,15 +833,34 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
       const cIsSem = isSemanticActionEl(c.atom);
       if (!cIsForm && !cIsSem) continue;
       if (areaOf(c.atom.docRect) <= pArea * 1.02 && rectEncloses(pRect, c.atom.docRect, 6)) {
-        if (cIsForm) formChildCount++;
+        if (cIsForm) {
+          formChildCount++;
+          enclosedFormIds.push(cid);
+        }
         realChildCount++;
-        if (realChildCount >= 2 || formChildCount >= 1) break;
+        if (realChildCount >= 2 || (formChildCount >= 1 && pa.tag !== 'LABEL')) break;
       }
     }
     if (isSemanticEl) {
       // Un nœud portant `role="button"` ou `<button>`/`<a>` qui englobe un `<input>`/`<select>` OU ≥ 2 contrôles
       // interactifs distincts (ex. DocSearch-Container 1280×800 `role="button"`) est un conteneur composite → dissoudre !
-      if (formChildCount >= 1 || realChildCount >= 2) {
+      // Exception Parité Perceptuelle : un `<label>` englobant géométriquement UN seul contrôle de formulaire (aucun
+      // autre contrôle enfant) dont le libellé rendu (ex. `aria-label="Toggle Todo"` ou `"Unpaid"` vs `"Paid"`) ne
+      // couvre PAS son texte visible par frontière de mots ne doit jamais être supprimé silencieusement.
+      const labelHasUncoveredVisibleText =
+        pa.tag === 'LABEL' &&
+        formChildCount === 1 &&
+        realChildCount === 1 &&
+        (() => {
+          const pNorm = normCmp(pa.texte);
+          if (!pNorm) return false;
+          const fid = enclosedFormIds[0];
+          const fNode = world.nodes[fid];
+          return !coversRenderedLabelText(world.labelOf(fid), renderedLabelMaxLen(fNode), pNorm);
+        })();
+      if (labelHasUncoveredVisibleText) {
+        preservedWrapperLabelIds.add(pid);
+      } else if (formChildCount >= 1 || realChildCount >= 2) {
         absorbed.add(pid);
       }
     } else if (
@@ -813,7 +905,11 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
 
       const cNorm = normCmp(c.atom.texte);
       const isDecorIcon = isPureIconNode(c) && cArea <= pArea * 0.6;
-      const textCovered = cNorm.length > 0 && pNorm.includes(cNorm);
+      const textCovered =
+        cNorm.length > 0 &&
+        (preservedWrapperLabelIds.has(pid)
+          ? coversRenderedLabelText(world.labelOf(pid), renderedLabelMaxLen(p), cNorm)
+          : pNorm.includes(cNorm));
       const emptyChild = cNorm.length === 0;
       // Préserver les dates `<time>` et images éditoriales visibles `>= 64×64` portant un `alt` distinct
       // lorsqu'ils ne sont pas déjà couverts par le texte de l'enceinte interactive parente !
@@ -826,6 +922,9 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
         !textCovered &&
         !/^(?:logo|icon|avatar|banner|image|photo|thumbnail|spacer|bullet)$/i.test(ca.texte.trim());
       if (isUncoveredTime || isUncoveredRichMediaAlt) continue;
+      // Un `<label>` préservé uniquement parce qu'il englobe un contrôle de formulaire au libellé distinct
+      // ne doit jamais absorber un nœud de prose indépendant dont le texte n'est pas couvert par le label.
+      if (preservedWrapperLabelIds.has(pid) && !isDecorIcon && !textCovered && !emptyChild) continue;
       if (isDecorIcon || textCovered || emptyChild || !c.interactive) {
         absorbed.add(cid);
       }
@@ -1855,8 +1954,9 @@ export function projectWorldTo1D(
     const nd = world.nodes[id];
     if (nd.interactive) interactiveCount++;
     if (!isFormControl(nd)) continue;
-    const renderedLblNorm = normCmp(world.labelOf(id));
-    if (renderedLblNorm) {
+    const rawCtrlLbl = world.labelOf(id);
+    if (rawCtrlLbl) {
+      const ctrlMaxLen = renderedLabelMaxLen(nd);
       for (const li of world.edges.labeledBy.get(id) ?? []) {
         const lNode = world.nodes[li];
         if (!inViewSet.has(li) || !lNode || isFormControl(lNode) || sectionHeadIds.has(li)) continue;
@@ -1864,7 +1964,7 @@ export function projectWorldTo1D(
         if (/^H[1-6]$/.test(lNode.atom.tag)) continue;
         const lTxt = lNode.atom.texte.trim();
         const lNorm = normCmp(lTxt);
-        if (lTxt.length > 0 && lTxt.length <= 80 && lNorm && renderedLblNorm.includes(lNorm)) {
+        if (lTxt.length > 0 && lTxt.length <= 80 && lNorm && coversRenderedLabelText(rawCtrlLbl, ctrlMaxLen, lNorm)) {
           consumed.add(li);
         }
       }
