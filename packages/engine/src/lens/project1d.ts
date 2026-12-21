@@ -967,7 +967,7 @@ function apply2DEnclosureAndProseFusion(inViewIds: number[], world: CycladeWorld
 
 // ── 4. Loi 4 : Détection de Tableaux 2D (HTML/ARIA + Grilles Ligne-par-Ligne Alignées en X) ──
 
-function isExplicitTableNode(nd: CycladeNode): boolean {
+function isDomTableNode(nd: CycladeNode): boolean {
   const tag = nd.atom.tag;
   const ra = (nd.atom.roleAttr || '').toLowerCase();
   return (
@@ -976,7 +976,13 @@ function isExplicitTableNode(nd: CycladeNode): boolean {
     ra === 'columnheader' ||
     ra === 'rowheader' ||
     ra === 'cell' ||
-    ra === 'gridcell' ||
+    ra === 'gridcell'
+  );
+}
+
+function isExplicitTableNode(nd: CycladeNode): boolean {
+  return (
+    isDomTableNode(nd) ||
     nd.role40 === 'TABLE_HEADER' ||
     nd.role40 === 'TABLE_CELL'
   );
@@ -995,6 +1001,7 @@ interface TableRowMeta {
   minY: number;
   maxY: number;
   explicitCount: number;
+  domTableCount: number;
   hasHeadingOrLongProse: boolean;
   isTightToolbar: boolean;
 }
@@ -1003,18 +1010,51 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
   if (nodeIds.length < 4) return [];
 
   const byY = [...nodeIds].sort((a, b) => world.nodes[a].atom.docRect[1] - world.nodes[b].atom.docRect[1]);
-  const rawRows: Array<{ ids: number[]; cy: number; minY: number; maxY: number }> = [];
+  const rawRows: Array<{ ids: number[]; cy: number; minY: number; maxY: number; hasDomTable: boolean }> = [];
   for (const id of byY) {
-    const r = world.nodes[id].atom.docRect;
+    const nd = world.nodes[id];
+    const r = nd.atom.docRect;
     const cy = r[1] + r[3] * 0.5;
+    const idDomTable = isDomTableNode(nd);
     const last = rawRows[rawRows.length - 1];
-    if (last && Math.abs(cy - last.cy) <= Math.max(13, Math.min(r[3], last.maxY - last.minY) * 0.65)) {
+    // Ne jamais fusionner dans une même ligne un nœud empilé verticalement sous une cellule existante de la MÊME colonne X
+    // (ex. cellule `rowspan=2` à gauche face à 2 lignes empilées dans la colonne de droite).
+    const stackedBelowSameCol = Boolean(
+      last &&
+        last.ids.some((eid) => {
+          const er = world.nodes[eid].atom.docRect;
+          const xOverlap = Math.min(er[0] + er[2], r[0] + r[2]) - Math.max(er[0], r[0]);
+          return xOverlap > 4 && r[1] >= er[1] + er[3] * 0.5;
+        }),
+    );
+    const cyMatch = Boolean(
+      last &&
+        !stackedBelowSameCol &&
+        Math.abs(cy - last.cy) <= Math.max(13, Math.min(r[3], last.maxY - last.minY) * 0.65),
+    );
+    // Cellules HTML/ARIA multi-lignes (`<td>`/`<th>` réels, jamais une simple prédiction neurale isolée) :
+    // une cellule courte alignée en haut face à une cellule wrappée (`h <= 240px`) partage son bandeau Y sans chevauchement en X.
+    const explicitMultiLineMatch = Boolean(
+      last &&
+        !cyMatch &&
+        !stackedBelowSameCol &&
+        (idDomTable || last.hasDomTable) &&
+        Math.max(last.maxY, r[1] + r[3]) - Math.min(last.minY, r[1]) <= 240 &&
+        Math.min(last.maxY, r[1] + r[3]) - Math.max(last.minY, r[1]) >=
+          Math.min(r[3], last.maxY - last.minY) * 0.6 &&
+        last.ids.every((eid) => {
+          const er = world.nodes[eid].atom.docRect;
+          return Math.min(er[0] + er[2], r[0] + r[2]) - Math.max(er[0], r[0]) <= 4;
+        }),
+    );
+    if (last && (cyMatch || explicitMultiLineMatch)) {
       last.ids.push(id);
       last.minY = Math.min(last.minY, r[1]);
       last.maxY = Math.max(last.maxY, r[1] + r[3]);
       last.cy = (last.minY + last.maxY) * 0.5;
+      if (idDomTable) last.hasDomTable = true;
     } else {
-      rawRows.push({ ids: [id], cy, minY: r[1], maxY: r[1] + r[3] });
+      rawRows.push({ ids: [id], cy, minY: r[1], maxY: r[1] + r[3], hasDomTable: idDomTable });
     }
   }
 
@@ -1023,11 +1063,13 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
     row.ids.sort((a, b) => world.nodes[a].atom.docRect[0] - world.nodes[b].atom.docRect[0]);
     const cells: Array<{ ids: number[]; x0: number; x1: number }> = [];
     let explicitCount = 0;
+    let domTableCount = 0;
     let hasHeadingOrLongProse = false;
     for (const id of row.ids) {
       const nd = world.nodes[id];
       const r = nd.atom.docRect;
       if (isExplicitTableNode(nd)) explicitCount++;
+      if (isDomTableNode(nd)) domTableCount++;
       if (
         nd.role40 === 'HEADING_MAIN' ||
         nd.role40 === 'HEADING_SECTION' ||
@@ -1106,6 +1148,7 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
       ...row,
       cells,
       explicitCount,
+      domTableCount,
       hasHeadingOrLongProse: hasHeadingOrLongProse || isChartAxisGap || isCardGridRow,
       isTightToolbar,
     };
@@ -1134,11 +1177,32 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
   for (const row of allRows) {
     const rowH = row.maxY - row.minY;
     const isRowExplicit = row.explicitCount >= Math.max(1, row.ids.length * 0.5);
+    const isDomTableRow = row.domTableCount >= 1 && isRowExplicit;
     const colCnt = row.cells.length;
+    const maxRowH = isDomTableRow ? 240 : 64;
+    // Compter les cellules DOM `rowspan` d'une ligne antérieure du run qui couvrent verticalement `row` sans collision X
+    // (maintient les lignes de continuation dans le même tableau Markdown même pour un tableau standard à 2 colonnes).
+    let spanningColCount = 0;
+    if (run.length > 0 && isDomTableRow && colCnt >= 1) {
+      for (const prevRow of run) {
+        if (prevRow.domTableCount < 1) continue;
+        for (const pid of prevRow.ids) {
+          const pr = world.nodes[pid].atom.docRect;
+          if (pr[1] > row.minY + 4 || pr[1] + pr[3] < row.minY + 4) continue;
+          const overlapsCurX = row.ids.some((rid) => {
+            const rr = world.nodes[rid].atom.docRect;
+            return Math.min(pr[0] + pr[2], rr[0] + rr[2]) - Math.max(pr[0], rr[0]) > 4;
+          });
+          if (!overlapsCurX) spanningColCount++;
+        }
+      }
+    }
+    const isSpanContinuation = isDomTableRow && spanningColCount >= 1;
+    const effectiveColCnt = colCnt + spanningColCount;
     const validRow =
-      colCnt >= 2 &&
-      colCnt <= 10 &&
-      rowH <= 64 &&
+      effectiveColCnt >= 2 &&
+      effectiveColCnt <= 10 &&
+      rowH <= maxRowH &&
       (isRowExplicit || (!row.hasHeadingOrLongProse && !row.isTightToolbar));
 
     if (!validRow) {
@@ -1146,24 +1210,62 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
       continue;
     }
     if (run.length === 0) {
-      run.push(row);
+      if (colCnt >= 2) run.push(row);
       continue;
     }
     const prev = run[run.length - 1];
     const vGap = row.minY - prev.maxY;
+    // Pour un tableau DOM réel avec `rowspan`, `prev.maxY` est tiré vers le bas par la cellule fusionnée,
+    // mais les cellules de la ligne suivante commencent juste sous les cellules non-fusionnées de `prev`.
+    const spanAwareVGap =
+      prev.domTableCount >= 1 && row.domTableCount >= 1 && vGap < -4
+        ? (() => {
+            const nonSpanBottom = Math.min(
+              ...prev.ids.map((id) => world.nodes[id].atom.docRect[1] + world.nodes[id].atom.docRect[3]),
+            );
+            const overlapsPrevCleanly = row.ids.every((rid) => {
+              const rr = world.nodes[rid].atom.docRect;
+              return prev.ids.every((pid) => {
+                const pr = world.nodes[pid].atom.docRect;
+                const xOv = Math.min(pr[0] + pr[2], rr[0] + rr[2]) - Math.max(pr[0], rr[0]);
+                return xOv <= 4 || rr[1] >= pr[1] + pr[3] - 4;
+              });
+            });
+            return overlapsPrevCleanly ? row.minY - nonSpanBottom : vGap;
+          })()
+        : vGap;
     const cPrev = prev.cells;
     const cCur = row.cells;
-    const sameColCount = Math.abs(cCur.length - cPrev.length) <= 1;
-    const firstAligned = Math.abs(cCur[0].x0 - cPrev[0].x0) <= 36;
-    const secondAligned = Math.abs(cCur[1].x0 - cPrev[1].x0) <= 54;
-    const lastLeftAligned = Math.abs(cCur[cCur.length - 1].x0 - cPrev[cPrev.length - 1].x0) <= 64;
-    const lastRightAligned = Math.abs(cCur[cCur.length - 1].x1 - cPrev[cPrev.length - 1].x1) <= 44;
+    // Pour les tableaux DOM contenant une ligne de continuation `rowspan` (moins de colonnes physiques que le tableau),
+    // comparer les colonnes contre l'union des X connus du run courant afin qu'une ligne complète suivante reste dans le tableau.
+    const refCells =
+      prev.domTableCount >= 1 && row.domTableCount >= 1
+        ? (() => {
+            const seenX: Array<{ x0: number; x1: number }> = [];
+            for (const r of run) {
+              for (const rc of r.cells) {
+                if (!seenX.some((s) => Math.abs(s.x0 - rc.x0) <= 20)) {
+                  seenX.push({ x0: rc.x0, x1: rc.x1 });
+                }
+              }
+            }
+            seenX.sort((a, b) => a.x0 - b.x0);
+            return seenX.length > cPrev.length ? seenX : cPrev;
+          })()
+        : cPrev;
+    const sameColCount = Math.abs(cCur.length - refCells.length) <= 1;
+    const firstAligned = Math.abs(cCur[0].x0 - refCells[0].x0) <= 36;
+    const secondAligned = cCur.length >= 2 && refCells.length >= 2 && Math.abs(cCur[1].x0 - refCells[1].x0) <= 54;
+    const lastLeftAligned = Math.abs(cCur[cCur.length - 1].x0 - refCells[refCells.length - 1].x0) <= 64;
+    const lastRightAligned = Math.abs(cCur[cCur.length - 1].x1 - refCells[refCells.length - 1].x1) <= 44;
     // Alignement par colonnes partagées (tolère un coin supérieur gauche vide dans une ligne d'en-tête, ex. `[vide] | Starter | 2nd | 3rd | 4th` au-dessus de `LDE | David Bailey | Joseph Ossai | Tyler Baron | -`)
     let sharedXCols = 0;
     for (const cc of cCur) {
-      if (cPrev.some((pc) => Math.abs(cc.x0 - pc.x0) <= 32)) sharedXCols++;
+      if (refCells.some((pc) => Math.abs(cc.x0 - pc.x0) <= 32)) sharedXCols++;
     }
-    const sharedColsAligned = sharedXCols >= 2 && sharedXCols >= Math.min(cCur.length, cPrev.length) - 1;
+    const sharedColsAligned =
+      (sharedXCols >= 2 && sharedXCols >= Math.min(cCur.length, refCells.length) - 1) ||
+      (isSpanContinuation && sharedXCols >= 1 && sharedXCols === cCur.length);
     // Une nouvelle rangée d'en-têtes `TH` après une rangée de données `TD` commence un NOUVEAU tableau (ex. cartes de matchs ESPN)
     const prevHasDataTd = prev.ids.some((id) => world.nodes[id].atom.tag === 'TD');
     const curIsNewHeaderTh = row.ids.filter((id) => world.nodes[id].atom.tag === 'TH').length >= 2;
@@ -1171,8 +1273,8 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
 
     const aligned =
       !newHeaderBreak &&
-      vGap >= -4 &&
-      vGap <= 42 &&
+      spanAwareVGap >= -4 &&
+      spanAwareVGap <= 42 &&
       ((isRowExplicit && (firstAligned || sharedColsAligned)) ||
         (sameColCount && ((firstAligned && (secondAligned || lastLeftAligned || lastRightAligned)) || sharedColsAligned)));
 
@@ -1180,7 +1282,7 @@ function detect2DTables(nodeIds: number[], world: CycladeWorld): DetectedTable[]
       run.push(row);
     } else {
       flushRun();
-      run.push(row);
+      if (colCnt >= 2) run.push(row);
     }
   }
   flushRun();

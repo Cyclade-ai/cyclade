@@ -1410,6 +1410,19 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     }
   }
 
+  // O(N) amortized: marks every DOM ancestor that has at least one rendered non-pseudo element descendant
+  // so dead `display:none` subtrees (0 rendered descendants) are skipped in O(1), while `display:contents`
+  // layoutless wrappers hosting rendered interactive descendants are always traversed.
+  const hasRenderedElemDescendant = new Set<number>();
+  for (const rni of niToBox.keys()) {
+    if (nodeType[rni] !== 1 || tagOf(rni).startsWith('::')) continue;
+    let p = parentOf(rni);
+    while (p >= 0 && !hasRenderedElemDescendant.has(p)) {
+      hasRenderedElemDescendant.add(p);
+      p = parentOf(p);
+    }
+  }
+
   const styleAt = (ni: number, si: number): string => {
     const bi = niToBox.get(ni);
     if (bi === undefined) return '';
@@ -2126,6 +2139,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
   };
 
   const raws: RawNodeInfo[] = [];
+  const inlineRichTableCellNis = new Set<number>();
   const childFramesToWalk: Array<() => void> = [];
 
   for (let ni = 0; ni < nodeName.length; ni++) {
@@ -2626,17 +2640,195 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       roleAttr === 'menuitemcheckbox' ||
       roleAttr === 'treeitem';
     const isEditorialTag = PROSE_BLOCK_TAGS.has(tag) || EDITORIAL_HEADING_TAGS.has(tag);
+    // Cellule de tableau HTML riche en balises inline purement typographiques (`<code>`, `<strong>`, `<a>` lien de prose…) :
+    // n'agrège STRICTEMENT que les fragments réellement rendus et optiquement visibles (anti-IPI `display:none`/`opacity:0`),
+    // en ignorant les pseudo-éléments CSS (`::BEFORE`/`::AFTER`) et en rejetant les blocs CSS (`display:block|flex|grid`)
+    // ainsi que les widgets interactifs (`role="button"`, `onclick`, `cursor:pointer`).
+    const isInteractiveInlineWidget = (k: number, kt: string): boolean => {
+      const ka = parseAttrs(k);
+      const kRole = (ka.role || '').toLowerCase();
+      if (ka.contenteditable !== undefined && ka.contenteditable !== 'false') return true;
+      const kHasClickAttr = Object.keys(ka).some(
+        (ak) => CLICK_ATTRS.has(ak) || ak.startsWith('data-action') || ak.startsWith('@click'),
+      );
+      const kBid = Number(backendIds[k] ?? 0);
+      const kHasListener = (ctx.depth === 0 && kBid > 0 && Boolean(listeners?.has(kBid))) || kHasClickAttr;
+      if (kt === 'A') {
+        if (kRole && kRole !== 'link') return true;
+        if (kHasListener) return true;
+        const kHref = (ka.href || '').trim();
+        if (!kHref || kHref.startsWith('#') || /^javascript:/i.test(kHref)) return true;
+        const kBg = parseRgba(styleAt(k, 11));
+        if (styleAt(k, 0) === 'inline-block' && kBg[3] >= 0.7) return true;
+        return false;
+      }
+      if (/^(?:button|link|checkbox|radio|switch|tab|menuitem|menuitemcheckbox|menuitemradio|option|combobox|textbox|searchbox|slider|spinbutton)$/.test(kRole)) {
+        return true;
+      }
+      if (kHasListener || clickableSet.has(k) || styleAt(k, 5) === 'pointer') return true;
+      return false;
+    };
+    const isInlineOnlySubtree = (rootNi: number, maxDepth = 3): boolean => {
+      const kids = childrenByParent.get(rootNi);
+      if (!kids || kids.length === 0) return true;
+      if (maxDepth <= 0) return false;
+      for (let i = 0; i < kids.length; i++) {
+        const k = kids[i];
+        const kt = tagOf(k);
+        if (kt.startsWith('::')) continue;
+        // Un enfant sans boîte de layout (`display:none`) sera ignoré par la collecte visible, pas de rejet du parent sain
+        if (!niToBox.has(k)) continue;
+        if (!INLINE_TEXT_TAGS.has(kt)) return false;
+        const kDisp = styleAt(k, 0);
+        if (kDisp && kDisp !== 'inline' && kDisp !== 'inline-block' && kDisp !== 'contents') return false;
+        if (isInteractiveInlineWidget(k, kt)) return false;
+        if (!isInlineOnlySubtree(k, maxDepth - 1)) return false;
+      }
+      return true;
+    };
+    const isTextNodeGeometryVisible = (textNi: number, rootPos: string, rootClipScrollable: boolean): boolean => {
+      if (!niToBox.has(textNi)) return true;
+      const frags = niFrags.get(textNi);
+      if (!frags || frags.length === 0) return false;
+      for (let fi = 0; fi < frags.length; fi++) {
+        const fr = frags[fi];
+        if (fr[2] <= 0 || fr[3] <= 0) continue;
+        if (checkAncestorOverflowClip(textNi, fr, rootPos, rootClipScrollable).hidden) continue;
+        if (ctx.clipRect) {
+          const visInter = intersectRect(fr, ctx.clipRect);
+          if (!visInter || visInter[2] < 1.5 || visInter[3] < 1.5) continue;
+        }
+        return true;
+      }
+      return false;
+    };
+    const collectVisibleDirectText = (rootNi: number): string => {
+      if (!niToBox.has(rootNi) || perceptualHideReason(rootNi)) return '';
+      const rBox = niRect.get(rootNi);
+      if (!rBox || rBox[2] <= 0 || rBox[3] <= 0) return '';
+      const rootPos = styleAt(rootNi, 4);
+      const rootClipScrollable = fixedRootOf(rootNi) > 0 || ctx.depth > 0;
+      const ordered = orderedChildrenByParent.get(rootNi);
+      if (!ordered || ordered.length === 0) return '';
+      const parts: string[] = [];
+      for (let i = 0; i < ordered.length; i++) {
+        const k = ordered[i];
+        if (nodeType[k] !== 3) continue;
+        const san = sanitizePerceptualText(strAt(nodeValue[k]));
+        if (san.stripped) recordUnicodeStrip(docKey, rootNi);
+        const raw = san.clean.replace(/\s+/g, ' ');
+        if (raw && (raw.trim().length === 0 || isTextNodeGeometryVisible(k, rootPos, rootClipScrollable))) {
+          parts.push(raw);
+        }
+      }
+      return parts.join('').replace(/\s+/g, ' ').trim();
+    };
+    const collectVisibleInlineCellText = (rootNi: number, depth = 0): string => {
+      if (depth > 4) return '';
+      if (!niToBox.has(rootNi)) return '';
+      const hideR = perceptualHideReason(rootNi);
+      if (hideR) {
+        if (hideR !== 'css_hidden' && (directTextByParent.get(rootNi)?.length ?? 0) > 0) {
+          recordHidden(docKey, rootNi, hideR);
+        }
+        return '';
+      }
+      const rBox = niRect.get(rootNi);
+      if (!rBox || rBox[2] <= 0 || rBox[3] <= 0) return '';
+      const rootPos = styleAt(rootNi, 4);
+      const rootFixed = fixedRootOf(rootNi);
+      const rootClipScrollable = rootFixed > 0 || ctx.depth > 0;
+      if (depth > 0) {
+        if (checkAncestorOverflowClip(rootNi, rBox, rootPos, rootClipScrollable).hidden) return '';
+        if (ctx.clipRect) {
+          const visInter = intersectRect(rBox, ctx.clipRect);
+          if (!visInter || visInter[2] < 1.5 || visInter[3] < 1.5) return '';
+        }
+      }
+      const ordered = orderedChildrenByParent.get(rootNi);
+      if (!ordered || ordered.length === 0) return '';
+      const parts: string[] = [];
+      for (let i = 0; i < ordered.length; i++) {
+        const k = ordered[i];
+        if (nodeType[k] === 3) {
+          const san = sanitizePerceptualText(strAt(nodeValue[k]));
+          if (san.stripped) recordUnicodeStrip(docKey, rootNi);
+          const raw = san.clean.replace(/\s+/g, ' ');
+          if (raw && (raw.trim().length === 0 || isTextNodeGeometryVisible(k, rootPos, rootClipScrollable))) {
+            parts.push(raw);
+          }
+        } else if (nodeType[k] === 1) {
+          const kt = tagOf(k);
+          if (kt.startsWith('::')) continue;
+          if (kt === 'BR') {
+            parts.push(' ');
+            continue;
+          }
+          if (IGNORED_TAGS.has(kt)) continue;
+          // Anti-IPI strict : un descendant absent du layout Blink (`display:none`) n'est JAMAIS lu !
+          if (!niToBox.has(k)) continue;
+          const sub = collectVisibleInlineCellText(k, depth + 1);
+          if (sub) parts.push(sub);
+        }
+      }
+      const joined = parts.join('');
+      return depth === 0 ? joined.replace(/\s+/g, ' ').trim() : joined;
+    };
+    const hasInteractiveSubtreeWidget = (rootNi: number, maxDepth = 12, budget = { left: 64 }): boolean => {
+      if (!hasRenderedElemDescendant.has(rootNi)) return false;
+      const kids = childrenByParent.get(rootNi);
+      if (!kids || kids.length === 0) return false;
+      // Fail-closed whenever depth or visit budget cannot finish scanning all rendered descendants
+      if (maxDepth <= 0 || budget.left <= 0) return true;
+      for (let i = 0; i < kids.length; i++) {
+        const k = kids[i];
+        const kt = tagOf(k);
+        if (kt.startsWith('::') || IGNORED_TAGS.has(kt)) continue;
+        // Skip entire `display:none` subtrees (no box AND no rendered descendants) in O(1) without spending budget,
+        // while still descending through `display:contents` wrappers that host rendered descendants.
+        const kHasBox = niToBox.has(k);
+        const kHasRenderedKids = hasRenderedElemDescendant.has(k);
+        if (!kHasBox && !kHasRenderedKids) continue;
+        if (budget.left <= 0) return true;
+        budget.left--;
+        if (kHasBox && ((INTERACTIVE_TAGS.has(kt) && kt !== 'A') || isInteractiveInlineWidget(k, kt))) {
+          return true;
+        }
+        if (kHasRenderedKids && hasInteractiveSubtreeWidget(k, maxDepth - 1, budget)) return true;
+      }
+      return false;
+    };
+    const cellHasInteractiveWidget = (tag === 'TD' || tag === 'TH') && hasInteractiveSubtreeWidget(ni);
+    const nonPseudoDirectElemCount = (childrenByParent.get(ni) ?? []).filter((k) => !tagOf(k).startsWith('::')).length;
+    const isInlineRichTableCell =
+      (tag === 'TD' || tag === 'TH') &&
+      !selfHideReason &&
+      !cellHasInteractiveWidget &&
+      docRect[3] <= 260 &&
+      rectArea(docRect) < vpArea * 0.45 &&
+      nonPseudoDirectElemCount <= 32 &&
+      isInlineOnlySubtree(ni);
+    if (isInlineRichTableCell) inlineRichTableCellNis.add(ni);
+    const isTableCellWithInteractiveWidget = cellHasInteractiveWidget;
     const rawLayoutTxt = selfHideReason ? '' : (niLayoutText.get(ni) || '');
     const sanLayout = sanitizePerceptualText(rawLayoutTxt);
     if (sanLayout.stripped) recordUnicodeStrip(docKey, ni);
     // For native `<select>`, NEVER concatenate every `<option>` via `subtreeText(ni)` into `atom.texte`!
     // The active selected option is already extracted into `valeur`, and its accessible label lives in `<label>` / `aria-label`.
+    // For inline-rich `<td>`/`<th>`, `collectVisibleInlineCellText(ni)` is authoritative and NEVER falls back to
+    // unclipped `directTxt` / `sanLayout.clean`; for cells containing interactive widgets, emit only geometry-checked direct text.
     const rawText =
       tag === 'SELECT'
         ? ''
-        : (isInteractiveTag || isEditorialTag || childCounts[ni] <= 3 ? (subtreeText(ni) || directTxt) : directTxt) ||
-          sanLayout.clean ||
-          (isBtnInput ? rawVal.trim() : '');
+        : isInlineRichTableCell
+          ? collectVisibleInlineCellText(ni)
+          : isTableCellWithInteractiveWidget
+            ? collectVisibleDirectText(ni)
+            : (isInteractiveTag || isEditorialTag || childCounts[ni] <= 3
+                ? (subtreeText(ni) || directTxt)
+                : directTxt) ||
+              sanLayout.clean ||
+              (isBtnInput ? rawVal.trim() : '');
     // Si la classe CSS porte une note explicite (ex. `<p class="star-rating Four">`), ne pas la masquer par des glyphes icône PUA sans chiffre !
     const text = (cssNote && !/\d/.test(rawText)) ? cssNote : rawText;
 
@@ -3139,6 +3331,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
       r.optique.borderRadius >= 6;
     const isCustomClickable = (r.hasListener || r.cursorPointer) && r.childCount <= 4 && (r.text.length > 0 || r.nameHint.length > 0) && rectArea(r.docRect) < vpArea * 0.45;
     const isLeafText = hasDirectText && r.text.length > 0 && r.childCount <= 3;
+    const isRichTableCell = inlineRichTableCellNis.has(r.ni) && r.text.length > 0;
     const isLabelWithText = r.tag === 'LABEL' && r.text.length > 0 && r.childCount <= 4;
     const isEditorialBlock = (r.isProseBlock && r.text.length >= 28) || (EDITORIAL_HEADING_TAGS.has(r.tag) && r.text.length >= 2);
     const isSemanticMetric = r.hasRatingCue || (r.nameHint.length > 0 && /★|⭐|\/5|\/10|étoiles?|stars?/i.test(r.nameHint));
@@ -3169,7 +3362,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     // Exclure les pseudo-éléments CSS (`::BEFORE`, `::AFTER`, `::MARKER`) : aucun contrôle DOM réel, polluent graphe & hit-test
     if (r.tag.startsWith('::')) continue;
 
-    if (!isIconBtn && !isCustomClickable && !isEditableControl && !isZeroTextIconBtn && !isVisualPillSwitch && !isLeafText && !isLabelWithText && !isEditorialBlock && !isSemanticMetric && !isMediaImage && !isInformativeImg) continue;
+    if (!isIconBtn && !isCustomClickable && !isEditableControl && !isZeroTextIconBtn && !isVisualPillSwitch && !isLeafText && !isRichTableCell && !isLabelWithText && !isEditorialBlock && !isSemanticMetric && !isMediaImage && !isInformativeImg) continue;
 
     // Éviter le doublon d'un <a> image-seule quand son enfant <img> porte déjà le href et l'imgSrc
     if (r.isImgLinkOnly && rawImgByParent.has(r.ni)) continue;
