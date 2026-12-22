@@ -90,7 +90,7 @@
     "@cyclade/cdp-core": "workspace:*",
     "@cyclade/engine": "workspace:*",
     "@cyclade/shared-types": "workspace:*",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   },
   "engines": {
     "node": ">=20.18.0"
