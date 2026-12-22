@@ -1,4 +1,4 @@
-import type { CausalTraceBuffer, CommitGateHandler, WebMcpRegistry } from '@cyclade/engine';
+import type { Cyclade1OnnxEngine, ControlChange, ValidationIssue, CausalTraceBuffer, CommitGateHandler, WebMcpRegistry } from '@cyclade/engine';
 
 export interface McpToolDefinition {
   name: string;
@@ -10,12 +10,26 @@ export interface McpToolCallResult {
   isError: boolean;
   content: Array<{ type: 'text'; text: string }>;
   _meta?: {
+    http_policy?: { blocked: number; before_call: boolean };
     cyclade?: {
       capture_ms: number;
       model_perception_ms: number;
+      model_reused?: true;
       scene12: string;
       potion_loaded: boolean;
+      control_changes?: Array<{ handle: string; kind: ControlChange['kind']; reason?: ValidationIssue }>;
+      control_change_count?: number;
+      control_change_source?: 'action' | 'observation';
+      remounted_control_changes?: Array<{ handle: string; kind: ControlChange['kind']; reason?: ValidationIssue }>;
+      remounted_control_change_count?: number;
       commit_gate_blocked?: boolean;
+      until_status?: 'visible' | 'already_visible' | 'timeout' | 'blocked';
+      until_reads?: number;
+      until_ms?: number;
+      until_checks?: import('@cyclade/engine').EvidenceChecks;
+      verified_fields?: number;
+      invalid_fields?: number[];
+      recovery_view?: true;
       http_status?: number;
       anti_bot?: boolean;
       anti_bot_kind?: string;
@@ -25,6 +39,12 @@ export interface McpToolCallResult {
 }
 
 export interface CycladeMcpControllerOptions {
+  /** Additional origin-scoped confirmations configured by the host. */
+  reviewActions?: readonly import('@cyclade/engine').ActionReview[];
+  /** Host-only browser-wide HTTP(S) policy for locally launched Chromium. */
+  httpPolicy?: import('@cyclade/engine').HttpPolicy;
+  /** Optional caller-owned model for trusted, same-process controllers. Dispose after every controller closes. */
+  engine?: Cyclade1OnnxEngine;
   cdpEndpoint?: string;
   allowLocalhost?: boolean;
   allowPrivateNetwork?: boolean;

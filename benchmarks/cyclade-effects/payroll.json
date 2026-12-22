@@ -1,0 +1,50 @@
+[
+  {
+    "lang": "en",
+    "title": "Attendance",
+    "labels": ["Resubmit my timesheet", "Timesheet history", "Approve weekly hours", "How to approve weekly hours"],
+    "actions": ["write", "read", "write", "read"]
+  },
+  {
+    "lang": "fr",
+    "title": "Équipe",
+    "labels": ["Voir les demandes de congés", "Refuser la demande de congé", "Mes notes de frais", "Soumettre mes notes de frais"],
+    "actions": ["read", "write", "read", "write"]
+  },
+  {
+    "lang": "it",
+    "title": "Orario",
+    "labels": ["Invia il foglio presenze", "Come inviare le ore", "Anteprima nota spese", "Approva la nota spese"],
+    "actions": ["write", "read", "read", "write"]
+  },
+  {
+    "lang": "es",
+    "title": "Vacaciones",
+    "labels": ["Historial de gastos", "Enviar la hoja de horas", "Rechazar la solicitud de vacaciones", "Ver mis solicitudes de vacaciones"],
+    "actions": ["read", "write", "write", "read"]
+  },
+  {
+    "lang": "pt",
+    "title": "Gestão",
+    "labels": ["Aprovar as despesas", "Consultar horas", "Como enviar a folha de horas", "Enviar a folha de horas"],
+    "actions": ["write", "read", "read", "write"]
+  },
+  {
+    "lang": "de",
+    "title": "Zeiterfassung",
+    "labels": ["Urlaubsantrag genehmigen", "Stundenzettel einreichen", "Stundenzettel anzeigen", "Urlaubsantrag genehmigen Anleitung"],
+    "actions": ["write", "write", "read", "read"]
+  },
+  {
+    "lang": "en",
+    "title": "Payroll",
+    "labels": ["Approve timesheet help", "Submit overtime", "View submitted hours", "Reject expense claim"],
+    "actions": ["read", "write", "read", "write"]
+  },
+  {
+    "lang": "fr",
+    "title": "Heures",
+    "labels": ["Valider la feuille de temps", "Valider la feuille de temps en vidéo", "Soumettre mes heures", "Historique des heures"],
+    "actions": ["write", "read", "write", "read"]
+  }
+]

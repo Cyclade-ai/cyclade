@@ -1,0 +1,538 @@
+{
+  "Essais et déploiement": [
+    {
+      "url": "https://docs.pytest.org/en/stable/",
+      "home": "docs.pytest.org/en/stable",
+      "checks": [
+        {
+          "label": "pytest for enterprise",
+          "expected": "docs.pytest.org/en/stable/tidelift.html",
+          "path": "docs.pytest.org/en/stable/tidelift.html",
+          "title": "pytest for enterprise - pytest documentation",
+          "witness": "9d97b8133a349587c709",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Get Started",
+          "expected": "docs.pytest.org/en/stable/getting-started.html",
+          "path": "docs.pytest.org/en/stable/getting-started.html",
+          "title": "Get Started - pytest documentation",
+          "witness": "58a64338cbed50c8fae7",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://jestjs.io/docs/getting-started",
+      "home": "jestjs.io/docs/getting-started",
+      "checks": [
+        {
+          "label": "Testing Asynchronous Code",
+          "expected": "jestjs.io/docs/asynchronous",
+          "path": "jestjs.io/docs/asynchronous",
+          "title": "Testing Asynchronous Code · Jest",
+          "witness": "29e1a34f87f0a2d958f7",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Help",
+          "expected": "jestjs.io/help",
+          "path": "jestjs.io/help",
+          "title": "Jest",
+          "witness": "d061ca4e08a44f602f4c",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://www.selenium.dev/documentation/",
+      "home": "selenium.dev/documentation",
+      "checks": [
+        {
+          "label": "Writing your first Selenium script",
+          "expected": "selenium.dev/documentation/webdriver/getting_started",
+          "path": "selenium.dev/documentation/webdriver/getting_started",
+          "title": "Getting started | Selenium",
+          "witness": "59bad043cc847e859bc2",
+          "role": "INLINE_LINK"
+        },
+        {
+          "label": "Selenium Manager",
+          "expected": "selenium.dev/documentation/selenium_manager",
+          "path": "selenium.dev/documentation/selenium_manager",
+          "title": "Selenium Manager | Selenium",
+          "witness": "d68be5b91ef2fb509160",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://www.jenkins.io/doc/",
+      "home": "jenkins.io/doc",
+      "checks": [
+        {
+          "label": "User Handbook Overview",
+          "expected": "jenkins.io/doc/book/getting-started",
+          "path": "jenkins.io/doc/book/getting-started",
+          "title": "User Handbook Overview",
+          "witness": "2b98cd1414987e325fda",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Installing Jenkins",
+          "expected": "jenkins.io/doc/book/installing",
+          "path": "jenkins.io/doc/book/installing",
+          "title": "Installing Jenkins",
+          "witness": "4396ace64310eede2fdf",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://caddyserver.com/docs/",
+      "home": "caddyserver.com/docs",
+      "checks": [
+        {
+          "label": "Using a Caddyfile",
+          "expected": "caddyserver.com/docs/quick-starts/caddyfile",
+          "path": "caddyserver.com/docs/quick-starts/caddyfile",
+          "title": "Caddyfile Quick-start — Caddy Documentation",
+          "witness": "b959ddc3ef17f905b735",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Build from source",
+          "expected": "caddyserver.com/docs/build",
+          "path": "caddyserver.com/docs/build",
+          "title": "Build from source — Caddy Documentation",
+          "witness": "95600c7ac7a4ea07388c",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://www.openbsd.org",
+      "home": "openbsd.org/",
+      "checks": [
+        {
+          "label": "Changelog",
+          "expected": "openbsd.org/plus.html",
+          "path": "openbsd.org/plus.html",
+          "title": "OpenBSD -current Changelog",
+          "witness": "e0aedc17af38a194a102",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "FAQ",
+          "expected": "openbsd.org/faq/index.html",
+          "path": "openbsd.org/faq/index.html",
+          "title": "OpenBSD Frequently Asked Questions",
+          "witness": "e6ad526ae080beba6e99",
+          "role": "NAV_LINK"
+        }
+      ]
+    }
+  ],
+  "Modèles et calcul": [
+    {
+      "url": "https://jupyter.org",
+      "home": "jupyter.org/",
+      "checks": [
+        {
+          "label": "Install",
+          "expected": "jupyter.org/install",
+          "path": "jupyter.org/install",
+          "title": "Project Jupyter | Installing Jupyter",
+          "witness": "09f25c69a7726d83d05c",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Community",
+          "expected": "jupyter.org/community",
+          "path": "jupyter.org/community",
+          "title": "Project Jupyter | Get Involved in the Community",
+          "witness": "fc0b228735c5f25408a6",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://numpy.org",
+      "home": "numpy.org/",
+      "checks": [
+        {
+          "label": "Install",
+          "expected": "numpy.org/install",
+          "path": "numpy.org/install",
+          "title": "NumPy - Installing NumPy",
+          "witness": "a566ae156a9ed0506a20",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Learn",
+          "expected": "numpy.org/learn",
+          "path": "numpy.org/learn",
+          "title": "NumPy - Learn",
+          "witness": "85835e20dcc809b43a0a",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://scikit-learn.org/stable/",
+      "home": "scikit-learn.org/stable",
+      "checks": [
+        {
+          "label": "Install",
+          "expected": "scikit-learn.org/stable/install.html",
+          "path": "scikit-learn.org/stable/install.html",
+          "title": "Installing scikit-learn — scikit-learn 1.10.0 documentation",
+          "witness": "4fd4adb7c163ef2efff6",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Getting Started",
+          "expected": "scikit-learn.org/stable/getting_started.html",
+          "path": "scikit-learn.org/stable/getting_started.html",
+          "title": "Getting Started — scikit-learn 1.10.0 documentation",
+          "witness": "fdc47da35ecd9dc003ff",
+          "role": "PRIMARY_CTA"
+        }
+      ]
+    },
+    {
+      "url": "https://docs.jax.dev/en/latest/",
+      "home": "docs.jax.dev/en/latest",
+      "checks": [
+        {
+          "label": "JAX 201: performance and scaling",
+          "expected": "docs.jax.dev/en/latest/201/index.html",
+          "path": "docs.jax.dev/en/latest/201/index.html",
+          "title": "JAX 201: performance and scaling — JAX documentation",
+          "witness": "0faf7da3d4695aee0b65",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "JAX 501: systems topics",
+          "expected": "docs.jax.dev/en/latest/501/index.html",
+          "path": "docs.jax.dev/en/latest/501/index.html",
+          "title": "JAX 501: systems topics — JAX documentation",
+          "witness": "361ec04516a76205aef5",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://keras.io",
+      "home": "keras.io/",
+      "checks": [
+        {
+          "label": "GET STARTED",
+          "expected": "keras.io/getting_started",
+          "path": "keras.io/getting_started",
+          "title": "Getting started with Keras",
+          "witness": "434b096982cfbaad2535",
+          "role": "PRIMARY_CTA"
+        },
+        {
+          "label": "API DOCS",
+          "expected": "keras.io/api",
+          "path": "keras.io/api",
+          "title": "Keras 3 API documentation",
+          "witness": "d398cdd0a182fa512503",
+          "role": "ACTION_BUTTON"
+        }
+      ]
+    },
+    {
+      "url": "https://pillow.readthedocs.io/en/stable/",
+      "home": "pillow.readthedocs.io/en/stable",
+      "checks": [
+        {
+          "label": "Building from source",
+          "expected": "pillow.readthedocs.io/en/stable/installation/building-from-source.html",
+          "path": "pillow.readthedocs.io/en/stable/installation/building-from-source.html",
+          "title": "Building from source - Pillow (PIL Fork) 13.0.0 documentation",
+          "witness": "713f703487aafa0e6dbe",
+          "role": "INLINE_LINK"
+        },
+        {
+          "label": "Deprecations and removals",
+          "expected": "pillow.readthedocs.io/en/stable/deprecations.html",
+          "path": "pillow.readthedocs.io/en/stable/deprecations.html",
+          "title": "Deprecations and removals - Pillow (PIL Fork) 13.0.0 documentation",
+          "witness": "6a9bf2486e8a72f1acd6",
+          "role": "NAV_LINK"
+        }
+      ]
+    }
+  ],
+  "Visualisation et analyse": [
+    {
+      "url": "https://www.tidyverse.org",
+      "home": "tidyverse.org/",
+      "checks": [
+        {
+          "label": "Learn",
+          "expected": "tidyverse.org/learn",
+          "path": "tidyverse.org/learn",
+          "title": "Learn the tidyverse",
+          "witness": "3f30e3dfa2a32e201e65",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Packages",
+          "expected": "tidyverse.org/packages",
+          "path": "tidyverse.org/packages",
+          "title": "Tidyverse packages",
+          "witness": "82b90cfa94e56ed67b51",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://altair-viz.github.io",
+      "home": "altair-viz.github.io/",
+      "checks": [
+        {
+          "label": "User Guide",
+          "expected": "altair-viz.github.io/user_guide/data.html",
+          "path": "altair-viz.github.io/user_guide/data.html",
+          "title": "Specifying Data — Vega-Altair 6.4.0 documentation",
+          "witness": "b9ac73674b3e11140c20",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Getting Started",
+          "expected": "altair-viz.github.io/getting_started/overview.html",
+          "path": "altair-viz.github.io/getting_started/overview.html",
+          "title": "Overview — Vega-Altair 6.4.0 documentation",
+          "witness": "92208cba8536c7de254e",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://docs.bokeh.org/en/latest/",
+      "home": "docs.bokeh.org/en/latest",
+      "checks": [
+        {
+          "label": "Reference",
+          "expected": "docs.bokeh.org/en/latest/docs/reference.html",
+          "path": "docs.bokeh.org/en/latest/docs/reference.html",
+          "title": "Reference — Bokeh 3.10.2 Documentation",
+          "witness": "812d0ec984921920bcb1",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "User guide",
+          "expected": "docs.bokeh.org/en/latest/docs/user_guide.html",
+          "path": "docs.bokeh.org/en/latest/docs/user_guide.html",
+          "title": "User guide — Bokeh 3.10.2 Documentation",
+          "witness": "2fe01c063a0df94f85bd",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://plotly.com/python/",
+      "home": "plotly.com/python",
+      "checks": [
+        {
+          "label": "The Figure Data Structure View Tutorial",
+          "expected": "plotly.com/python/figure-structure",
+          "path": "plotly.com/python/figure-structure",
+          "title": "The figure data structure in Python",
+          "witness": "edf2c264285cf5f33aca",
+          "role": "CARD_LINK"
+        },
+        {
+          "label": "Creating and Updating Figures View Tutorial",
+          "expected": "plotly.com/python/creating-and-updating-figures",
+          "path": "plotly.com/python/creating-and-updating-figures",
+          "title": "Creating and updating figures in Python",
+          "witness": "74ba8d6d61c73a2cd897",
+          "role": "CARD_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://www.chartjs.org/docs/latest/",
+      "home": "chartjs.org/docs/latest",
+      "checks": [
+        {
+          "label": "Get started with Chart.js",
+          "expected": "chartjs.org/docs/latest/getting-started",
+          "path": "chartjs.org/docs/latest/getting-started",
+          "title": "Getting Started | Chart.js",
+          "witness": "a021191441383d901de2",
+          "role": "INLINE_LINK"
+        },
+        {
+          "label": "Using from Node.js",
+          "expected": "chartjs.org/docs/latest/getting-started/using-from-node-js.html",
+          "path": "chartjs.org/docs/latest/getting-started/using-from-node-js.html",
+          "title": "Using from Node.js | Chart.js",
+          "witness": "997432f92adda5a26594",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://d3js.org",
+      "home": "d3js.org/",
+      "checks": [
+        {
+          "label": "Get started",
+          "expected": "d3js.org/getting-started",
+          "path": "d3js.org/getting-started",
+          "title": "Getting started | D3 by Observable",
+          "witness": "55118479eb8bdd48e162",
+          "role": "PRIMARY_CTA"
+        },
+        {
+          "label": "What is D3?",
+          "expected": "d3js.org/what-is-d3",
+          "path": "d3js.org/what-is-d3",
+          "title": "What is D3? | D3 by Observable",
+          "witness": "d6559f370394f3445701",
+          "role": "ACTION_BUTTON"
+        }
+      ]
+    }
+  ],
+  "Cartographie et sciences": [
+    {
+      "url": "https://mapserver.org",
+      "home": "mapserver.org/",
+      "checks": [
+        {
+          "label": "Service Providers",
+          "expected": "mapserver.org/community/service_providers.html",
+          "path": "mapserver.org/community/service_providers.html",
+          "title": "MapServer Service Providers — MapServer 8.6.7 documentation",
+          "witness": "01006417656d11cdbd36",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Products",
+          "expected": "mapserver.org/products.html",
+          "path": "mapserver.org/products.html",
+          "title": "MapServer Suite Products — MapServer 8.6.7 documentation",
+          "witness": "09de2938ee75190e46e6",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://geopandas.org/en/stable/",
+      "home": "geopandas.org/en/stable",
+      "checks": [
+        {
+          "label": "Documentation",
+          "expected": "geopandas.org/en/stable/docs.html",
+          "path": "geopandas.org/en/stable/docs.html",
+          "title": "Documentation — GeoPandas 1.2.1 documentation",
+          "witness": "92208cba8536c7de254e",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "About",
+          "expected": "geopandas.org/en/stable/about.html",
+          "path": "geopandas.org/en/stable/about.html",
+          "title": "About GeoPandas — GeoPandas 1.2.1 documentation",
+          "witness": "ea8f4fb3abd6a7fd30a1",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://libgeos.org",
+      "home": "libgeos.org/",
+      "checks": [
+        {
+          "label": "Project Steering Committee",
+          "expected": "libgeos.org/project/psc",
+          "path": "libgeos.org/project/psc",
+          "title": "Project Steering Committee | GEOS",
+          "witness": "91d576397f246700abb2",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Development",
+          "expected": "libgeos.org/project/development",
+          "path": "libgeos.org/project/development",
+          "title": "Development | GEOS",
+          "witness": "128a5ce585984f04bd09",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://www.naturalearthdata.com",
+      "home": "naturalearthdata.com/",
+      "checks": [
+        {
+          "label": "Read More",
+          "expected": "naturalearthdata.com/downloads/10m-physical-vectors/10m-reefs",
+          "path": "naturalearthdata.com/downloads/10m-physical-vectors/10m-reefs",
+          "title": "Natural Earth » Blog Archive » Reefs - Free vector and raster map data at 1:10m, 1:50m, and 1:110m s",
+          "witness": "7e1438b88c15d4676eb6",
+          "role": "CARD_LINK"
+        },
+        {
+          "label": "Terms of Use",
+          "expected": "naturalearthdata.com/about/terms-of-use",
+          "path": "naturalearthdata.com/about/terms-of-use",
+          "title": "Natural Earth » Terms of Use - Free vector and raster map data at 1:10m, 1:50m, and 1:110m scales",
+          "witness": "91edcfbfcac6c0c6a86f",
+          "role": "INLINE_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://www.noaa.gov",
+      "home": "noaa.gov/",
+      "checks": [
+        {
+          "label": "Tools",
+          "expected": "noaa.gov/tools-and-resources",
+          "path": "noaa.gov/tools-and-resources",
+          "title": "Tools and resources | National Oceanic and Atmospheric Administration",
+          "witness": "979e1746179547be672a",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Data",
+          "expected": "noaa.gov/data",
+          "path": "noaa.gov/data",
+          "title": "Data | National Oceanic and Atmospheric Administration",
+          "witness": "26175feab0f453223119",
+          "role": "NAV_LINK"
+        }
+      ]
+    },
+    {
+      "url": "https://www.astropy.org",
+      "home": "astropy.org/",
+      "checks": [
+        {
+          "label": "Affiliated Packages",
+          "expected": "astropy.org/affiliated/index.html",
+          "path": "astropy.org/affiliated/index.html",
+          "title": "Affiliated Packages",
+          "witness": "04e0ba019aa272634a9a",
+          "role": "NAV_LINK"
+        },
+        {
+          "label": "Get Help",
+          "expected": "astropy.org/help.html",
+          "path": "astropy.org/help.html",
+          "title": "Getting Help with Astropy",
+          "witness": "1be09a216f203f3f6fa7",
+          "role": "NAV_LINK"
+        }
+      ]
+    }
+  ]
+}

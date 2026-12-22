@@ -40,26 +40,19 @@ function isLoopbackHost(hostname: string): boolean {
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
 
-/** Matches any loopback/unspecified host alias (127/8, 0.0.0.0, localhost, *.localhost, ::1, ::, ::ffff:127.*, octal/hex 127) for strict debugger port blocking. */
+/** Matches any loopback/unspecified host alias (127/8, 0.0.0.0/8, localhost, *.localhost, ::1, ::, IPv4-mapped/NAT64/6to4 embeddings) for strict debugger port blocking. */
 function isAnyLoopbackOrUnspecifiedHost(hostname: string): boolean {
   const h = normalizeHost(hostname);
   if (!h) return false;
-  if (
-    h === 'localhost' ||
-    h.endsWith('.localhost') ||
-    h === '::1' ||
-    h === '::' ||
-    h === '0:0:0:0:0:0:0:1' ||
-    h === '0:0:0:0:0:0:0:0'
-  ) {
-    return true;
+  if (isLoopbackHostName(h)) return true;
+  const v4 = parseLooseIPv4(h);
+  if (v4) return v4[0] === 0;
+  if (h.includes(':')) {
+    if (h === '::' || h === '0:0:0:0:0:0:0:0') return true;
+    // Cloud metadata covers ::, fe80::, and embedded 0.0.0.0/8 (::ffff:0:*, 64:ff9b::0.*, etc.)
+    return isCloudMetadataIp(h);
   }
-  if (/^::ffff:(?:127\.\d+\.\d+\.\d+|0\.0\.0\.0|7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0)$/.test(h)) {
-    return true;
-  }
-  if (/^127(?:\.\d+){1,3}$/.test(h) || /^0(?:\.\d+){1,3}$/.test(h)) return true;
-  if (/^(?:0177|0x7f)(?:\.|$)/i.test(h)) return true;
-  return isLoopbackIp(h);
+  return false;
 }
 
 export interface NavigationGuardOptions {
@@ -79,6 +72,11 @@ export interface NavigationGuardOptions {
 const DNS_PUBLIC_SAFE_CACHE = new Map<string, number>();
 /** Separate cache tracking hostnames whose DNS resolved 100% to authorized corporate intranet RFC1918/ULA IPs (used strictly for public-vs-intranet origin anti-pivot checks). */
 const DNS_PRIVATE_HOST_CACHE = new Map<string, number>();
+type DnsLookupFn = (host: string) => Promise<Array<{ address: string }>>;
+type DnsResolveOutcome = { records: Array<{ address: string }>; cacheableTtlMs: number } | 'timeout' | 'not_found';
+/** Singleflight map coalescing concurrent in-flight DNS lookups per host (prevents resolver congestion / 4s timeout bursts on heavy pages like GitHub; GitHub Issue #7, thanks @jameswagar). */
+const DNS_IN_FLIGHT = new Map<string, Promise<DnsResolveOutcome>>();
+const CUSTOM_DNS_IN_FLIGHT = new WeakMap<DnsLookupFn, Map<string, Promise<DnsResolveOutcome>>>();
 const DNS_PUBLIC_CACHE_MAX_TTL_MS = 5_000;
 const DNS_PRIVATE_CACHE_TTL_MS = 60_000;
 const DNS_RESOLUTION_TIMEOUT_MS = 4_000;
@@ -354,10 +352,10 @@ async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promi
   }
 }
 
-async function resolveDnsRecordsWithTtl(
+async function resolveDnsRecordsWithTtlUncached(
   host: string,
-  customLookup?: (host: string) => Promise<Array<{ address: string }>>,
-): Promise<{ records: Array<{ address: string }>; cacheableTtlMs: number } | 'timeout' | 'not_found'> {
+  customLookup?: DnsLookupFn,
+): Promise<DnsResolveOutcome> {
   if (customLookup) {
     const res = await raceWithTimeout(customLookup(host), DNS_RESOLUTION_TIMEOUT_MS);
     if (res === DNS_TIMEOUT_SENTINEL) return 'timeout';
@@ -410,6 +408,39 @@ async function resolveDnsRecordsWithTtl(
     if (code === 'ETIMEOUT' || code === 'TIMEOUT') return 'timeout';
     return 'not_found';
   }
+}
+
+/**
+ * Coalesces concurrent in-flight DNS lookups per host so a burst of parallel
+ * subresource requests (e.g. 50–120 assets on the same CDN host) shares one
+ * pending lookup instead of congesting the resolver into a 4s fail-closed timeout.
+ * Never caches settled outcomes across requests (`finally` always clears the slot);
+ * TTL-bounded public caching remains strictly in `assertSafeNavigationUrlWithDns()`.
+ */
+function resolveDnsRecordsWithTtl(
+  host: string,
+  customLookup?: DnsLookupFn,
+): Promise<DnsResolveOutcome> {
+  let inFlight: Map<string, Promise<DnsResolveOutcome>>;
+  if (customLookup) {
+    let customMap = CUSTOM_DNS_IN_FLIGHT.get(customLookup);
+    if (!customMap) {
+      customMap = new Map();
+      CUSTOM_DNS_IN_FLIGHT.set(customLookup, customMap);
+    }
+    inFlight = customMap;
+  } else {
+    inFlight = DNS_IN_FLIGHT;
+  }
+  const existing = inFlight.get(host);
+  if (existing) return existing;
+  const pending = resolveDnsRecordsWithTtlUncached(host, customLookup).finally(() => {
+    if (inFlight.get(host) === pending) inFlight.delete(host);
+  });
+  if (inFlight.size < DNS_CACHE_MAX_ENTRIES) {
+    inFlight.set(host, pending);
+  }
+  return pending;
 }
 
 /**

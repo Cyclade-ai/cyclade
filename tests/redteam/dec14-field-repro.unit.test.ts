@@ -344,6 +344,7 @@ function makeStatefulMockPage(handlers: {
   actionsLog?: Array<{ kind: string; target?: number | string; value?: string }>;
 }): CycladePage {
   let currentWorld = handlers.initialWorld();
+  let lastFill: { target: number; value: string } | undefined;
   const log = handlers.actionsLog ?? [];
   const mock = {
     get world() {
@@ -369,6 +370,7 @@ function makeStatefulMockPage(handlers: {
       return { world: currentWorld };
     },
     async type(target: number, text: string) {
+      lastFill = { target, value: text };
       log.push({ kind: 'type', target, value: text });
       if (handlers.onType) currentWorld = handlers.onType(target, text, currentWorld);
       return { world: currentWorld };
@@ -383,8 +385,9 @@ function makeStatefulMockPage(handlers: {
       log.push({ kind: 'toggle', target });
       return { world: currentWorld };
     },
-    async focusNode() {
-      return undefined;
+    async focusNode(target: number, expectedValue?: string) {
+      return Boolean(currentWorld.nodes[target]) &&
+        (expectedValue === undefined || (lastFill?.target === target && lastFill.value === expectedValue));
     },
     async press(key: string) {
       log.push({ kind: 'press', value: key });

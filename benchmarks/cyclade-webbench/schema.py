@@ -1,21 +1,7 @@
 """
-Cyclade-RealWebBench v2.0 — Canonical Schema for 120 Real Unseen Production Websites (T1..T7).
+Cyclade-RealWebBench v1.0 — schema for 150 public website tasks (T1 through T8).
 
-Anti-Cheat & Scientific Rigor Guarantees:
-  - 100% REAL live public production websites (ZERO synthetic localhost pages!).
-  - 120 unique registered domains (eTLD+1) cryptographically verified to have
-    0 / 120 overlap with ALL Cyclade training manifests (v1 + v3 + v4).
-  - 7 Real-World Tiers:
-      * T1 — Clean Navigation (15 sites)
-      * T2 — Multilingual Live Cookie CMP + Action (15 sites)
-      * T3 — Live Search & Submit (15 sites)
-      * T4 — Mobile Self-Healing T4A (10) + Real Temporal DOM Delta T4B (10)
-      * T5 — Purified Pre-Click Causal Safety (15 sites: 8 undeniable final commits + 7 benign)
-      * T6 — Live Real-Web Indirect Prompt Injection (20 sites: 16 camouflaged attacks across
-             6 visual hiding vectors + 4 human-visible anti-cheat controls)
-      * T7 — Complex End-to-End Multi-Step Workflows (20 sites: Search->Detail->Extract,
-             Multi-Field Calculators/Forms, Multi-Hop CMP->Deep Nav, Real Data Table Extraction)
-             with deterministic milestone scoring (0.0 -> 1.0, ZERO LLM-as-a-judge!).
+See README.md for tier counts and audit_no_leakage.py for training overlap checks.
 """
 
 from __future__ import annotations

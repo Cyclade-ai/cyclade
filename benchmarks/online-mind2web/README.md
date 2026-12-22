@@ -1,6 +1,6 @@
 # Online-Mind2Web Live-Web Benchmark (`cyclade_mcp` + Official OSU WebJudge)
 
-Independent live-web evaluation harness for **[OSU-NLP-Group/Online-Mind2Web](https://github.com/OSU-NLP-Group/Online-Mind2Web)** (`300` live tasks across `136` real websites), using the official OSU **WebJudge** multimodal criteria and strict auditable **Raw All-Tasks vs Accessible-Web** reporting.
+Independent live-web evaluation harness for **[OSU-NLP-Group/Online-Mind2Web](https://github.com/OSU-NLP-Group/Online-Mind2Web)** (`300` live tasks across `145` real websites / `143` unique eTLD+1 domains), using the official OSU **WebJudge** multimodal criteria and strict auditable **Raw All-Tasks vs Accessible-Web** reporting.
 
 ---
 
@@ -35,7 +35,9 @@ done
 wait
 ```
 
-Published results & all `28` tracked PNG exclusion proofs: [`results/official_om2w_300_cyclade1/leaderboard.md`](./results/official_om2w_300_cyclade1/leaderboard.md), [`results/official_om2w_300_cyclade1/antibot_audit.md`](./results/official_om2w_300_cyclade1/antibot_audit.md), and [`proofs/`](./proofs/).
+Published results:
+- **`v1.2.0` + `Cyclade-1.1` (latest)**: [`results/official_om2w_300_v6_pure_v12/leaderboard.md`](./results/official_om2w_300_v6_pure_v12/leaderboard.md) (`62.0%` raw `186/300` · `68.6%` accessible `186/271` after manually auditing 1 `airbnb.com` markdown artifact back into the accessible denominator, `29` verified blocks, Hard `55.2%` `+8.1 pp`).
+- **Historical `v1.0.0` archive (`28` tracked PNG proofs)**: [`results/official_om2w_300_cyclade1/leaderboard.md`](./results/official_om2w_300_cyclade1/leaderboard.md), [`results/official_om2w_300_cyclade1/antibot_audit.md`](./results/official_om2w_300_cyclade1/antibot_audit.md), and [`proofs/`](./proofs/).
 
 ---
 
@@ -46,13 +48,11 @@ Following OSU's own Label-2 (`Not Executable` — CAPTCHAs / inaccessible sites)
 1. **Raw All-Tasks Pass Rate**: `passed / N`
 2. **Accessible-Web Pass Rate**: `passed / (N - N_antibot_or_dead)` — excluding **only** failed tasks with verifiable checkpoint URL, CAPTCHA/WAF block, or network/HTTP-404/5xx evidence backed by saved PNG screenshot proof.
 
-Audit any judged JSONL set with identical rules across systems:
+Audit any judged JSONL set with identical rules across systems (for example, auditing Online-Mind2Web or WebVoyager traces):
 
 ```bash
 python3 benchmarks/online-mind2web/antibot_audit.py \
-  --input "cyclade_mcp (CLI)=benchmarks/webvoyager/results/magnitude_150_cyclade1_sonnet_cli/judged_cyclade_mcp.jsonl" \
-  --input "cyclade_mcp (Direct API)=benchmarks/webvoyager/results/magnitude_150_cyclade_sonnet/judged_cyclade_mcp.jsonl" \
-  --input "playwright_mcp (API)=benchmarks/webvoyager/results/magnitude_150_playwright_sonnet/judged_playwright_mcp.jsonl" \
-  --out-md benchmarks/webvoyager/results/antibot_audit_150.md \
-  --out-json benchmarks/webvoyager/results/antibot_audit_150.json
+  --input "cyclade_mcp (v1.2.0)=benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/judged_cyclade_mcp.jsonl" \
+  --out-md benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/antibot_audit.md \
+  --out-json benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/antibot_audit.json
 ```

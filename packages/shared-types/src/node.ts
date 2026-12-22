@@ -122,6 +122,8 @@ export interface ContactNodeState {
   selectedValue: string;
   selectedText: string;
   checked: boolean | null;
+  /** Partial selection is neither checked nor unchecked. */
+  indeterminate?: boolean;
   selected: boolean | null;
   expanded: boolean | null;
   pressed: boolean | null;

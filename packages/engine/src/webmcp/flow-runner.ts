@@ -10,18 +10,19 @@
  *   - `gate`      : explicit Commit Gate with computed summary & preview
  */
 
-import type { CycladePage } from '../browser/browser';
+import { FORBIDDEN_EXPR_PROTO_KEYS, FORBIDDEN_PROTO_KEYS } from '../security/redact';
 import { evaluateCycladeExpr, interpolateCycladeExpr, type ExprScope } from './expr';
-import { executeWebMcpTool, type WebMcpExecutionResult, type WebMcpReplayContext } from './replay';
+import { executeWebMcpTool } from './replay-steps';
+import type { WebMcpExecutionResult, WebMcpReplayContext, WebMcpReplayPage } from './replay-types';
 import {
   MAX_FLOW_DYNAMIC_STEPS,
   MAX_FOREACH_DEPTH,
-  validateWebMcpDocument,
   type WebMcpFlowDocument,
   type WebMcpPatchOverlay,
-  type WebMcpRegistry,
   type WebMcpSiteDocument,
-} from './schema';
+} from './schema-types';
+import type { WebMcpRegistry } from './registry';
+import { validateWebMcpDocument } from './schema-validate';
 
 export interface FlowExecutionContext {
   /** Site tool executor (defaults to `executeWebMcpTool`, injectable for tests). */
@@ -33,7 +34,7 @@ export interface FlowExecutionContext {
   ) => Promise<WebMcpExecutionResult>;
   replayCtx?: WebMcpReplayContext;
   /** Optional isolated page factory for true concurrent `fanout` execution (never shares 1 `CycladePage` across `Promise.all`). */
-  createPage?: () => Promise<CycladePage>;
+  createPage?: () => Promise<WebMcpReplayPage>;
   registry?: WebMcpRegistry;
   /** Require SHA-256 `integrity` on the flow document (defaults to `replayCtx.verifyIntegrity ?? true` for browser execution). */
   verifyIntegrity?: boolean;
@@ -70,7 +71,7 @@ function resolveSiteForAlias(flow: WebMcpFlowDocument, alias: string, registry?:
   return found;
 }
 
-const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_ARG_KEYS = FORBIDDEN_PROTO_KEYS;
 const MAX_FLOW_ARG_DEPTH = 8;
 
 function isStrictPrefix(a: string[], b: string[]): boolean {
@@ -163,12 +164,12 @@ function addOriginField(target: OriginFieldTaints, alias: string, field: string)
   set.add(field);
 }
 
-/** Splits a top-level `{ k1: expr1, k2: expr2 }` CycladeExpr object literal into per-key value expressions. */
-function parseTopLevelObjectLiteral(expr: string): Map<string, string> | null {
+/** Splits a top-level `{ k1: expr1, k2: expr2 }` CycladeExpr object literal into ordered per-key value expressions. */
+function parseTopLevelObjectLiteral(expr: string): Array<[string, string]> | null {
   const s = expr.trim();
   if (!s.startsWith('{') || !s.endsWith('}')) return null;
   const inner = s.slice(1, -1);
-  const out = new Map<string, string>();
+  const out: Array<[string, string]> = [];
   let depth = 0;
   let quote: string | null = null;
   let start = 0;
@@ -215,9 +216,9 @@ function parseTopLevelObjectLiteral(expr: string): Map<string, string> | null {
     const rawKey = chunk.slice(0, colonIdx).trim().replace(/^["']|["']$/g, '');
     const valExpr = chunk.slice(colonIdx + 1).trim();
     if (!rawKey || !valExpr) return null;
-    out.set(rawKey, valExpr);
+    out.push([rawKey, valExpr]);
   }
-  return out.size > 0 ? out : null;
+  return out.length > 0 ? out : null;
 }
 
 /**
@@ -523,6 +524,21 @@ export async function executeWebMcpFlow(
     taintState.derivedStepKeyTaints.delete(stepId);
   };
   const trace: FlowExecutionResult['trace'] = [];
+  const failFlow = (
+    status: Exclude<FlowExecutionResult['status'], 'ok'>,
+    extra?: Partial<Pick<FlowExecutionResult, 'error' | 'gate'>>,
+  ): FlowExecutionResult => ({
+    ok: false,
+    status,
+    flowId: flow.id,
+    outputs: {},
+    steps: stepsOut,
+    trace,
+    elapsedMs: Date.now() - t0,
+    llmTokens: 0,
+    ...(extra?.gate ? { gate: extra.gate } : {}),
+    ...(extra?.error !== undefined ? { error: extra.error } : {}),
+  });
 
   const commitForbidden = flow.permissions?.allowCommit === false;
 
@@ -532,7 +548,7 @@ export async function executeWebMcpFlow(
     scope: ExprScope,
     varTaints: Map<string, OriginFieldTaints>,
     requireReadOnly: boolean,
-    isolatedPage?: CycladePage,
+    isolatedPage?: WebMcpReplayPage,
   ): Promise<{ alias: string; res: WebMcpExecutionResult }> => {
     const [alias, toolName] = callSpec.split('.');
     if (!alias || !toolName) throw new Error(`Invalid call format: "${callSpec}" (expected "alias.toolName")`);
@@ -611,6 +627,33 @@ export async function executeWebMcpFlow(
   };
 
   let dynamicStepExecutions = 0;
+  const reservedExplicitIds = new Set<string>();
+  const collectExplicitIds = (arr: unknown[]): void => {
+    for (const raw of arr) {
+      const st = raw as Record<string, unknown> | null;
+      if (!st || typeof st !== 'object') continue;
+      if (typeof st.id === 'string' && st.id.trim()) reservedExplicitIds.add(st.id.trim());
+      if (Array.isArray(st.steps)) collectExplicitIds(st.steps);
+      if (Array.isArray(st.do)) collectExplicitIds(st.do);
+    }
+  };
+  collectExplicitIds(flow.steps as unknown[]);
+  const allocateStepId = (rawId: unknown): string => {
+    if (typeof rawId === 'string' && rawId.trim()) return rawId.trim();
+    let idx = trace.length + 1;
+    while (
+      reservedExplicitIds.has(`step_${idx}`) ||
+      Object.prototype.hasOwnProperty.call(stepsOut, `step_${idx}`) ||
+      taintState.directStepOrigin.has(`step_${idx}`) ||
+      taintState.branchStepOrigins.has(`step_${idx}`) ||
+      taintState.derivedStepTaints.has(`step_${idx}`)
+    ) {
+      idx++;
+    }
+    const generated = `step_${idx}`;
+    reservedExplicitIds.add(generated);
+    return generated;
+  };
 
   const runSteps = async (
     stepList: Array<Record<string, unknown>>,
@@ -625,7 +668,7 @@ export async function executeWebMcpFlow(
           `Flow "${flow.id}" exceeded maximum dynamic step executions (${MAX_FLOW_DYNAMIC_STEPS})`,
         );
       }
-      const id = String(st.id || `step_${trace.length + 1}`);
+      const id = allocateStepId(st.id);
       if (FORBIDDEN_ARG_KEYS.has(id)) {
         throw new Error(`Forbidden flow step id "${id}"`);
       }
@@ -650,17 +693,10 @@ export async function executeWebMcpFlow(
         stepsOut[id] = res.outputs;
         trace.push({ stepId: id, kind, ok: res.ok, note: `${String(st.call)} -> ${res.status}` });
         if (!res.ok) {
-          return {
-            ok: false,
-            status: res.status === 'needs_heal' ? 'needs_heal' : res.status === 'commit_gate_blocked' ? 'commit_gate' : 'error',
-            flowId: flow.id,
-            outputs: {},
-            steps: stepsOut,
-            trace,
-            elapsedMs: Date.now() - t0,
-            llmTokens: 0,
-            error: res.error || res.commitGate?.message || `Step "${id}" failed`,
-          };
+          return failFlow(
+            res.status === 'needs_heal' ? 'needs_heal' : res.status === 'commit_gate_blocked' ? 'commit_gate' : 'error',
+            { error: res.error || res.commitGate?.message || `Step "${id}" failed` },
+          );
         }
         continue;
       }
@@ -691,7 +727,7 @@ export async function executeWebMcpFlow(
           error: err instanceof Error ? err.message : String(err),
         });
         const runBranch = async (bName: string, bSpec: { call: string; args?: Record<string, unknown> }, useIsolated: boolean) => {
-          let isolated: CycladePage | undefined;
+          let isolated: WebMcpReplayPage | undefined;
           try {
             if (useIsolated && !ctx.callSiteTool && ctx.createPage) {
               isolated = await ctx.createPage();
@@ -706,7 +742,7 @@ export async function executeWebMcpFlow(
             if (st.continueOnError !== true) throw err;
             return { bName, res: makeBranchErr(bSpec.call, err) };
           } finally {
-            if (isolated) await isolated.close().catch(() => {});
+            if (isolated?.close) await isolated.close().catch(() => {});
           }
         };
         if ((ctx.callSiteTool || ctx.createPage) && maxConcurrency > 1) {
@@ -746,22 +782,10 @@ export async function executeWebMcpFlow(
             note: `${failedBranches.length}/${entries.length} branch(es) failed (${summary})`,
           });
           const firstFail = failedBranches[0].res;
-          return {
-            ok: false,
-            status:
-              firstFail.status === 'needs_heal'
-                ? 'needs_heal'
-                : firstFail.status === 'commit_gate_blocked'
-                  ? 'commit_gate'
-                  : 'error',
-            flowId: flow.id,
-            outputs: {},
-            steps: stepsOut,
-            trace,
-            elapsedMs: Date.now() - t0,
-            llmTokens: 0,
-            error: `fanout "${id}" failed: ${summary}`,
-          };
+          return failFlow(
+            firstFail.status === 'needs_heal' ? 'needs_heal' : firstFail.status === 'commit_gate_blocked' ? 'commit_gate' : 'error',
+            { error: `fanout "${id}" failed: ${summary}` },
+          );
         }
         trace.push({ stepId: id, kind, ok: true, note: `${entries.length} read-only branch(es)` });
         continue;
@@ -769,26 +793,43 @@ export async function executeWebMcpFlow(
 
       if (kind === 'transform') {
         const expr = String(st.expr || '');
-        const accessedPaths: string[][] = [];
-        const val = evaluateCycladeExpr(expr, scope, { onAccess: (p) => accessedPaths.push(p) });
-        clearStepTaints(id);
-        stepsOut[id] = val;
-        // Propagate true source field taints (both static & dynamic bracket/paren indexing, per-key + whole-step union)
-        const inherited = collectReferencedOriginFields(expr, taintState, varTaints);
-        mergeFieldTaints(inherited, collectDynamicOriginFields(extractLeafPaths(accessedPaths), val, stepsOut, taintState, varTaints));
-        taintState.derivedStepTaints.set(id, inherited);
         const objEntries = parseTopLevelObjectLiteral(expr);
+        // Compute value & transitive taints BEFORE clearing/overwriting `stepsOut[id]` so self-referential
+        // or reused step IDs NEVER lose prior-step `permissions.dataFlow` taints!
+        let val: unknown;
+        let inherited: OriginFieldTaints;
+        let keyMap: Map<string, OriginFieldTaints> | null = null;
         if (objEntries) {
-          const keyMap = new Map<string, OriginFieldTaints>();
-          for (const [k, vExpr] of objEntries.entries()) {
+          // Single-pass evaluation for top-level `{ k: expr }` object literals (zero double evaluation!)
+          const valObj: Record<string, unknown> = {};
+          keyMap = new Map<string, OriginFieldTaints>();
+          inherited = new Map();
+          for (const [k, vExpr] of objEntries) {
+            if (FORBIDDEN_EXPR_PROTO_KEYS.has(k)) continue;
             const kPaths: string[][] = [];
             const kVal = evaluateCycladeExpr(vExpr, scope, { onAccess: (p) => kPaths.push(p) });
+            valObj[k] = kVal;
             const kTaints = collectReferencedOriginFields(vExpr, taintState, varTaints);
             mergeFieldTaints(kTaints, collectDynamicOriginFields(extractLeafPaths(kPaths), kVal, stepsOut, taintState, varTaints));
-            keyMap.set(k, kTaints);
+            const existingKeyTaint = keyMap.get(k);
+            if (existingKeyTaint) {
+              mergeFieldTaints(existingKeyTaint, kTaints);
+            } else {
+              keyMap.set(k, kTaints);
+            }
+            mergeFieldTaints(inherited, kTaints);
           }
-          taintState.derivedStepKeyTaints.set(id, keyMap);
+          val = valObj;
+        } else {
+          const accessedPaths: string[][] = [];
+          val = evaluateCycladeExpr(expr, scope, { onAccess: (p) => accessedPaths.push(p) });
+          inherited = collectReferencedOriginFields(expr, taintState, varTaints);
+          mergeFieldTaints(inherited, collectDynamicOriginFields(extractLeafPaths(accessedPaths), val, stepsOut, taintState, varTaints));
         }
+        clearStepTaints(id);
+        stepsOut[id] = val;
+        taintState.derivedStepTaints.set(id, inherited);
+        if (keyMap) taintState.derivedStepKeyTaints.set(id, keyMap);
         trace.push({ stepId: id, kind, ok: true, note: `transform (${Array.isArray(val) ? val.length + ' items' : typeof val})` });
         continue;
       }
@@ -837,17 +878,7 @@ export async function executeWebMcpFlow(
             ok: false,
             note: `commit_gate: ${summary}${commitForbidden ? ' (permissions.allowCommit=false)' : ''}`,
           });
-          return {
-            ok: false,
-            status: 'commit_gate',
-            flowId: flow.id,
-            outputs: {},
-            steps: stepsOut,
-            trace,
-            elapsedMs: Date.now() - t0,
-            llmTokens: 0,
-            gate: { stepId: id, summary, preview },
-          };
+          return failFlow('commit_gate', { gate: { stepId: id, summary, preview } });
         }
         trace.push({ stepId: id, kind, ok: true, note: `confirmed: ${summary}` });
         continue;
@@ -869,7 +900,9 @@ export async function executeWebMcpFlow(
         mergeFieldTaints(inherited, collectDynamicOriginFields(extractLeafPaths(overPaths), rawList, stepsOut, taintState, varTaints));
         const innerVarTaints = new Map<string, OriginFieldTaints>(varTaints);
         if (inherited.size > 0) innerVarTaints.set(asVar, inherited);
-        const bodyIds = body.map((b, idx) => String(b.id || `step_${idx + 1}`));
+        const bodyIds = body.map((b, idx) =>
+          typeof b.id === 'string' && b.id.trim() ? b.id.trim() : `step_${idx + 1}`,
+        );
         const collected: unknown[] = [];
         const aggTaints: OriginFieldTaints = new Map();
         mergeFieldTaints(aggTaints, inherited);
@@ -943,16 +976,6 @@ export async function executeWebMcpFlow(
       llmTokens: 0,
     };
   } catch (err) {
-    return {
-      ok: false,
-      status: 'error',
-      flowId: flow.id,
-      outputs: {},
-      steps: stepsOut,
-      trace,
-      elapsedMs: Date.now() - t0,
-      llmTokens: 0,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    return failFlow('error', { error: err instanceof Error ? err.message : String(err) });
   }
 }

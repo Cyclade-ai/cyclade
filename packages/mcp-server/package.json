@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "license": "Apache-2.0",
   "description": "Local AI browser MCP server & CLI — 28.4M CPU ONNX model (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & 0-token .webmcp replay",
   "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",
@@ -69,11 +69,15 @@
     "cyclade-mcp": "./cyclade-mcp.mjs"
   },
   "files": [
+    "skills/cyclade-browser/SKILL.md",
+    "skills/cyclade-browser/agents/openai.yaml",
     "cyclade-cli.mjs",
     "cyclade-mcp.mjs",
     "cyclade-mcp.d.ts",
+    "shared-policy.mjs",
     "peek-window.mjs",
     "peek-window.d.ts",
+    "setup.mjs",
     "auto-config.mjs",
     "auto-config.d.ts",
     "model-pull.mjs",
@@ -84,12 +88,14 @@
     "README.md"
   ],
   "scripts": {
-    "build": "node --check cyclade-mcp.mjs && node --check cyclade-cli.mjs && node --check auto-config.mjs && node --check peek-window.mjs && node --check model-pull.mjs"
+    "build": "node --check shared-policy.mjs && node --check cyclade-mcp.mjs && node --check cyclade-cli.mjs && node --check setup.mjs && node --check auto-config.mjs && node --check peek-window.mjs && node --check model-pull.mjs"
   },
   "dependencies": {
     "@cyclade/cdp-core": "workspace:*",
     "@cyclade/engine": "workspace:*",
     "@cyclade/shared-types": "workspace:*",
+    "jsonc-parser": "3.3.1",
+    "smol-toml": "1.9.1",
     "ws": "^8.23.4"
   },
   "engines": {

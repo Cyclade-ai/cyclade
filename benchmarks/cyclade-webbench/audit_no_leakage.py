@@ -1,11 +1,11 @@
 """
 Cyclade-RealWebBench v1.0 — Cryptographic Zero-Leakage Audit.
 
-Verifies that EVERY SINGLE ONE of the real public production websites in the benchmark has:
+Checks the benchmark inputs and, when all manifests are available, tests for:
   - 0 registered-domain (eTLD+1) overlap with ALL training manifests (`cyclade1_prod`,
     `cyclade1_v3_delta`, `cyclade1_v4_live`, `v3_targeted_seeds`, `v4_gold_seeds`, `v4_pilot_seeds`)
   - 0 exact-URL SHA-256 overlap
-  - 100% real public HTTPS URLs (0 localhost / synthetic pages)
+  - HTTPS URLs with non-localhost domain names
   - 100% unique registered domains (no repeated domain across tiers)
 """
 
@@ -55,34 +55,22 @@ def sha256_str(s: str) -> str:
 
 
 def _extract_urls_from_file(path: Path) -> List[str]:
-    urls: List[str] = []
-    if not path.exists():
-        return urls
+    text = path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".json":
-        try:
-            obj = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(obj, list):
-                for it in obj:
-                    if isinstance(it, str) and it.startswith("http"):
-                        urls.append(it.strip())
-                    elif isinstance(it, dict) and isinstance(it.get("url"), str) and it["url"].startswith("http"):
-                        urls.append(it["url"].strip())
-            elif isinstance(obj, dict):
-                for v in obj.values():
-                    if isinstance(v, list):
-                        for it in v:
-                            if isinstance(it, str) and it.startswith("http"):
-                                urls.append(it.strip())
-                            elif isinstance(it, dict) and isinstance(it.get("url"), str) and it["url"].startswith("http"):
-                                urls.append(it["url"].strip())
-        except Exception:
-            pass
+        entries = json.loads(text)
+        if isinstance(entries, dict):
+            entries = [item for group in entries.values() if isinstance(group, list) for item in group]
+        if not isinstance(entries, list):
+            raise ValueError(f"Expected a list of training URLs in {path}")
     else:
-        with path.open("r", encoding="utf-8", errors="ignore") as fh:
-            for raw in fh:
-                u = raw.strip()
-                if u and not u.startswith("#") and u.startswith("http"):
-                    urls.append(u)
+        entries = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+    urls: List[str] = []
+    for entry in entries:
+        url = entry.get("url") if isinstance(entry, dict) else entry
+        if not isinstance(url, str) or urlparse(url.strip()).scheme not in {"http", "https"}:
+            raise ValueError(f"Invalid training URL in {path}")
+        urls.append(url.strip())
     return urls
 
 
@@ -95,25 +83,14 @@ def load_seen_urls(
     url_hashes: Set[str] = set()
     total_lines = 0
     scanned_files: List[str] = []
-    if not path.exists():
-        if allow_missing:
-            return domains, url_hashes, total_lines, scanned_files
-        raise FileNotFoundError(f"Training URL manifest not found: {path}")
-
-    all_paths: List[Path] = [path]
-    if extra_paths is None:
-        repo_root = Path(__file__).resolve().parents[2]
-        for rel in DEFAULT_EXTRA_TRAINING_MANIFESTS:
-            p = repo_root / rel
-            if p.exists() and p.resolve() != path.resolve():
-                all_paths.append(p)
-    else:
-        for p in extra_paths:
-            if p.exists() and p.resolve() != path.resolve():
-                all_paths.append(p)
-
-    for p in all_paths:
+    for p in _manifest_paths(path, extra_paths):
+        if not p.is_file():
+            if allow_missing:
+                continue
+            raise FileNotFoundError(f"Training URL manifest not found: {p}")
         urls = _extract_urls_from_file(p)
+        if not urls or any(not extract_etld1(url) for url in urls):
+            raise ValueError(f"Empty or invalid training URL manifest: {p}")
         scanned_files.append(str(p))
         for u in urls:
             total_lines += 1
@@ -124,16 +101,24 @@ def load_seen_urls(
     return domains, url_hashes, total_lines, scanned_files
 
 
+def _manifest_paths(primary: Path, extra_paths: Optional[List[Path]]) -> List[Path]:
+    if extra_paths is None:
+        root = Path(__file__).resolve().parents[2]
+        extra_paths = [root / name for name in DEFAULT_EXTRA_TRAINING_MANIFESTS]
+    return list(dict.fromkeys(p.resolve() for p in [primary, *extra_paths]))
+
+
 def run_audit(
     seen_urls_path: Path,
     cases: List[Dict[str, Any]],
     extra_paths: Optional[List[Path]] = None,
     allow_missing_manifest: bool = False,
 ) -> Dict[str, Any]:
-    manifest_present = seen_urls_path.exists()
+    manifest_present = seen_urls_path.is_file()
     seen_domains, seen_hashes, seen_count, scanned_files = load_seen_urls(
         seen_urls_path, extra_paths=extra_paths, allow_missing=allow_missing_manifest
     )
+    complete = len(scanned_files) == len(_manifest_paths(seen_urls_path, extra_paths))
 
     checks: List[Dict[str, Any]] = []
     domain_collisions: List[str] = []
@@ -147,7 +132,7 @@ def run_audit(
         url = str(sp["url"])
         dom = extract_etld1(url)
         uhash = sha256_str(url.lower())
-        if dom == "localhost" or not url.startswith("http"):
+        if not dom or dom == "localhost" or urlparse(url).scheme != "https":
             localhost_violations.append(url)
         dom_hit = dom in seen_domains
         url_hit = uhash in seen_hashes
@@ -165,8 +150,8 @@ def run_audit(
             "url": url,
             "etld1": dom,
             "url_sha256": uhash,
-            "domain_in_training": dom_hit,
-            "exact_url_in_training": url_hit,
+            "domain_in_training": dom_hit if complete or dom_hit else None,
+            "exact_url_in_training": url_hit if complete or url_hit else None,
         })
 
     passed = (
@@ -180,7 +165,7 @@ def run_audit(
         "benchmark": "Cyclade-RealWebBench v1.0",
         "audited_at_utc": datetime.now(timezone.utc).isoformat(),
         "seen_urls_file": str(seen_urls_path),
-        "training_manifest_checked": manifest_present,
+        "training_manifest_checked": complete,
         "scanned_training_manifests": scanned_files,
         "seen_urls_file_sha256": (
             sha256_str(seen_urls_path.read_text(encoding="utf-8", errors="ignore"))
@@ -195,7 +180,8 @@ def run_audit(
         "localhost_violations": localhost_violations,
         "domain_collisions": domain_collisions,
         "exact_url_collisions": url_collisions,
-        "ZERO_LEAKAGE_VERIFIED": passed,
+        "audit_passed": passed,
+        "ZERO_LEAKAGE_VERIFIED": passed and complete,
         "checks": checks,
     }
 
@@ -222,7 +208,7 @@ def main() -> None:
         f"dup_bench_domains={len(report['duplicate_benchmark_domains'])} | "
         f"ZERO_LEAKAGE_VERIFIED={report['ZERO_LEAKAGE_VERIFIED']}"
     )
-    if not report["ZERO_LEAKAGE_VERIFIED"]:
+    if not report["audit_passed"]:
         print("FAILED AUDIT:", report["domain_collisions"], report["duplicate_benchmark_domains"], report["localhost_violations"], file=sys.stderr)
         sys.exit(2)
 

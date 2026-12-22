@@ -21,7 +21,7 @@ import { pipeline } from 'node:stream/promises';
 
 export const DEFAULT_HF_REPO = 'cyclade-ai/cyclade-1';
 export const DEFAULT_HF_ENDPOINT = 'https://huggingface.co';
-export const DEFAULT_HF_REVISION = 'v1.0.0';
+export const DEFAULT_HF_REVISION = 'v1.1.0';
 
 export const DEFAULT_MODEL_ARTIFACTS = [
   { relPath: 'cyclade-1-int8.onnx', required: true },
@@ -188,7 +188,7 @@ export async function downloadAndVerifyFile(url, destPath, opts = {}) {
     }
   }
 
-  const headers = { 'user-agent': 'cyclade-cli/1.0' };
+  const headers = { 'user-agent': 'cyclade-cli/1.2' };
   if (token && isTrustedHfTokenTarget(url)) {
     headers.authorization = `Bearer ${token}`;
   }
@@ -257,7 +257,7 @@ async function loadArtifactManifest(manifestSource, token = '') {
   if (!manifestSource) return null;
   let raw;
   if (/^https?:\/\//i.test(manifestSource)) {
-    const headers = { 'user-agent': 'cyclade-cli/1.0' };
+    const headers = { 'user-agent': 'cyclade-cli/1.2' };
     if (token && isTrustedHfTokenTarget(manifestSource)) {
       headers.authorization = `Bearer ${token}`;
     }
@@ -460,7 +460,7 @@ export async function pullCycladeModels(opts = {}) {
   if (downloadedAny && !alreadyFetchedConfig) {
     try {
       const configUrl = buildArtifactUrl({ endpoint, repo, revision, relPath: 'config.json' });
-      const headHeaders = { 'user-agent': 'cyclade-cli/1.0' };
+      const headHeaders = { 'user-agent': 'cyclade-cli/1.2' };
       if (token && isTrustedHfTokenTarget(configUrl)) {
         headHeaders.authorization = `Bearer ${token}`;
       }

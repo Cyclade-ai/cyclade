@@ -29,6 +29,10 @@ export interface ConfigureAiClientOptions {
   nodePath: string;
   cliPath: string;
   apply?: boolean;
+  preserveExisting?: boolean;
+  chromiumPath?: string;
+  maxThreads?: string;
+  version?: string;
   cycladeHome?: string;
   mcpArgs?: string[];
   platform?: string;
@@ -41,6 +45,7 @@ export interface ConfigureAiClientResult {
   action: 'preview' | 'written' | 'already_present' | 'error';
   entry?: {
     type?: string;
+    transport?: 'stdio';
     command: string;
     args: string[];
     env?: Record<string, string>;
@@ -53,6 +58,10 @@ export declare function tomlBasicString(value: string): string;
 export declare function parseJsonc(rawText: string): Record<string, unknown>;
 export declare function getAiClientMatrix(homeDir?: string, opts?: AiClientMatrixOptions): AiClientSpec[];
 export declare function detectInstalledAiClients(opts?: DetectAiClientsOptions): DetectedAiClient[];
+export declare function buildCommandEntry(
+  client: Partial<Pick<AiClientSpec, 'entryType' | 'format'>>,
+  options: ConfigureAiClientOptions,
+): NonNullable<ConfigureAiClientResult['entry']>;
 export declare function configureAiClient(
   client: AiClientSpec,
   options: ConfigureAiClientOptions,

@@ -232,7 +232,7 @@ def grade_t7_e2e(
             )
         elif kind == "input_val_regex":
             pat = str(m.get("pattern") or "")
-            raw_vals = [str(x or "") for x in (dom_snap.get("inputValues") or [])]
+            raw_vals = [str(x or "") for x in (dom_snap.get("inputVals") or dom_snap.get("inputValues") or [])]
             ok = bool(pat) and any(re.search(pat, rv, re.I) for rv in raw_vals)
         elif kind == "checked_count_min":
             min_c = int(m.get("min", 1))

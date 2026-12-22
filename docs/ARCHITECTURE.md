@@ -3,7 +3,7 @@
 Cyclade is an **AI-native, local-first browser engine** built directly over Chrome DevTools Protocol (CDP) with zero Electron shell, zero background daemon, and zero screenshots sent to external cloud APIs. It exposes two equal first-class interfaces:
 
 - **`@cyclade/engine`** — a programmatic "Code-on-CDP" TypeScript SDK (`CycladeBrowser`, `CycladeContext`, `CycladePage`, `.webmcp` compiler/replay/flow engine).
-- **`@cyclade/mcp`** — a 19-tool MCP `2024-11-05` stdio server (`<= 6,000`-char tool schema + handshake `instructions`), agent-first CLI (`init`, `pull`, `doctor`, `clean`, `observe`, `peek`, `run`, `skills`, `mcp`), and zero-Electron CSPRNG Peek / Commit Gate UI.
+- **`@cyclade/mcp`** — a 19-tool MCP `2024-11-05` stdio server (`<= 6,000`-char tool schema + handshake `instructions`), agent-first CLI (`setup`, `agent-skill`, `init`, `pull`, `doctor`, `clean`, `observe`, `peek`, `run`, `skills`, `mcp`), and zero-Electron CSPRNG Peek / Commit Gate UI.
 
 ---
 
@@ -15,17 +15,17 @@ Live Browser (Chromium over WebSocket CDP — Light DOM, open/closed Shadow DOM,
    ▼
 1. Retina (`@cyclade/engine/retina`)
    • Captures LayoutNG geometry, computed styles, live DOM states, W3C `document.modelContext`,
-     and up to 96 foveal 32×32 RGB crops.
+     and up to 80 foveal 32×32 RGB crops (tag-agnostic icon + semantic non-interactive crops).
    • Runs Layer 1A (Unicode/CSS/opacity/clip/Shadow-slot/Z-occlusion/::placeholder) AND Layer 1B
      (real-pixel RGB contrast, 2D structure-tensor stripe coherence, foreground-anchored canvas
      parity on viewport text & input/textarea interiors) BEFORE inference.
    │
    ▼
-2. Brain (`@cyclade/engine/brain` — `Cyclade-1` INT8 + `potion101_32k`)
+2. Brain (`@cyclade/engine/brain` — `Cyclade-1.1` INT8 + `potion101_32k`)
    • 28.4M learned weights (28,441,753 PyTorch / 28,399,769 ONNX weights + 88,436 INT8 quant
      metadata = 28,488,205 ONNX initializers) tri-modal spatio-temporal ONNX opset-17 model
-     (`29.7 MiB`, 0 Scatter ops, fail-closed SHA-256 verification on ONNX & vocab).
-   • Runs 100% locally on CPU (`10.86 ms` isolated ONNX inference on Apple M5 Pro, `N=128`,
+     (`29.7 MiB`, 0 Scatter ops, fail-closed SHA-256 verification on ONNX & `682 KiB` pruned vocab).
+   • Runs 100% locally on CPU (`11.58 ms` isolated ONNX inference on Apple M5 Pro, `N=128`,
      4 threads; `~95–250 ms` end-to-end `observe()` including Chromium Retina capture & pixel audit).
    • Predicts 10 native heads (`role40`, `scene12`, `region8`, `parent2d`, `reading_score`,
      `state12`, `edge10`, `causal8`, `delta8`, `anchor128`) + `icon_align256` + `CrossTimeMagno`.
@@ -78,7 +78,7 @@ Live Browser (Chromium over WebSocket CDP — Light DOM, open/closed Shadow DOM,
 | **`@cyclade/shared-types`** | `packages/shared-types/` | Pure TypeScript contracts, shared geometry/state types, multilingual commit stakes |
 | **`@cyclade/cdp-core`** | `packages/cdp-core/` | WebSocket CDP transport, OOPIF session routing, `HeadlessBrowser` (process-group teardown, anti-bloat cache bounds, `.cyclade-owner.json`, `cleanupAllHeadlessSync`, `inspectStaleChromeResources`, `cleanupStaleChromeResources`), IPv4/IPv6/DNS `net-guard` |
 | **`@cyclade/engine`** | `packages/engine/` | Curated public English SDK root + 6 modular subpaths (`retina`, `brain`, `lens`, `hands`, `browser`, `webmcp`) |
-| **`@cyclade/mcp`** | `packages/mcp-server/` | 19-tool MCP stdio server (in-process via CLI, `SIGHUP`/`EPIPE`/ppid-watchdog), CLI (`init`, `pull`, `doctor`, `clean`, `observe`, `peek`, `run`, `skills`, `mcp`), 9-client `auto-config`, fail-closed `model-pull`, CSPRNG `peek-window` |
+| **`@cyclade/mcp`** | `packages/mcp-server/` | 19-tool MCP stdio server (in-process via CLI, `SIGHUP`/`EPIPE`/ppid-watchdog), CLI (`setup`, `agent-skill`, `init`, `pull`, `doctor`, `clean`, `observe`, `peek`, `run`, `skills`, `mcp`), 9-client `auto-config`, fail-closed `model-pull`, CSPRNG `peek-window` |
 
 ### Subpath Exports (`@cyclade/engine`)
 
@@ -105,10 +105,10 @@ Cyclade intentionally has **no persistent background daemon**:
 ~/.cyclade/                            # Override with CYCLADE_HOME
   models/                              # Mount :ro in Docker/K8s containers
     manifest.json                      # Cryptographic SHA-256 release bundle manifest (0644)
-    cyclade-1-int8.onnx                # Cyclade-1 v1.0.0 INT8 ONNX weights (29.68 MB)
-    icon_prototypes.json               # 36-concept 256-D zero-shot icon prototypes
+    cyclade-1-int8.onnx                # Cyclade-1.1 (v1.1) INT8 ONNX weights (29.69 MiB)
+    icon_prototypes.json               # 81-concept 256-D zero-shot icon prototypes
     potion101_32k/
-      potion101_vocab.json             # Compact SentencePiece Unigram table (101 languages)
+      potion101_vocab.json             # Pruned SentencePiece Unigram table (682 KiB, 101 languages)
       potion101_32k.safetensors        # FP16 [32768, 256] multilingual text embedding matrix
   webmcp/                              # Verified declarative site & multi-site flow skills
     <site-id>.webmcp
@@ -116,4 +116,4 @@ Cyclade intentionally has **no persistent background daemon**:
     <site-id>.patch.json
 ```
 
-See [docs/CYCLADE_1D.md](./CYCLADE_1D.md) for the `Cyclade-1D` symbol guide, [docs/AGENT_PLAYBOOK.md](./AGENT_PLAYBOOK.md) for the AI operating manual, [MODEL_CARD.md](../MODEL_CARD.md) for `Cyclade-1` (`v1.0.0`) specs and ablations, [docs/WEBMCP_SPEC.md](./WEBMCP_SPEC.md) for the `.webmcp` v1 specification, and [docs/SECURITY.md](./SECURITY.md) for the Zero-Trust threat model.
+See [docs/CYCLADE_1D.md](./CYCLADE_1D.md) for the `Cyclade-1D` symbol guide, [docs/AGENT_PLAYBOOK.md](./AGENT_PLAYBOOK.md) for the AI operating manual, [MODEL_CARD.md](../MODEL_CARD.md) for `Cyclade-1` (`v1.1`) specs and ablations, [docs/WEBMCP_SPEC.md](./WEBMCP_SPEC.md) for the `.webmcp` v1 specification, and [docs/SECURITY.md](./SECURITY.md) for the Zero-Trust threat model.

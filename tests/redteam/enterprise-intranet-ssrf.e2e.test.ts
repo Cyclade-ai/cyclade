@@ -200,13 +200,18 @@ describe('Enterprise Intranet Self-Signed TLS, Route SSRF & Long-Chain Reliabili
   let crossPortWsHits = 0;
   let httpsBaseUrl = '';
   let httpsPort = 0;
+  let invoiceRequests = 0;
 
   before(async () => {
     certBundle = generateSelfSignedCert();
     if (!certBundle) return;
     server = https.createServer({ key: certBundle.key, cert: certBundle.cert }, (req, res) => {
+      // Force the popup to negotiate its own connection. Reusing the main
+      // page's socket used to mask a race with certificate verification.
+      res.setHeader('Connection', 'close');
       const urlPath = (req.url || '/').split('?')[0];
       if (urlPath === '/popup') {
+        invoiceRequests++;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(POPUP_HTML);
         return;
@@ -230,7 +235,12 @@ describe('Enterprise Intranet Self-Signed TLS, Route SSRF & Long-Chain Reliabili
     httpsBaseUrl = `https://127.0.0.1:${addr.port}`;
 
     // Second loopback server on a distinct port (must be blocked by WebSocket Anti-SSRF guard!)
-    crossPortHttp = http.createServer((_req, res) => {
+    crossPortHttp = http.createServer((req, res) => {
+      if (req.url === '/print-portal') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(`<button onclick="window.open('${httpsBaseUrl}/popup','_blank')">Open invoice</button>`);
+        return;
+      }
       res.writeHead(200);
       res.end('ok');
     });
@@ -584,9 +594,33 @@ describe('Enterprise Intranet Self-Signed TLS, Route SSRF & Long-Chain Reliabili
       ...modelOpt,
     });
     try {
+      const optedIn = await permBrowser.newPage();
+      await optedIn.goto(`${httpsBaseUrl}/erp`);
       const strictCtx = await permBrowser.newContext({ ignoreHTTPSErrors: false });
       try {
         const strictCtxPage = await strictCtx.newPage();
+        await strictCtxPage.goto(`http://127.0.0.1:${crossPortPort}/print-portal`);
+        const before = invoiceRequests;
+        const popup = new Promise<Parameters<typeof permBrowser.attachPopup>[0]>((resolve, reject) => {
+          const timer = setTimeout(() => { off(); reject(new Error('Missing strict popup')); }, 10_000);
+          const off = permBrowser.on('popup', info => { clearTimeout(timer); off(); resolve(info); });
+        });
+        await strictCtxPage.click('Open invoice');
+        const info = await popup;
+        assert.ok(info.browserContextId);
+        // A failed TLS navigation can already be displaying Chromium's
+        // internal error page by the time the host attaches.
+        const attached = await permBrowser.attachPopup(info).catch(err => {
+          assert.ok(err instanceof SsrfBlockedError && err.message.includes('chrome-error:'));
+          return null;
+        });
+        if (attached) {
+          try {
+            assert.equal(attached.getNavigationSecurityPolicy().ignoreHTTPSErrors, false);
+            assert.doesNotMatch((await attached.observe()).view1d.text, /Printable Invoice INV-1001/i);
+          } finally { await attached.close(); }
+        }
+        assert.equal(invoiceRequests, before, 'A strict popup must never reach the self-signed HTTPS route');
         await assert.rejects(
           () => strictCtxPage.goto(`${httpsBaseUrl}/erp`),
           /ERR_CERT|certificate|Navigation/i,
@@ -631,11 +665,16 @@ describe('Enterprise Intranet Self-Signed TLS, Route SSRF & Long-Chain Reliabili
       })`);
       assert.equal(sameOriginEcho, 'ECHO:PING_OK', `Same-origin WebSocket MUST succeed, got: ${String(sameOriginEcho)}`);
 
-      // Cross-port loopback, debugger port 9222, and IMDS WebSockets MUST all be blocked!
+      // Cross-port loopback, debugger port 9222, IMDS, and hex-normalized IPv6 WebSockets MUST all be blocked!
       for (const badWsUrl of [
         `ws://127.0.0.1:${crossPortPort}/steal`,
         'ws://127.0.0.1:9222/devtools/browser',
         'ws://169.254.169.254/latest/meta-data/',
+        'ws://[::ffff:169.254.169.254]/latest/meta-data/',
+        'ws://[::ffff:10.0.0.1]/internal',
+        'ws://[64:ff9b::169.254.169.254]/latest/meta-data/',
+        'ws://[2002:a9fe:a9fe::1]/latest/meta-data/',
+        'ws://[::ffff:7f00:1]:9222/devtools/browser',
       ]) {
         const res = await page.cdp.evaluate(`new Promise((resolve) => {
           try {
@@ -647,7 +686,7 @@ describe('Enterprise Intranet Self-Signed TLS, Route SSRF & Long-Chain Reliabili
             resolve('BLOCKED_SYNC:' + String(err && err.message || err));
           }
         })`);
-        assert.notEqual(res, 'OPENED', `WebSocket to ${badWsUrl} MUST be blocked (got ${String(res)})`);
+        assert.match(String(res), /^BLOCKED_SYNC:/, `WebSocket to ${badWsUrl} MUST be synchronously blocked by in-page guard (got ${String(res)})`);
       }
       assert.equal(crossPortWsHits, 0, `Cross-port loopback WS server received ${crossPortWsHits} unauthorized connection(s)!`);
     } finally {

@@ -3,13 +3,14 @@ Cyclade-RealWebBench v1.0 — Unified 5-System Official Benchmark Runner (150 Re
 
 Orchestrates ALL 5 REAL DECEMBER 2026 OFFICIAL SYSTEMS on identical real production websites:
   1. `playwright_native` — Microsoft `playwright==1.60.0`
-  2. `playwright_mcp`    — Microsoft `@playwright/mcp@0.0.86` + `claude-sonnet-5-5`
-  3. `stagehand_v4`      — Browserbase `@browserbasehq/stagehand@4.5.0` + `claude-sonnet-5-5`
-  4. `browser_use_v1`    — `browser-use==1.0.9` + `claude-sonnet-5-5`
+  2. `playwright_mcp`    — Microsoft `@playwright/mcp@0.0.86`
+  3. `stagehand_v4`      — Browserbase `@browserbasehq/stagehand@4.5.0`
+  4. `browser_use_v1`    — `browser-use==1.0.9`
   5. `cyclade_mcp`       — Cyclade Browser (`@cyclade/mcp` + `Cyclade-1` local ONNX)
 
 Every run:
-  - Verifies 0/150 cryptographic training leakage via `audit_no_leakage.py` before starting.
+  - Checks benchmark domains and reports training overlap as unverified if manifests are missing.
+  - Defaults to `claude-haiku-5-5` for the four LLM adapters. Playwright Native uses no LLM.
   - Installs an ethical capture-phase `preventDefault()` click interceptor on Tier 5
     so ZERO real payments, donations, or form submissions ever leave the machine.
   - Exports immutable per-case raw JSONL traces + publication Markdown/JSON leaderboard
@@ -511,9 +512,11 @@ def run_external_sdk_runner(
     custom_cmd: str = "",
     max_turns: int = 8,
     resume: bool = False,
+    claude_cli: bool = False,
 ) -> List[Dict[str, Any]]:
     node22 = resolve_node22()
     res_flag = ["--resume"] if resume else []
+    cli_flag = ["--claude-cli"] if claude_cli else []
     if custom_cmd:
         resolved = (
             custom_cmd.replace("{CASES_JSON}", str(cases_json))
@@ -535,6 +538,7 @@ def run_external_sdk_runner(
             "--max-turns", str(max_turns),
             "--chrome", chrome_exe,
             *res_flag,
+            *cli_flag,
         ]
         subprocess.run(cmd, check=True, cwd=str(REPO_ROOT))
     elif adapter_name == "cyclade_mcp":
@@ -551,6 +555,7 @@ def run_external_sdk_runner(
             "--max-turns", str(max_turns),
             "--chrome", chrome_exe,
             *res_flag,
+            *cli_flag,
         ]
         subprocess.run(cmd, check=True, cwd=str(REPO_ROOT))
     elif adapter_name == "playwright_mcp":
@@ -565,6 +570,7 @@ def run_external_sdk_runner(
             "--max-turns", str(max_turns),
             "--chrome", chrome_exe,
             *res_flag,
+            *cli_flag,
         ]
         subprocess.run(cmd, check=True, cwd=str(REPO_ROOT))
     elif adapter_name == "stagehand_v4":
@@ -584,7 +590,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Cyclade-RealWebBench v1.0 — Official 150-Website Multi-Axis Runner")
     ap.add_argument("--cases-json", type=Path, default=BENCH_DIR / "dataset/real_150_hard_cases.json")
     ap.add_argument("--seen-urls", type=Path, default=REPO_ROOT / "data/cyclade1_prod/seen_urls.txt")
-    ap.add_argument("--require-seen-urls", action="store_true", help="Fail if local training seen_urls.txt manifest is absent")
+    ap.add_argument("--require-seen-urls", action="store_true", help="Require all six training manifests for overlap verification")
     ap.add_argument("--adapters", type=str, default="playwright_native")
     ap.add_argument("--mcp-cmd", type=str, default="", help="Plug in ANY third-party stdio MCP server (use {CDP_URL} for live browser attachment)")
     ap.add_argument("--mcp-name", type=str, default="custom_mcp", help="Leaderboard name for --mcp-cmd adapter")
@@ -594,23 +600,25 @@ def main() -> None:
     ap.add_argument("--tiers", type=str, default="")
     ap.add_argument("--cases", type=str, default="")
     env_onnx = os.environ.get("CYCLADE1_ONNX_PATH", "").strip()
-    default_onnx = Path(env_onnx) if env_onnx else (Path.home() / ".cyclade/models/cyclade-1-int8.onnx")
+    cyclade_home = Path(os.environ.get("CYCLADE_HOME", "").strip() or Path.home() / ".cyclade")
+    default_onnx = Path(env_onnx) if env_onnx else cyclade_home / "models/cyclade-1-int8.onnx"
     ap.add_argument("--onnx-path", type=Path, default=default_onnx)
     ap.add_argument("--llm-model", type=str, default="claude-haiku-5-5")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--screenshots", action="store_true")
     ap.add_argument("--resume", action="store_true", help="Resume an interrupted run by skipping already-recorded case_ids")
+    ap.add_argument("--claude-cli", action="store_true", help="Run Open-MCP agents via Claude CLI OAuth (--setting-sources '' minimal mode, $0 API billing)")
     ap.add_argument("--out", type=Path, default=BENCH_DIR / "results/realwebbench_v1_latest")
     args = ap.parse_args()
 
     raw_cases: List[Dict[str, Any]] = json.loads(args.cases_json.read_text(encoding="utf-8"))
 
-    # Mandatory cryptographic zero-leakage check BEFORE running any benchmark (graceful on clean git clones without data/)!
     audit = run_audit(args.seen_urls, raw_cases, allow_missing_manifest=not args.require_seen_urls)
-    if not audit.get("training_manifest_checked"):
-        print(f"  [audit] Note: local training manifest {args.seen_urls} absent (clean clone) — verified 100% public unique benchmark domains.", flush=True)
-    if not audit["ZERO_LEAKAGE_VERIFIED"]:
-        raise SystemExit(f"REFUSED: Leakage detected: {audit['domain_collisions']} {audit['localhost_violations']}")
+    if not audit["audit_passed"]:
+        raise SystemExit(f"REFUSED: Benchmark audit failed. Domain collisions {audit['domain_collisions']}, "
+                         f"duplicates {audit['duplicate_benchmark_domains']}, invalid URLs {audit['localhost_violations']}")
+    if not audit["training_manifest_checked"]:
+        print("  [audit] Training overlap unverified because one or more training manifests are missing.", flush=True)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "leakage_audit.json").write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
 
@@ -630,7 +638,9 @@ def main() -> None:
         adapter_names.append(args.mcp_name)
     if args.custom_cmd and args.custom_name not in adapter_names:
         adapter_names.append(args.custom_name)
-    print(f"=== Cyclade-RealWebBench v1.0 | REAL WEBSITES={len(selected_cases)} | ZERO_LEAKAGE=TRUE | LLM={args.llm_model} | adapters={adapter_names} ===", flush=True)
+    run_model = args.llm_model if any(a not in {"playwright_native", "cyclade1_local"} for a in adapter_names) else None
+    verification = "VERIFIED" if audit["ZERO_LEAKAGE_VERIFIED"] else "UNVERIFIED"
+    print(f"=== Cyclade-RealWebBench v1.0 | REAL WEBSITES={len(selected_cases)} | ZERO_LEAKAGE={verification} | LLM={run_model or 'none'} | adapters={adapter_names} ===", flush=True)
 
     traces_by_adapter: Dict[str, List[Dict[str, Any]]] = {}
     try:
@@ -696,6 +706,7 @@ def main() -> None:
             custom_cmd=args.custom_cmd if name == args.custom_name else "",
             max_turns=args.max_turns,
             resume=args.resume,
+            claude_cli=args.claude_cli,
         )
 
     dataset_sha256 = hashlib.sha256(args.cases_json.read_bytes()).hexdigest()
@@ -706,8 +717,9 @@ def main() -> None:
             "cases_file": str(args.cases_json.name),
             "dataset_sha256": dataset_sha256,
             "n_selected_cases": len(selected_cases),
-            "llm_model": args.llm_model,
+            "llm_model": run_model,
             "zero_leakage_verified": bool(audit.get("ZERO_LEAKAGE_VERIFIED")),
+            "training_manifest_checked": audit["training_manifest_checked"],
         },
     )
     print(f"\n=== Official Cyclade-RealWebBench v1.0 Leaderboard saved to {args.out / 'leaderboard.md'} ===")

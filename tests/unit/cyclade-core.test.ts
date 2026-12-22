@@ -3,6 +3,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { WebSocketServer } from 'ws';
 import {
   SecretVault,
@@ -86,6 +87,76 @@ describe('Cyclade Core — Transports, Sécurité Zero-Trust & W3C WebMCP 2026',
     } finally {
       for (const client of wss.clients) client.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it('matches only the requested WebSocket result, independent of RPC ID and completion order', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    try {
+      const addr = wss.address();
+      assert.ok(addr && typeof addr === 'object');
+      wss.on('connection', (sock) => {
+        const batch: string[] = [];
+        sock.on('message', (raw) => {
+          const { id, params } = JSON.parse(raw.toString());
+          const result = { text: params.text };
+          if (id === 13) return sock.send(JSON.stringify({ id, result }));
+          if (id === 14) return sock.send(JSON.stringify({ result, id }));
+          batch.push(JSON.stringify({ id, result }));
+          if (batch.length === 12) for (const reply of batch.reverse()) sock.send(reply);
+        });
+      });
+      const transport = await WebSocketCdpTransport.connect(`ws://127.0.0.1:${addr.port}`);
+      transport.attach();
+      const requests = Array.from({ length: 12 }, (_, i) => ({ text: i === 4 ? 'café!' : 'café' }));
+      const lookup = requests.map((params) => transport.trackResponse(params));
+      const results = await Promise.all(requests.map((params) => transport.sendCommand('Probe', params)));
+      const receipts = results.map((r, i) => lookup[i](r));
+      for (const receipt of receipts) assert.match(receipt ?? '', /^[a-f0-9]{64}$/);
+      assert.equal(receipts[0], receipts[11]);
+      assert.notEqual(receipts[0], receipts[4]);
+      assert.equal(lookup[0](results[1]), undefined);
+      assert.equal(lookup[0](structuredClone(results[0])), undefined);
+      assert.deepEqual(results[0], requests[0]);
+      const next = await transport.sendCommand('Probe', requests[0]);
+      assert.equal(lookup[0](next), undefined);
+      const unfamiliar = transport.trackResponse(requests[0]);
+      const reordered = await transport.sendCommand('Probe', requests[0]);
+      assert.deepEqual(reordered, requests[0]);
+      assert.equal(unfamiliar(reordered), undefined);
+      transport.detach();
+    } finally {
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it('ONNX sampling preflight respects the host and never loads native kernels under a known unsafe profiler', async () => {
+    const sme = process.platform === 'darwin' && process.arch === 'arm64' &&
+      spawnSync('/usr/sbin/sysctl', ['-n', 'hw.optional.arm.FEAT_SME'], { encoding: 'utf8' }).stdout?.trim() === '1';
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-profiler-'));
+    const onnxPath = path.join(dir, 'fixture.onnx');
+    const args = process.execArgv.slice();
+    const options = process.env.NODE_OPTIONS;
+    try {
+      fs.writeFileSync(onnxPath, 'invalid model');
+      const load = () => Cyclade1OnnxEngine.load({ onnxPath, expectedSha256: '0'.repeat(64) });
+      process.execArgv.push('--cpu-prof');
+      // The profiler never weakens integrity checks.
+      await assert.rejects(load, /integrity mismatch/);
+      if (sme) {
+        const probe = () => Cyclade1OnnxEngine.load({ onnxPath, verifyIntegrity: false });
+        await assert.rejects(probe, /V8 CPU sampler/);
+        process.execArgv.pop();
+        process.env.NODE_OPTIONS = '--cpu-prof';
+        await assert.rejects(probe, /V8 CPU sampler/);
+      }
+    } finally {
+      process.execArgv.splice(0, process.execArgv.length, ...args);
+      if (options === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = options;
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

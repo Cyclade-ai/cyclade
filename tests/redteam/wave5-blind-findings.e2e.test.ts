@@ -28,6 +28,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { linkModelsForTest } from '../fixtures/models';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
 import {
@@ -544,11 +545,8 @@ test('Blind Field-Test & Security Hardening Suite (Live E2E)', async (t) => {
       '3. Live Stdio MCP Contracts: extract_filters MAIN + excludeTextContains[], needs_heal stripped anchor128 + min_margin, handle-only role40 heal, delayed modal replay',
       async () => {
         const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-w5-mcp-'));
-        const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
         fs.mkdirSync(tmpHome, { recursive: true });
-        if (fs.existsSync(defaultModels)) {
-          fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
-        }
+        linkModelsForTest(tmpHome);
         const mcp = new McpStdioClient(['--allow-localhost', '--allow-webmcp-write'], {
           CYCLADE_HOME: tmpHome,
         });

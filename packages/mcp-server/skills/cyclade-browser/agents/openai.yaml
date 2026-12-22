@@ -1,0 +1,4 @@
+interface:
+  display_name: "Cyclade Browser"
+  short_description: "Navigate with Cyclade and verify browser actions"
+  default_prompt: "Use $cyclade-browser to navigate with Cyclade and verify the result in the latest view."

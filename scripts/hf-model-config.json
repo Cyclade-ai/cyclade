@@ -1,0 +1,36 @@
+{
+  "model_type": "cyclade-1",
+  "model_version": "1.1",
+  "engine_min_version": "1.2.0",
+  "architectures": [
+    "Cyclade1WebPerceptionModel"
+  ],
+  "library_name": "onnxruntime",
+  "license": "apache-2.0",
+  "num_parameters": 28488205,
+  "num_weights_pytorch": 28441753,
+  "onnx_file": "cyclade-1-int8.onnx",
+  "onnx_bytes": 31132738,
+  "pack_bytes": 48804499,
+  "onnx_opset": 17,
+  "onnx_quantization": "int8",
+  "vocab_size": 32768,
+  "languages": 101,
+  "num_heads": 10,
+  "icon_concepts": 81,
+  "inputs": 18,
+  "outputs": 13,
+  "tokenizer_pack": "potion101_32k",
+  "manifest": "manifest.json",
+  "latency_benchmark": {
+    "hardware": "Apple M5 Pro CPU",
+    "threads": 4,
+    "threads_2_ms": 14.44,
+    "nodes": 128,
+    "isolated_onnx_ms": 11.58,
+    "end_to_end_observe_ms_range": [
+      95,
+      250
+    ]
+  }
+}

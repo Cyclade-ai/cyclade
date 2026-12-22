@@ -158,6 +158,117 @@ function buildFakeSnapshot(specs: FakeNodeSpec[]) {
 }
 
 describe('Couche 1 — Physique visuelle 2D & Gestalt', () => {
+  it('garde la ponctuation, la visibilité et le décompte Unicode des libellés simples', () => {
+    const snapshot = buildFakeSnapshot([
+      { tag: 'BUTTON', text: ' (  Paris\u00a0:  bureau  )  ! ', rect: [20, 20, 240, 32] },
+      { tag: 'BUTTON', text: 'Ré\u200bsumé  [  A   ]', rect: [20, 80, 240, 32] },
+      { tag: 'SPAN', text: 'Invisible', rect: [20, 160, 240, 32], styles: { opacity: '0.03' } },
+      { tag: 'BUTTON', text: 'طلب  ١٢', rect: [20, 220, 240, 32] },
+    ]);
+    const result = extraireChampPhysique(snapshot);
+    assert.deepEqual(result.atomes.map(a => a.texte), ['(Paris: bureau)!', 'Résumé [A]', 'طلب ١٢']);
+    assert.equal(result.security?.unicodeStrippedNodes, 1);
+    const other = extraireChampPhysique(buildFakeSnapshot([
+      { tag: 'SPAN', text: 'Visible', rect: [20, 160, 240, 32] },
+    ]));
+    assert.equal(other.atomes[0].texte, 'Visible');
+  });
+
+  it('conserve les égalités, les limites de bandes et la redistribution sur une longue liste', () => {
+    const snapshot = buildFakeSnapshot(Array.from({ length: 312 }, (_, i): FakeNodeSpec => ({
+      tag: 'BUTTON', text: 'Record ' + i, rect: [20, 200 + 25 * i, 140, 25],
+    })));
+    const champ = extraireChampPhysique(snapshot, { vw: 1280, vh: 800, maxAtomes: 32 });
+    assert.equal(champ.docHeight, 8000);
+    // At y=1000 the next band begins. The first 18 records include the
+    // viewport quota, the first band and five places left to redistribute.
+    const expected = [...Array.from({ length: 18 }, (_, i) => i),
+      32, 33, 72, 73, 112, 113, 152, 153, 192, 193, 232, 233, 272, 273];
+    assert.deepEqual(champ.atomes.map(a => a.texte), expected.map(i => 'Record ' + i));
+  });
+
+  it('isole les couleurs et les effets hérités entre cellules de même style', () => {
+    const specs: FakeNodeSpec[] = [];
+    for (let i = 0; i < 10; i++) {
+      const top = 32 + 65 * i;
+      const parent = specs.length;
+      specs.push({
+        tag: 'DIV', rect: [10, top, 1150, 60],
+        styles: { 'background-color': i === 3 ? 'rgb(225, 214, 200)' : 'rgb(255, 255, 255)',
+          opacity: i === 4 ? '0.55' : '1' },
+      });
+      specs.push({
+        tag: 'BUTTON', parent, text: 'Inspect ' + i, rect: [18, top + 8, i === 6 ? 910 : 160, 34],
+        styles: { 'background-color': i >= 5 ? 'rgb(164, 220, 237)' : 'transparent',
+          color: i === 7 ? 'rgb(172, 20, 10)' : 'rgb(20, 20, 20)',
+          'font-weight': i === 8 ? '700' : '400' },
+      });
+    }
+    // Adding inert nodes activates the large-document path without
+    // changing geometry, source indices or the visible controls.
+    const small = extraireChampPhysique(buildFakeSnapshot(specs));
+    const large = extraireChampPhysique(buildFakeSnapshot([
+      ...specs, ...Array.from({ length: 520 }, () => ({ tag: 'SCRIPT' })),
+    ]));
+    assert.deepEqual(large.atomes, small.atomes);
+    assert.deepEqual(large.boites, small.boites);
+    const buttons = large.atomes.filter(a => a.tag === 'BUTTON');
+    assert.equal(buttons.length, 10);
+    assert.notDeepEqual(buttons[2].optique.bg, buttons[3].optique.bg);
+    assert.equal(buttons[4].optique.opacity, 0.55);
+    assert.equal(buttons[5].optique.isSolidFill, true);
+    assert.equal(buttons[6].optique.isSolidFill, false);
+    const a = buttons[0].optique, b = buttons[1].optique;
+    const saved = structuredClone(b);
+    a.fg[0] = a.bg[0] = a.fgRaw![0] = a.fontWeight = -1;
+    assert.deepEqual(b, saved);
+  });
+
+  it('retient le plus grand fragment réel de lien malgré les boîtes vides ou les cadres répétés', () => {
+    for (const own of [false, true]) {
+      const snap = buildFakeSnapshot([{
+        tag: 'A', text: 'Voir les commandes', attrs: { href: '/orders' },
+        rect: [14, 20, 510, 56], styles: { display: 'inline' },
+      }]);
+      const { layout, nodes } = snap.documents[0];
+      const link = 2;
+      const text = nodes.nodeType.indexOf(3);
+      if (own) layout.bounds[link] = [14, 20, 95, 14];
+      const pushBox = (ni: number, rect: number[]) => {
+        layout.nodeIndex.push(ni);
+        layout.bounds.push(rect);
+        layout.paintOrders.push(9);
+        layout.text.push(0);
+        layout.styles.push(layout.styles[link]);
+      };
+      if (!own) pushBox(text, [14, 20, 95, 14]);
+      pushBox(own ? link : text, [0, 0, 0, 0]);
+      pushBox(own ? link : text, [400, 40, 54, 14]);
+      pushBox(own ? link : text, [21, 60, 130, 14]);
+      pushBox(2 ** 32 - 2, [0, 0, 800, 900]);
+      const { atomes } = extraireChampPhysique(snap);
+      assert.deepEqual(atomes.find(a => a.tag === 'A')?.docRect, [21, 60, 130, 14]);
+    }
+  });
+  it('conserve les contrôles répétés hors ordre et les inclusions après remplacement', () => {
+    const make = (y: number, x = 25, height = 22, tag = 'BUTTON'): FakeNodeSpec =>
+      ({ tag, text: 'Open', rect: [x, y, 100, height] });
+    const rows = Array.from({ length: 180 }, (_, i) => make(300 + 36 * i));
+    const spec = [
+      make(30, 25, 22, 'SPAN'), ...rows,
+      make(48, 25, 200), // within 18 px, higher priority, extends the previous match
+      make(217, 25, 21), // inside the taller replacement
+      make(48, 160),     // same text but different column
+      make(300, 25, 24), // goes back to the first row
+      make(318, 25, 23), // exactly 18 px
+    ];
+    const { atomes } = extraireChampPhysique(buildFakeSnapshot(spec));
+    const kept = atomes.filter(a => a.texte === 'Open');
+    assert.equal(kept.length, rows.length + 2);
+    assert.ok(kept.some(a => a.docRect[0] === 160));
+    assert.ok(kept.some(a => a.docRect[1] === 217));
+    assert.ok(!kept.some(a => a.docRect[1] === 318));
+  });
   it('psychophysique : couleurs, Porter-Duff, contraste WCAG et signaux chromatiques', () => {
     assert.deepEqual(parseRgba('rgb(220, 38, 38)'), [220, 38, 38, 1]);
     assert.deepEqual(parseRgba('rgba(0, 0, 0, 0.5)'), [0, 0, 0, 0.5]);
@@ -176,6 +287,25 @@ describe('Couche 1 — Physique visuelle 2D & Gestalt', () => {
     const ok = chromaticSignals([22, 163, 74, 1], [255, 255, 255, 1], 0, [0, 0, 0, 0], false);
     assert.ok(ok.greenSalience > 0.5);
     assert.ok(ok.redSalience < 0.05);
+  });
+
+  it('compose chaque couleur CSS répétée sur son propre fond et isole les valeurs exposées', () => {
+    const color = 'rgba(20, 40, 60, 0.8)';
+    const snap = buildFakeSnapshot([
+      { tag: 'DIV', text: 'Premier', rect: [10, 10, 180, 22], styles: { color } },
+      { tag: 'DIV', text: 'Second', rect: [10, 50, 180, 22], styles: { color, 'background-color': 'rgb(210, 230, 250)' } },
+      { tag: 'DIV', text: 'Invisible', rect: [10, 90, 180, 22], styles: { color, opacity: '0' } },
+    ]);
+    const read = () => extraireChampPhysique(snap, { vw: 1280, vh: 800 }).atomes;
+    const atoms = read();
+    assert.deepEqual(atoms.map(a => a.texte), ['Premier', 'Second']);
+    const [first, second] = atoms.map(a => a.optique);
+    assert.deepEqual(first.fgRaw, [20, 40, 60, 0.8]);
+    assert.deepEqual(first.fgRaw, second.fgRaw);
+    assert.notDeepEqual(first.fg, second.fg);
+    first.fgRaw![0] = 255;
+    assert.equal(second.fgRaw![0], 20);
+    assert.equal(read()[0].optique.fgRaw![0], 20);
   });
 
   it('Digi-Key sans ARIA : reconnaît un groupe de filtres en <div> nus purement par physique 2D', () => {

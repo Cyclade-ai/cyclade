@@ -26,7 +26,7 @@ pnpm typecheck
 pnpm test
 ```
 
-To run live browser E2E tests and `doctor`, download and SHA-256 verify the local `Cyclade-1` ONNX weights and `potion101_32k` pack (~57 MiB):
+To run live browser E2E tests and `doctor`, download and SHA-256 verify the local `Cyclade-1.1` ONNX weights and `potion101_32k` pack (~46.5 MiB):
 
 ```bash
 node packages/mcp-server/cyclade-cli.mjs pull

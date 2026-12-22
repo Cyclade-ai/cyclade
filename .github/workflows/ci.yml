@@ -93,6 +93,10 @@ jobs:
           node -e "
             import('./packages/mcp-server/cyclade-mcp.mjs').then(({ TOOLS }) => {
               const raw = JSON.stringify(TOOLS);
+              if (!TOOLS.find(t => t.name === 'click')?.description.includes('target.change')) {
+                console.error('The click tool must explain the table cell change check.');
+                process.exit(1);
+              }
               if (raw.includes('confirm_commit')) {
                 console.error('SECURITY FAILURE: confirm_commit exposed in LLM MCP schema!');
                 process.exit(1);
@@ -124,27 +128,8 @@ jobs:
             console.log('MCP error-resilience check passed (3/3 replies, exit 0).');
           "
 
-      - name: Verify npm pack cleanliness & Apache-2.0 files across all 4 packages
-        run: |
-          for pkg in shared-types cdp-core engine mcp-server; do
-            echo "Checking npm pack --dry-run for packages/$pkg"
-            PACK_JSON="$(cd "packages/$pkg" && npm pack --dry-run --json)"
-            echo "$PACK_JSON" | node -e "
-              const fs = require('fs');
-              const data = JSON.parse(fs.readFileSync(0, 'utf8'))[0];
-              const files = data.files.map((f) => f.path);
-              for (const req of ['LICENSE', 'NOTICE', 'README.md']) {
-                if (!files.includes(req)) { console.error(data.name, 'missing required file:', req); process.exit(1); }
-              }
-              for (const f of files) {
-                if (f.startsWith('src/') || f.endsWith('.map') || f.endsWith('.tsbuildinfo') || f === 'tsconfig.json') {
-                  console.error(data.name, 'packed forbidden file:', f);
-                  process.exit(1);
-                }
-              }
-              console.log('PASS npm pack:', data.name + '@' + data.version, '(' + files.length + ' files)');
-            "
-          done
+      - name: Verify the four release tarballs, entry points and model manifest
+        run: pnpm release:check
 
       - name: Check Python benchmark scripts syntax, CLI help & suite integrity
         run: |
@@ -158,7 +143,9 @@ jobs:
             benchmarks/online-mind2web/fetch_dataset.py \
             benchmarks/online-mind2web/antibot_audit.py \
             benchmarks/online-mind2web/judge_online_mind2web.py \
-            benchmarks/online-mind2web/run_online_mind2web.py
+            benchmarks/online-mind2web/run_online_mind2web.py \
+            benchmarks/webtailbench/build_dataset.py \
+            benchmarks/webtailbench/judge_webtailbench.py
           python3 benchmarks/cyclade-webbench/runner.py --help > /dev/null
           python3 benchmarks/cyclade-webbench/tests/test_suite_integrity.py
 

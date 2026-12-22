@@ -19,6 +19,9 @@ export type {
   DialogHandler,
   DialogRecord,
   DownloadRecord,
+  HttpPolicy,
+  HttpPolicyRequest,
+  HttpPolicyStats,
   InterceptedRequest,
   NavigationGuard,
   NetEntry,
@@ -48,6 +51,7 @@ export {
   CYCLADE1_REGION8_NAMES,
   CYCLADE1_ACTION_KIND_TO_ID,
   CANONICAL_CYCLADE1_ONNX_SHA256,
+  CANONICAL_ICON_PROTOTYPES_SHA256,
   Cyclade1OnnxEngine,
   Potion101JsTokenizer,
   buildCropPrioritySetsFromProbe,
@@ -77,6 +81,7 @@ export {
   type LiveDomElementProbeLite,
   type LiveDomPageProbeLite,
 } from './brain/cyclade1';
+export { augmentPhysicalCandidateEdges } from './brain/physical-edges';
 export * from './brain/world';
 export {
   VIEWPORT_AND_WEBMCP_EXPR,

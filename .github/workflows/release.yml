@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Run npm pack --dry-run without publishing'
+        description: 'Build and verify the four archives without publishing'
         required: false
         type: boolean
         default: true
@@ -41,14 +41,18 @@ jobs:
           pnpm typecheck
           pnpm test
 
-      - name: Publish packages in dependency order
+      - name: Pack and verify the four release archives
+        run: pnpm release:check "$RUNNER_TEMP/cyclade-packages"
+
+      - name: Publish verified archives in dependency order
+        if: github.event.inputs.dry_run == 'false'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          for pkg in shared-types cdp-core engine mcp-server; do
-            if [ "${{ inputs.dry_run }}" = "true" ]; then
-              (cd "packages/$pkg" && pnpm publish --dry-run --no-git-checks)
-            else
-              (cd "packages/$pkg" && pnpm publish --access public --provenance --no-git-checks)
-            fi
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          cd "$RUNNER_TEMP/cyclade-packages"
+          sha256sum --check SHA256SUMS
+          for pkg in shared-types cdp-core engine mcp; do
+            npm publish "./cyclade-$pkg-$version.tgz" --access public --provenance
           done

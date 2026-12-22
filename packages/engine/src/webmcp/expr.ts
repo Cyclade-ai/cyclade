@@ -9,6 +9,8 @@
  *   - Pipelines `|`: `filter(x => ...)`, `map(x => ...)`, `sortBy(x => ...)`, `take(n)`, `first()`, `unique(field?)`, `flatten()`
  */
 
+import { FORBIDDEN_EXPR_PROTO_KEYS } from '../security/redact';
+
 export type ExprScope = Record<string, unknown>;
 
 export interface CycladeExprEvalOptions {
@@ -16,7 +18,7 @@ export interface CycladeExprEvalOptions {
   onAccess?: (path: string[]) => void;
 }
 
-const FORBIDDEN_PROP = new Set(['__proto__', 'prototype', 'constructor', '__defineGetter__', '__defineSetter__']);
+const FORBIDDEN_PROP = FORBIDDEN_EXPR_PROTO_KEYS;
 
 interface AccessTracker {
   onAccess: (path: string[]) => void;

@@ -10,13 +10,16 @@ Independent, unmodified, apples-to-apples evaluation on **[WebVoyager](https://g
 
 ### 1A. Magnitude-WebVoyager 15-Site Paired Evaluation (`150` stratified tasks, 10 tasks × 15 sites, `patchedTasks_2026dec.jsonl`, `seed=2026`)
 
-Full trace reports & screenshot-backed anti-bot proofs (`4/4` PNGs in [`proofs/`](./proofs/)): [`results/antibot_audit_150.md`](./results/antibot_audit_150.md), [`results/magnitude_150_cyclade1_sonnet_cli/leaderboard.md`](./results/magnitude_150_cyclade1_sonnet_cli/leaderboard.md), [`results/magnitude_150_cyclade_sonnet/leaderboard.md`](./results/magnitude_150_cyclade_sonnet/leaderboard.md), and [`results/magnitude_150_playwright_sonnet/leaderboard.md`](./results/magnitude_150_playwright_sonnet/leaderboard.md).
+Full trace reports:
+- **`v1.2.0` + `Cyclade-1.1` (latest)**: [`results/official_wv150_v6_pure_v12/leaderboard.md`](./results/official_wv150_v6_pure_v12/leaderboard.md) (`82.1%`, `115/140` on 14 open sites; `76.7%` raw `115/150` — `9/10` Amazon tasks hit `"I am human"` checkpoints and `1/10` failed on EUR localization + unapplied filters).
+- **Historical `v1.0.0` archive (`4/4` PNG proofs in [`proofs/`](./proofs/))**: [`results/antibot_audit_150.md`](./results/antibot_audit_150.md), [`results/magnitude_150_cyclade1_sonnet_cli/leaderboard.md`](./results/magnitude_150_cyclade1_sonnet_cli/leaderboard.md), [`results/magnitude_150_cyclade_sonnet/leaderboard.md`](./results/magnitude_150_cyclade_sonnet/leaderboard.md), and [`results/magnitude_150_playwright_sonnet/leaderboard.md`](./results/magnitude_150_playwright_sonnet/leaderboard.md).
 
-| System | Agent LLM | Cloud Screenshots | WebVoyager Success | `95% CI` | **Tokens / Task** | **USD / 1k Tasks** | P50 (s) | Avg Turns | Errors |
+| System | Agent LLM | Cloud Screenshots | 14 Open Sites (`140`) | Raw All-Tasks (`150`) `[95% CI]` | **Tokens / Task** | **USD / 1k Tasks** | P50 (s) | Avg Turns | Errors |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`cyclade_mcp`** (shipped `Cyclade-1 v1.0.0`, `--claude-cli`) | `claude-sonnet-5-5` | **0** | **78.0%** (117/150) · **80.1%** Acc. (117/146) | `[70.7, 83.9]` | **85,767** | `$267.50` (`$0.336`/pass) | **16.8s** | 8.0 | **0.0%** |
-| **`cyclade_mcp`** (pre-release v4 model, Direct API) | `claude-sonnet-5-5` | **0** | **83.3%** (125/150) | `[76.6, 88.4]` | **66,074** | **`$211.01`** | 20.3s | 9.3 | **0.0%** |
-| **`playwright_mcp`** (`@playwright/mcp@0.0.86`, Direct API) | `claude-sonnet-5-5` | 0 (AXTree) | **82.0%** (123/150) | `[75.1, 87.3]` | 141,546 (**2.14× more**) | `$438.20` (**2.08× more**) | **15.0s** | **6.6** | **0.0%** |
+| **`cyclade_mcp`** (`v1.2.0` + `Cyclade-1.1`, `--claude-cli`) | `claude-sonnet-5-5` | **0** | **82.1%** (115/140) | **76.7%** (115/150) `[69.3, 82.7]` | **117,043** | `$363.01` | **16.8s** | 9.3 | **0.0%** |
+| *`cyclade_mcp`* (historical `v1.0.0`, `--claude-cli`) | `claude-sonnet-5-5` | *0* | *80.0%* (112/140) | *78.0%* (117/150) · *80.1%* Acc. (117/146) `[70.7, 83.9]` | *85,767* | *`$267.50`* | *16.8s* | *8.0* | *0.0%* |
+| *`cyclade_mcp`* (pre-release v4 model, Direct API) | `claude-sonnet-5-5` | *0* | *84.3%* (118/140) | *83.3%* (125/150) `[76.6, 88.4]` | *66,074* | *`$211.01`* | *20.3s* | *9.3* | *0.0%* |
+| **`playwright_mcp`** (`@playwright/mcp@0.0.86`, Direct API) | `claude-sonnet-5-5` | 0 (AXTree) | **82.1%** (115/140) | **82.0%** (123/150) `[75.1, 87.3]` | 141,546 | `$438.20` | **15.0s** | **6.6** | **0.0%** |
 
 ### 1B. MinorJerry/WebVoyager 10-Site Official Run (`dataset/webvoyager_100.json`, 10 tasks × 10 sites, `claude-haiku-5-5`, headless)
 
@@ -85,9 +88,10 @@ python3 benchmarks/webvoyager/run_webvoyager.py \
 
 ---
 
-## 4. Transparent Disclosure (Model Pretraining Domain Overlap)
+## 4. Transparent Disclosure (Model Training Domain Overlap)
 
-`Cyclade-1` is a pure local **web perception** foundation model (trained on static/causal DOM+visual understanding, **never** on WebVoyager tasks, WebVoyager prompts, or WebVoyager agent trajectories). For full scientific transparency, scanning all `697` shards (`344,675` frames) in `data/cyclade1*/shards/` yields the following raw domain counts (total: `1,603 / 344,675 = 0.465%` of corpus frames):
+- **`Cyclade-1.1` (`v1.2.0`, `packed_v6_pure`)**: strictly purged of `514` benchmark eTLD+1 domains covering `RealWebBench`, `WebVoyager`, and `Online-Mind2Web` (**`0.00%` domain overlap** verified automatically before training).
+- **Historical `Cyclade-1 v1.0.0` pretraining shards**: `Cyclade-1` was trained on static/causal DOM+visual perception (never on WebVoyager tasks, prompts, or agent trajectories). For full transparency on the earlier `v1.0.0` raw shards, scanning all `697` shards (`344,675` frames) yielded `1,603 / 344,675 = 0.465%` overlap frames:
 
 | WebVoyager Site | Domain | Perception Frames in Corpus (`344,675` total) | Share |
 | :--- | :--- | :---: | :---: |

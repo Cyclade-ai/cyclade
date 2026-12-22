@@ -1,0 +1,10 @@
+[
+  {"tag":"BUTTON","docRect":[287,690.09375,84.875,36],"checked":null,"disabled":true,"probes":[{"idxKey":145,"tag":"LABEL","rect":[290,691,52,36],"checked":false,"disabled":false},{"idxKey":278,"tag":"BUTTON","rect":[287,690,85,36],"checked":false,"disabled":true}]},
+  {"tag":"BUTTON","docRect":[287,690.09375,84.875,36],"checked":null,"disabled":false,"probes":[{"idxKey":145,"tag":"LABEL","rect":[290,691,52,36],"checked":false,"disabled":false},{"idxKey":278,"tag":"BUTTON","rect":[287,690,85,36],"checked":false,"disabled":false}]},
+  {"tag":"INPUT","docRect":[60.890625,511.1875,20,20],"checked":false,"disabled":false,"probes":[{"idxKey":51,"tag":"LABEL","rect":[61,511,20,23],"checked":false,"disabled":false},{"idxKey":52,"tag":"INPUT","rect":[61,511,20,20],"checked":false,"disabled":false}]},
+  {"tag":"INPUT","docRect":[60.890625,511.1875,20,20],"checked":true,"disabled":false,"probes":[{"idxKey":51,"tag":"LABEL","rect":[61,511,20,23],"checked":false,"disabled":false},{"idxKey":52,"tag":"INPUT","rect":[61,511,20,20],"checked":true,"disabled":false}]},
+  {"tag":"INPUT","docRect":[300.578125,642.1875,20,20],"checked":false,"disabled":false,"probes":[{"idxKey":87,"tag":"LABEL","rect":[301,642,20,23],"checked":false,"disabled":false},{"idxKey":88,"tag":"INPUT","rect":[301,642,20,20],"checked":false,"disabled":false}]},
+  {"tag":"INPUT","docRect":[300.578125,642.1875,20,20],"checked":true,"disabled":false,"probes":[{"idxKey":87,"tag":"LABEL","rect":[301,642,20,23],"checked":false,"disabled":false},{"idxKey":88,"tag":"INPUT","rect":[301,642,20,20],"checked":true,"disabled":false}]},
+  {"tag":"INPUT","docRect":[80,227.1875,20,20],"checked":false,"disabled":false,"probes":[{"idxKey":230,"tag":"LABEL","rect":[80,227,20,23],"checked":false,"disabled":false},{"idxKey":231,"tag":"INPUT","rect":[80,227,20,20],"checked":false,"disabled":false}]},
+  {"tag":"INPUT","docRect":[80,227.1875,20,20],"checked":true,"disabled":false,"probes":[{"idxKey":230,"tag":"LABEL","rect":[80,227,20,23],"checked":false,"disabled":false},{"idxKey":231,"tag":"INPUT","rect":[80,227,20,20],"checked":true,"disabled":false}]}
+]

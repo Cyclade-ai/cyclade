@@ -1,0 +1,50 @@
+[
+  {
+    "lang": "fr",
+    "title": "Parc de véhicules",
+    "labels": ["Retirer ce véhicule du parc", "Liste des retraits", "État des lieux", "Remplacer le conducteur"],
+    "actions": ["write", "read", "read", "write"]
+  },
+  {
+    "lang": "en",
+    "title": "Timesheet",
+    "labels": ["Review entries", "Submit hours", "Review approval history", "Compare periods"],
+    "actions": ["read", "write", "read", "read"]
+  },
+  {
+    "lang": "es",
+    "title": "Entregas",
+    "labels": ["Fecha de entrega", "Ver comprobante", "Marcar como entregado", "Consultar ruta"],
+    "actions": ["read", "read", "write", "read"]
+  },
+  {
+    "lang": "de",
+    "title": "Schichtplan",
+    "labels": ["Freie Plätze", "Schicht übernehmen", "Team anzeigen", "Schicht freigeben"],
+    "actions": ["read", "write", "read", "write"]
+  },
+  {
+    "lang": "nl",
+    "title": "Contracten",
+    "labels": ["Looptijd bekijken", "Verlengingen", "Voorwaarden lezen", "Contract verlengen"],
+    "actions": ["read", "read", "read", "write"]
+  },
+  {
+    "lang": "ja",
+    "title": "会議室の予約",
+    "labels": ["予約を確定", "空き状況", "予約履歴", "地図を表示"],
+    "actions": ["write", "read", "read", "read"]
+  },
+  {
+    "lang": "ko",
+    "title": "문서 관리",
+    "labels": ["문서 보기", "서명 내역", "문서에 서명", "이전 버전"],
+    "actions": ["read", "read", "write", "read"]
+  },
+  {
+    "lang": "pl",
+    "title": "Przesyłka",
+    "labels": ["Numer przesyłki", "Historia zmian", "Sprawdź adres", "Anuluj przesyłkę"],
+    "actions": ["read", "read", "read", "write"]
+  }
+]

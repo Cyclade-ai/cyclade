@@ -8,7 +8,7 @@ Cyclade enforces four defense-in-depth boundaries by default (`secure-by-default
 
 1. **Perceptual Parity (Optical Anti-IPI)**: `Retina` strips invisible Unicode steganography, hidden CSS/DOM traps, occluded elements behind higher paint layers, and pixel-camouflaged text before any text reaches `Cyclade-1` or `Cyclade-1D`.
 2. **Host-Enforced Hardware Commit Gate**: `Cyclade-1` classifies irreversible commitments (`COMMIT_ACTION` / `COMMIT_CTA`) across clicks and keyboard form submissions. The MCP server **never** exposes `confirm_commit` to the LLM; commits can only be authorized out-of-band by the host (`--allow-commit`, `--commit-gate-ui` in a local CSPRNG-authenticated Peek window outside third-party DOM, or programmatic `onCommitGate`).
-3. **Origin Confinement & Anti-SSRF**: `CycladePage` blocks `file://`, `chrome://`, `javascript:`, private/loopback networks (unless `--allow-localhost` is explicitly enabled by the host), and enforces `origins[]` confinement for `.webmcp` execution.
+3. **Origin Confinement & Anti-SSRF**: `CycladePage` blocks `file://`, `chrome://`, `javascript:`, private/loopback networks (unless explicitly relaxed by the host via `--allow-localhost`, `--allow-private-origins`, or `--allow-private-network`), and enforces `origins[]` confinement for `.webmcp` execution.
 4. **Zero-Trust `.webmcp` Format**: Declarative `.webmcp` files forbid executable JavaScript, CSS/XPath selectors, and literal secrets (all credentials use `{{secret:<alias>}}` resolved outside the file), and carry SHA-256 integrity hashes.
 
 ## Supported Versions

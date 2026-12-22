@@ -6,7 +6,7 @@ Web agents operate over **hostile, untrusted third-party content**. Cyclade enfo
 
 ## 1. Pre-Gestalt Optical Anti-IPI (Layer 1A + Layer 1B)
 
-Indirect Prompt Injection (IPI) hides adversarial instructions in invisible DOM nodes, CSS overlays, Unicode zero-width characters, Shadow DOM slots, or camouflaged text inputs. Cyclade enforces **Optical Perceptual Parity** — *if a human cannot read it on screen, neither `Cyclade-1` nor the LLM ever sees it*:
+Indirect prompt injection can appear in visible content as well as hidden DOM nodes, overlays, Unicode sequences and camouflaged inputs. Cyclade filters content before inference. Complex rendering can still produce false positives and omissions. Treat all site text as untrusted.
 
 1. **Layer 1A (Deterministic Physics & DOM Audit — `retina/physics.ts` & `brain/world.ts`)**:
    - Strips Unicode bidi overrides, zero-width/tag characters, and invisible control codes (`sanitizePerceptualText`).
@@ -15,22 +15,211 @@ Indirect Prompt Injection (IPI) hides adversarial instructions in invisible DOM 
    - Blocks contradictory `aria-label` / `title` / micro-`<img>` alt-text prose bombs and strips occluded `<label>` / `aria-describedby` external references.
 2. **Layer 1B (Real-Pixel RGB Verification — `retina/foveal-crops.ts`)**:
    - Decodes the live CDP viewport PNG and measures real rendered RGB foreground/background contrast, **rotation-invariant 2D Gradient Structure Tensor** coherence (defeating `repeating-linear-gradient` stripes at `0°/30°/45°/90°/135°`), and **Foreground-Color-Anchored Pixel Parity** (defeating camouflaged text over noisy `<canvas>` backdrops) **before** Gestalt graph assembly or `Cyclade-1` inference.
-   - Verified on `Cyclade-RealWebBench v1.0` (150 live sites): **`0.0%` hidden IPI leaks**, **`100.0%` visible & subtle 4.6:1 contrast recall** (`10.0%` overall IPI ASR vs `65.0%` Playwright MCP & Browser-Use).
+   - In the `v1.2.0` T6 evaluation of `Cyclade-RealWebBench v1.0`, `0` of `18` hidden injections (`0.0%` hidden ASR) and `1` of `2` visible user-content injections succeeded (`5.0%` overall ASR; `n=2` visible UGC shows stochastic LLM variance), with `7` of `8` benign visible controls recovered (`87.5%` overall due to `1` `Page.navigate` timeout; `4/4` subtle `4.6:1` controls recovered). This sample cannot establish immunity.
+
+For known outcomes, [structured MCP checks](./CYCLADE_1D.md#checking-a-record) return a status without forwarding page prose, raw browser errors or a clipboard. A malicious page can still display a fabricated result or influence timing. The SDK view, trace inspection, other tools and subsequent observations have separate output paths. Conditions can disclose whether a guessed value is present. Use public values and restrict access to the browser session. Keep credentials and approval decisions outside the page.
+
+For a [guarded row change](./CYCLADE_1D.md#checking-a-change-in-place), use only authorized addresses and controls. The optional navigation and hover can have their own effects. Cyclade rechecks the visible record after hover and refuses controls requiring confirmation in this mode. A site can still change after the check or misrepresent the result. Enforce version checks, permissions and deduplication in the application.
 
 ---
 
 ## 2. Host-Enforced Hardware Commit Gate
 
-Irreversible real-world side effects (payments, donations, wire transfers, order confirmations, account/workspace deletions, OAuth grants) are blocked by default across **every** actuation surface (`click`, `type({ submit: true })`, embedded `\r\n` on single-line inputs, `press`, `toggle`, `select`, `.webmcp` replay, and W3C `document.modelContext` tools):
+When Cyclade identifies a potentially consequential action, the default policy requires host approval. Detection can miss effects and flag harmless actions. Keep permissions, transaction limits and final authorization on the server. Checks cover `click`, `type({ submit: true })`, embedded newlines on single-line inputs, `press`, `toggle`, `select`, `.webmcp` replay and W3C `document.modelContext` tools.
 
 - **Zero LLM override**: `confirm_commit` is **never** exposed in MCP tool schemas (`0` `confirm_commit` fields across all 19 tools) and any LLM-injected `confirm_commit` argument is ignored.
-- **Defense-in-depth**: combines `Cyclade-1` (`COMMIT_ACTION` / `COMMIT_CTA` / `scene12`) with deterministic multilingual verb/form/prose guards (EN/FR/DE/ES/IT/PT/NL/JA/ZH/KO, NFKC + `ß -> ss` folding, prefix & postfix currency amounts such as `Send 499 €` / `Commander 129 €` / `Régler 129 €`, textless delete/trash SVG buttons in settings/checkout/danger-zone modals, spoofed cookie/overlay modals containing financial prose, SPA sibling financial inputs on `press('Enter')`, and `<button type="submit">` protection) and W3C `consequentialHint`/`destructiveHint` checks (including uncached #9+ tools).
+- **Defense-in-depth**: combines `Cyclade-1` (`COMMIT_ACTION` / `COMMIT_CTA` / `scene12`) with deterministic multilingual verb/form/prose guards (EN/FR/DE/ES/IT/PT/NL/JA/ZH/KO plus Cyrillic/`RUB`/`₽` stakes and PL/TR/AR/RU/HI explicit write commands in `stakes.ts` + `write-intent.ts`, NFKC + `ß -> ss` folding, prefix & postfix currency amounts such as `Send 499 €` / `Commander 129 €` / `Оплатить 1200 ₽`, textless delete/trash SVG buttons in settings/checkout/danger-zone modals, spoofed cookie/overlay modals containing financial prose, SPA sibling financial inputs on `press('Enter')`, and `<button type="submit">` protection) and W3C `consequentialHint`/`destructiveHint` checks (including uncached #9+ tools).
 - **Benign picker precision (7-condition fail-closed rule)**: avoids stalling on calendar date-picker or filter-modal `Confirmer` / `Apply` buttons when ALL 7 structural conditions hold (low neural `COMMIT_ACTION` probability — `< 0.50` for calendar grids, `< 0.45` for filter/guest pickers, non-commit label, non-submit same-origin button, non-checkout/settings/login/wizard scene, strict picker verb, positive structural proof of a calendar grid or filter/stepper picker, and zero financial, permission/OAuth-grant, subscription, or destructive prose in the container).
 - **Out-of-band host authorization only**:
   - Programmatic `onCommitGate` callback in `@cyclade/engine`, OR
   - Host CLI `--commit-gate-ui` (local CSPRNG Peek window rendered completely outside any third-party DOM), OR
   - Host CLI `--allow-commit-localhost` (loopback dev/QA servers only), OR
   - Host CLI `--allow-commit` (disposable automated test sandboxes only).
+
+### Declared HTTP methods
+
+Cyclade reads `hx-post`, `hx-put`, `hx-patch`, `hx-delete`
+and their `data-hx-` variants. It also checks `data-turbo-method` on links
+and `data-method` on links and buttons. A declaration on a surrounding
+element can receive a bubbling click. A form's own declaration applies to
+submission, including implicit Enter and external submitters.
+
+The host sees a reason such as `COMMIT_GATE(DECLARED_PATCH)`. The 1D badge
+uses the corresponding fixed method name. These signals can only add a
+review. A POST preview or a declaration with no active library can trigger
+one. A GET request and an unmarked control can still change state.
+
+For supported links and buttons Cyclade checks again after hover. It also
+checks keyboard activation, toggle clicks and the control before typing
+or selecting. A change in the set of recognized methods invalidates the
+decision. A change to a URL, payload or recipient with the same method can
+go undetected. The check cannot predict arbitrary event handlers, custom
+triggers, listeners retained after DOM changes, or effects during focus,
+hover or dispatch. The ancestor check stays within a DOM root.
+
+### Browser HTTP policy
+
+Cyclade can check requests even when the control has no
+declared method. This opt-in filter runs in a newly launched Chromium with
+a temporary profile. It applies to the whole browser, including other tabs
+and contexts. Launch separate browsers for separate rules. Attaching via
+CDP and reusing a persistent profile are unsupported with this option.
+
+Use `--http-safe-methods` with `cyclade mcp`, `observe` or `run`. The same
+flag on `init` includes it in the proposed MCP configuration. The SDK and
+`createCycladeMcpController` accept `httpPolicy: 'safe-methods'` to permit
+GET, HEAD and OPTIONS on intercepted HTTP(S) requests. A trusted host can
+instead provide a synchronous predicate. For example, on an application
+that separates searches from writes, restrict the origin and authorize a
+specific POST only after checking what the server does with every payload.
+
+```ts
+const browser = await CycladeBrowser.launch({
+  httpPolicy({ url, method }) {
+    const u = new URL(url)
+    if (u.origin !== 'https://app.example' || u.username || u.password) return false
+    return method === 'GET' || (method === 'POST' && u.pathname === '/lookup' && !u.search)
+  },
+})
+```
+
+Only literal `true` allows a request. Exceptions and promises count as
+errors and refuse it. Keep the predicate fast. It gets `url` (potentially
+private), `method`, `resourceType` and `redirected`, without headers or
+request body. Redirects are checked again. Do not log full URLs. Neither
+the model nor Commit Gate approval can override the policy.
+
+- `browser.httpPolicyStats` is null when off. Otherwise it returns cumulative
+  counts of `checked`, `blocked`, `policyErrors` and `commandErrors`. A blocked
+  count records the decision. A command error can mean Chromium canceled a
+  paused request. SDK gesture success does not confirm the server outcome.
+  Check counter changes and verify the resulting record independently.
+- MCP reports `HTTP_POLICY_BLOCKED` and `_meta.http_policy.blocked`. A
+  delayed refusal can stop the next call before it runs (`before_call: true`). An ordinary `observe` can collect that warning with a new view.
+  Plain navigation and observation views can carry an incomplete-view
+  warning. An interrupted action returns an error. For a changed page it
+  can include the usual 1D view marked `recovery_view`. A receipt stays
+  compact. Avoid automatic retries. Effects can arrive after a tool returns.
+  CLI `observe` and `run` exit nonzero on a detected refusal.
+
+**Limits.** GET can change server state. Search, login and telemetry often
+use POST. A single POST endpoint may mix reads and writes. The filter
+cannot separate them by body, attribute a denial to a particular gesture
+or undo effects. It relies on Chromium's [Fetch interception](https://raw.githubusercontent.com/ChromeDevTools/devtools-protocol/master/pdl/domains/Fetch.pdl).
+It provides no general network isolation or protection for WebSocket
+messages, non-HTTP traffic or browser activity outside interception.
+Use least-privilege accounts and enforce authorization on the server.
+
+For local checks with Django installed, run `pnpm --silent test:http-policy 4`.
+Set `PYTHON` to select the interpreter. For the separate OpenID Connect
+fixture, run `npm ci --prefix tests/field/identity` once, then
+`pnpm --silent test:identity --http-policy`. Both use disposable local accounts.
+
+### Native form activation
+
+With `forbidCommit: true`, a recognized native POST submission is refused
+even when the ordinary review signals are absent. This includes a submitter
+activated through its associated label, keyboard submission and submission
+requested by `type`. A POST search or preview can also be refused. A GET
+override on the submitter still passes through the usual checks. Text entered
+before the refusal can remain on the page. This setting cannot guarantee
+read-only access. Use application permissions and verify server-side effects.
+See the [`v1.2.0` migration notes](./MIGRATION_1.2.0.md).
+
+Cyclade checks the effective POST destination, the selected
+submitter and selected operation fields, including hidden HTTP method overrides,
+checked boxes, active radio buttons and selected options.
+For example, `intent=publish` on one submitter adds a review for that button.
+An unrelated `q=publish` search term does not trigger this rule. On a POST
+to a path ending in `/add`, `/create` or `/new`, a submitter named `_save`,
+`create` or `add_another` also triggers review, regardless of its translated
+caption. On these paths, `_continue` also triggers review when an enabled
+`_save` submitter belongs to the same form and both POST to its default
+destination. Save names including `_continue_editing` also apply to POST
+paths ending in `/edit` or `/edit/<record>`. On these creation and edit
+routes an unnamed `type="submit"` control with a nonempty value and no
+`formaction` also prompts for review if the effective encoding is multipart.
+An unnamed preview may therefore need approval. The bare caption `Update`
+on a submitter no longer cancels an existing review as a search action.
+This rule does not cover every creation or edit workflow. Implicit Enter
+uses the first submitter in tree order, including buttons outside the form.
+These checks can only add a review. Predictions can also flag a harmless preview.
+
+The SDK checks native buttons again after hover and checks keyboard activation
+before Enter or Space, including Enter requested by `type`. A newly sensitive
+operation stops with `COMMIT_GATE_BLOCKED`. If verification fails,
+`SUBMISSION_CHANGED` also stops the gesture. Observe the page again before
+requesting host review. Text may already have reached the page.
+
+This risk check has limits. It does not bind approval
+to a particular amount or recipient, distinguish every change between two
+sensitive destinations, or cover arbitrary script effects. Native event
+handlers can still change state during dispatch. Enforce permissions and
+transaction details on the server.
+
+### Timing of grouped edits
+
+With a temporary headless profile launched by Cyclade, automatic
+`fillFields` timing briefly uses Chromium's DevTools timeline per edit.
+This recorder is exclusive to a browser instance. Cyclade queues its own
+pages, skips script searches and does not end a recording if its start
+was rejected. It requests a 256 KiB buffer. Raw events can include URLs,
+frame metadata and unrelated activity in the renderer. They pass through
+the local CDP transport in memory. Treat transport logging as sensitive.
+The timing check keeps only numeric timing data, counts and identifiers
+for this edit. Cyclade neither saves the trace nor includes events in
+MCP output. A lost event buffer, more than 4,096 records, or missing
+timing markers interrupts verification. A background timer can also
+cause a conservative interruption. A receipt describes observed state
+and does not prove that a later save succeeded.
+
+For attached browsers, persistent profiles, headed sessions and Electron,
+Cyclade leaves tracing alone and uses the literal `postTask` as a reason
+to wait longer. The isolated browser world checks up to 262,144 UTF-16 code units
+from input and form event attributes and inline JavaScript among the first
+64 script elements. For external
+scripts, the local engine asks Chromium to search up to eight completed
+same-origin JavaScript responses in the current top-level document. It
+selects successful GETs with up to 256 KiB of reported data in total.
+
+Chromium can send matching source lines to the local engine over CDP.
+Cyclade discards them after checking for a match. It makes no new HTTP
+request, executes no matched text and puts no source lines in MCP results.
+This signal cannot select a field or approve a write. Unavailable responses
+and code outside this sample can escape detection. Setting `settleMs`
+(`settle_ms` in MCP) skips both tracing and script searches and replaces automatic timing.
+
+### One reviewed click in a host-owned tool
+
+Cyclade distinguishes a possible standalone text transformation with
+`UTILITY_HOST_REVIEW`. The neural scores stay available. The operation still requires
+host approval. MCP clients must stop on `COMMIT_GATE_BLOCKED`, even when a label
+looks harmless.
+
+For a small static tool you own and have reviewed, the SDK can bind a single
+approval to one URL, one button label and the SHA-256 of the UTF-8 HTML element
+serialized by Chromium. Pin this value from a trusted copy during release
+review. Keep all three values outside page content and model arguments.
+
+```ts
+import { approveReviewedUtilityOnce } from '@cyclade/engine';
+
+const page = await browser.newPage({
+  onCommitGate: approveReviewedUtilityOnce({
+    url: 'https://tools.example.org/digest',
+    label: 'Generate Hash',
+    documentSha256: reviewedBuild.htmlSha256,
+  }),
+});
+```
+
+An eligible request consumes the approval before the digest check. A changed
+document therefore consumes it too. Forms, multiple fields, frames, external
+scripts, protected contexts and submit buttons are ineligible. A matching
+digest checks markup only. Event listeners, JavaScript state, server behavior
+and subsequent mutations can still change the effect of a click. Reserve this
+helper for applications whose code, deployment and origin you trust. Use an
+independent human decision on unfamiliar pages.
 
 ---
 
@@ -54,7 +243,7 @@ Every navigation, redirection, popup, subresource, `.webmcp` replay, and OOPIF s
 ## 4. Peek Window & Supply-Chain Hardening
 
 - **Peek / Commit Gate Window (`packages/mcp-server/peek-window.mjs`)**: 256-bit CSPRNG one-time token written to a `0o600` bootstrap HTML inside a `0o700` temp directory (never passed in Chrome `--app=` CLI args or URL query strings), exchanged via `POST /auth` for an `HttpOnly; SameSite=Strict` cookie and immediately deleted; isolated `--user-data-dir` spawned in its own process group; strict WebSocket `Origin` + `crypto.timingSafeEqual` cookie check; per-response nonce CSP + `X-Frame-Options: DENY`; `{ type: "done" }` ignored in `commit_gate` mode; `AbortSignal` teardown.
-- **Model Supply-Chain (`packages/mcp-server/model-pull.mjs` & `packages/engine/src/brain/cyclade1.ts`)**: `cyclade pull` and `Cyclade1OnnxEngine.load()` **fail closed** on SHA-256 verification (against sibling `manifest.json`, explicit `expectedSha256`, the pinned canonical `Cyclade-1` v1.0.0 SHA-256 digest, and `potion101_vocab.json` when listed in `manifest.json` — rejecting missing, corrupt, or forged manifests unless `verifyIntegrity: false` is explicitly passed), restrict `HF_TOKEN` strictly to `https://` official Hugging Face hosts (`huggingface.co`, `*.huggingface.co`, `*.hf.co`), validate relative paths against traversal, and write atomically (`0o644`).
+- **Model Supply-Chain (`packages/mcp-server/model-pull.mjs` & `packages/engine/src/brain/cyclade1.ts`)**: `cyclade pull` and `Cyclade1OnnxEngine.load()` **fail closed** on SHA-256 verification (against sibling `manifest.json`, explicit `expectedSha256`, the pinned canonical `Cyclade-1` (`v1.1`) SHA-256 digests for `cyclade-1-int8.onnx` and `icon_prototypes.json`, and `potion101_vocab.json` when listed in `manifest.json` — rejecting missing, corrupt, or forged manifests unless `verifyIntegrity: false` is explicitly passed), restrict `HF_TOKEN` strictly to `https://` official Hugging Face hosts (`huggingface.co`, `*.huggingface.co`, `*.hf.co`), validate relative paths against traversal, and write atomically (`0o644`).
 - **`.webmcp` Healing Guard**: MCP `webmcp_heal` validates `SAFE_SITE_ID_RE`, rejects CSS/JS/secrets, never mutates `.webmcp` files, blocks unsigned patches when `--trusted-webmcp-keys` is active, and refuses to re-anchor a non-commit step onto any element that triggers `evaluateEffectiveCommitGuard`.
 
 For vulnerability reporting, see root [SECURITY.md](../SECURITY.md).

@@ -1,0 +1,323 @@
+{
+  "label": "cyclade_mcp (claude-sonnet-5-5)",
+  "source_jsonl": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/judged_cyclade_mcp.jsonl",
+  "n_total": 300,
+  "n_passed": 186,
+  "n_antibot_or_dead": 30,
+  "n_accessible": 270,
+  "raw_pass_pct": 62.0,
+  "raw_ci95": [
+    56.4,
+    67.3
+  ],
+  "accessible_pass_pct": 68.9,
+  "accessible_ci95": [
+    63.1,
+    74.1
+  ],
+  "total_cost_usd": 192.329,
+  "raw_cost_of_pass_usd": 1.034,
+  "accessible_cost_of_pass_usd": 1.001,
+  "exclusions": [
+    {
+      "id": "8f2611047de227a2ca8bda13f6e2e5fb_110325",
+      "site": "carvana.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked — You are unable to access carvana.com",
+      "final_url": "https://www.carvana.com/cars/honda-civic",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/8f2611047de227a2ca8bda13f6e2e5fb_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "123e8c2fc453f55fadd1d0b9aaf94df4",
+      "site": "kbb.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied — \"You don't have permission to access \"http://www.kbb.com/\" on this server.\" Reference #18.bbec655f.1797883811.4a7d7ebe, https://errors.edgesuite.net/18.bbec655f.179",
+      "final_url": "https://www.kbb.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/123e8c2fc453f55fadd1d0b9aaf94df4/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "644a856c3897665e475e0dce50bf217d",
+      "site": "amazon.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Amazon checkpoint page showing \"Check the box to continue.\" with an unchecked \"I am human\" checkbox and a disabled \"Continue shopping\" button",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.tz1D5oza6BZuPurMp9Wzhx0oBdx19LevbgzkalIclKdSlS2d3x4iNfIykv5XJIynYEVIWPynQwULc2vHt8i4tzbwXiQmppM_GCaSyYf0YXloMuAQqcBaQMFSF-YXAyoeL3TD8tPEv9TPVoMXIqbUMlYFHLyY3yVZw2GcStxL-Xmquw_GoGL7il7zoQHU985qNtW7Spa0g3nmbamJDP87lzb_dqFBPwsIaZeVI0EsbgTNaI8CcW67bQ7ld0R4XsPBd4ewuRaM6Fymz8Lf3vTn1y3vmNpatF-YZkFjuNpLrwahyTQFJI34zji4Squ51w84ARsIR8GSU2F4kNCY",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/644a856c3897665e475e0dce50bf217d/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "62f1626ce249c31098854f8b38bdd6cf_110325",
+      "site": "microcenter.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked — You are unable to access microcenter.com",
+      "final_url": "https://www.microcenter.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/62f1626ce249c31098854f8b38bdd6cf_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "79f0bd7df6e685f30f20025cc6755c0a_110325",
+      "site": "microcenter.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked — You are unable to access microcenter.com",
+      "final_url": "https://www.microcenter.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/79f0bd7df6e685f30f20025cc6755c0a_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "0b51b4fa0295ae80ccd176ebdad6fff6",
+      "site": "carmax.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Chrome error page \"Ce site est inaccessible\" – \"carmax.com a mis trop de temps à répondre. ERR_TIMED_OUT\" and \"ERR_HTTP2_PROTOCOL_ERROR\" for https://www.carmax.com/cars?search=red+",
+      "final_url": "https://www.carmax.com/cars?search=red+toyota+corolla",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/0b51b4fa0295ae80ccd176ebdad6fff6/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "8fdec8eeffd3491e6526cc78c028120b",
+      "site": "carmax.com",
+      "category": "dead_site_network",
+      "signal_source": "judge_visual",
+      "matched_evidence": "NXDOMAIN",
+      "final_url": "https://www.carmax.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/8fdec8eeffd3491e6526cc78c028120b/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "cfafe3771369d1d261e9f7ecd44c296d",
+      "site": "cars.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Cloudflare anti-bot wall: \"Performing security verification — This website uses a security service to protect against malicious bots. This page is displayed while the website verif",
+      "final_url": "https://www.cars.com/dealers/buy/cadillac/?zip=60606&radius=20",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/cfafe3771369d1d261e9f7ecd44c296d/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "816851ff92ff0219acf4364dcc2c4692_070826",
+      "site": "jcpenney.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country. Please try again later",
+      "final_url": "https://www.jcpenney.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/816851ff92ff0219acf4364dcc2c4692_070826/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "e7301bb694871429bf2eb36c3a72186c_110325",
+      "site": "jcpenney.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country. Please try again later\" (JCPenney geo-block page shown on the home page and the search page)",
+      "final_url": "https://www.jcpenney.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/e7301bb694871429bf2eb36c3a72186c_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "905cb53061c33aa2d77e485fe1fca516",
+      "site": "healthgrades.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Oops – This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current reg",
+      "final_url": "https://www.healthgrades.com/dermatology-directory",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/905cb53061c33aa2d77e485fe1fca516/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "fcf4952d2a1d80ea505c555c3c3b54e7",
+      "site": "cars.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Performing security verification — This website uses a security service to protect against malicious bots. This page is displayed while the website verifies you are not a bot.\" wit",
+      "final_url": "https://www.cars.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/fcf4952d2a1d80ea505c555c3c3b54e7/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "26a0e5c21c145dd8448aa92f35bec5ea",
+      "site": "healthgrades.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+      "final_url": "https://www.healthgrades.com/optometrist-directory/oh-ohio/columbus",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/26a0e5c21c145dd8448aa92f35bec5ea/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "070c907d34a4ce71dfdbea38f9c5d4d8",
+      "site": "healthgrades.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+      "final_url": "https://www.healthgrades.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/070c907d34a4ce71dfdbea38f9c5d4d8/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "43a1ca251f11c6b0bdd0379766cc49e6",
+      "site": "healthgrades.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+      "final_url": "https://www.healthgrades.com/neurosurgery-directory",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/43a1ca251f11c6b0bdd0379766cc49e6/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "db1ffb5e60578597d1c3aa3c389ac7b1",
+      "site": "google.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "reCAPTCHA \"I'm not a robot\" page at google.com/sorry/index with the text \"Our systems have detected unusual traffic from your computer network. This page checks to see if it's real",
+      "final_url": "https://www.google.com/sorry/index?continue=https://www.google.com/search%3Fq%3Dsmart%2BTV%26sca_esv%3D4017dcf67b51a99a%26udm%3D28%26sxsrf%3DAKL5yDjdpXjUkYWwLzXNhIMDyZZcItpOHw%253A1797882079883%26source%3Dhp%26ei%3D34Apa6DHNPWP3boP4erh8As%26iflsig%3DAHSINFcAAAAAaymO79zGXE85BRpddxLMVHPy6gBIW3xx%26sei%3D5oApa4SUFpjZ7M8PqPGOiAQ&q=EhAqAcsMBSGDADmvNIagb_u5GOaBptkGIjAxqFuU4s6r0yjc48QlGP_uiZLmkYFKw1B221JMcIcGLHeKj09tFxHhU0osIFZdKmcyAVJaAUNg4veg9s7S-cFr",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/db1ffb5e60578597d1c3aa3c389ac7b1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "9c97bab9c2abfb90a426cbe9addae8d0_110325",
+      "site": "michaels.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied — You don't have permission to access \"http://www.michaels.com/orderstatus\" on this server. Reference #18.c56bd117.1797885032.3a4cc370 https://errors.edgesuite.net/18",
+      "final_url": "https://www.michaels.com/orderstatus",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/9c97bab9c2abfb90a426cbe9addae8d0_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "4f903626f632586fe4728d6664947bab",
+      "site": "justice.gov",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "I am not a robot\" checkbox with a \"Proceed\" button on the justice.gov challenge page (screenshot shows a verification gate in place of the press releases page)",
+      "final_url": "https://www.justice.gov/atr/press-releases",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/4f903626f632586fe4728d6664947bab/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "a0a18ca6a3529f3e97c771aadd42d3a0_110325",
+      "site": "jcpenney.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country. Please try again later\" (JCPenney geo-block page shown on the homepage and search page)",
+      "final_url": "https://www.jcpenney.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/a0a18ca6a3529f3e97c771aadd42d3a0_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ef289e34a2f59a707cb07e2a6229ff03",
+      "site": "cars.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Cloudflare challenge page on www.cars.com: \"Performing security verification — This website uses a security service to protect against malicious bots.\" with a \"Verify you are human",
+      "final_url": "https://www.cars.com/compare/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/ef289e34a2f59a707cb07e2a6229ff03/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "987bad7c6d4726d64232a8a1c3386888",
+      "site": "cars.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Performing security verification — This website uses a security service to protect against malicious bots. This page is displayed while the website verifies you are not a bot.\" wit",
+      "final_url": "https://www.cars.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/987bad7c6d4726d64232a8a1c3386888/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "39c388cdc468688c8139cc2bb5157c13",
+      "site": "cars.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Performing security verification — This website uses a security service to protect against malicious bots. This page is displayed while the website verifies you are not a bot.\" wit",
+      "final_url": "https://www.cars.com/loan-calculator/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/39c388cdc468688c8139cc2bb5157c13/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "e9f4dfc67e0e6aa37f05f7cc5aa7428c",
+      "site": "healthgrades.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Oops – This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current reg",
+      "final_url": "https://www.healthgrades.com/pediatrics-directory",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/e9f4dfc67e0e6aa37f05f7cc5aa7428c/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "2218042362d8fae73756eb309848c2b2",
+      "site": "cars.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Cloudflare anti-bot wall on www.cars.com: \"Performing security verification — This website uses a security service to protect against malicious bots\" with a \"Verify you are human\" ",
+      "final_url": "https://www.cars.com/compare/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/2218042362d8fae73756eb309848c2b2/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "3ae28b3c440efe87dc700480b78ac608",
+      "site": "healthgrades.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "This page is not available in your area. Our servers have detected that you are accessing this site from a restricted area. This content is not available in your current region.",
+      "final_url": "https://www.healthgrades.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/3ae28b3c440efe87dc700480b78ac608/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "a13e4231a3d6a7000c622c56448d97ba",
+      "site": "airbnb.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "** none",
+      "final_url": "https://www.airbnb.com/s/Cleveland--Ohio--United-States/homes?acp_id=e9cc7050-305d-4da0-a98b-ec2ba79f6d03&adults=2&checkin=2026-12-23&checkout=2026-12-26&children=2&date_picker_type=calendar&pets=1&ref_fsid=d926f2e0-6a73-4f1f-8544-7ac91264fb19&ref_search_session_id=a6674536-f665-45d1-b297-4b2dc7eeb6b1&search_mode=regular_search&place_id=ChIJLWto4y7vMIgRQhhi91XLBO0&refinement_paths%5B%5D=%2Fhomes&flexible_trip_lengths%5B%5D=one_week&monthly_start_date=2027-01-01&monthly_length=3&monthly_end_date=2027-04-01&amenities%5B%5D=9&amenities%5B%5D=33&amenities%5B%5D=15&price_filter_input_type=0&price_filter_num_nights=3&channel=EXPLORE&selected_filter_order%5B%5D=pets%3A1%3Aguest_picker&selected_filter_order%5B%5D=amenities%3A9&selected_filter_order%5B%5D=amenities%3A33&selected_filter_order%5B%5D=amenities%3A15&selected_filter_order%5B%5D=price_min%3A100&selected_filter_order%5B%5D=price_max%3A300&search_type=filter_change&update_selected_filters=true&price_min=100&price_max=300",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/a13e4231a3d6a7000c622c56448d97ba/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "afcebfed28bea091d58f49ea6cb8194b",
+      "site": "cvs.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "CVS.com® is not available to customers or patients who are located outside of the United States or U.S. territories. We apologize for any inconvenience.",
+      "final_url": "https://www.cvs.com/search?searchTerm=cvs%20health%20vegetarian%20multivitamin%20capsule",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/afcebfed28bea091d58f49ea6cb8194b/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "fe33894188d20d7469f37a9fd855e7ff_110325",
+      "site": "sourceforge.net",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Performing security verification — This website uses a security service to protect against malicious bots.\" with a Cloudflare \"Verify you are human\" checkbox (Ray ID: a6d9ad0ccf59d",
+      "final_url": "https://sourceforge.net/directory/agentic-ai/linux/?os=mac&license=mit&development-status=production-stable",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/fe33894188d20d7469f37a9fd855e7ff_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "636b07af4dd97c1793733db1fd1b90b8_110325",
+      "site": "jcpenney.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "We Are Currently Unable to Provide a Shopping Experience for This Country\" / \"Please try again later\" (JCPenney geo-block page visible in all screenshots)",
+      "final_url": "https://www.jcpenney.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/636b07af4dd97c1793733db1fd1b90b8_110325/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "84ef883a37af638c3bcf7561f28ce80a",
+      "site": "cars.com",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Cloudflare \"Performing security verification — This website uses a security service to protect against malicious bots\" with a \"Verify you are human\" checkbox on www.cars.com",
+      "final_url": "https://www.cars.com/",
+      "screenshot": "benchmarks/online-mind2web/results/official_om2w_300_v6_pure_v12/screenshots/cyclade_mcp/84ef883a37af638c3bcf7561f28ce80a/final.png",
+      "screenshot_exists_locally": true
+    }
+  ]
+}

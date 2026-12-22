@@ -6,6 +6,7 @@
  * Aucune dépendance runtime sur `electron` dans ce package.
  */
 
+import { createHash } from 'node:crypto';
 import WebSocket from 'ws';
 
 export type CdpMessageListener = (method: string, params: Record<string, unknown>, sessionId?: string) => void;
@@ -18,6 +19,8 @@ export interface CdpTransport {
   isAttached(): boolean;
   detach(): void;
   sendCommand(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown>;
+  /** Opt in a single request by parameter identity. Look up the wire digest only on its original result. */
+  trackResponse?(params: object): (response: unknown) => string | undefined;
   onMessage(listener: CdpMessageListener): () => void;
   onDetach(listener: CdpDetachListener): () => void;
   isDestroyed(): boolean;
@@ -179,6 +182,7 @@ interface PendingRpc {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   method: string;
+  receipt?: WeakMap<object, string>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -192,6 +196,7 @@ export class WebSocketCdpTransport implements CdpTransport {
   private ws: WebSocket;
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly receipts = new WeakMap<object, WeakMap<object, string>>();
   private readonly msgListeners = new Set<CdpMessageListener>();
   private readonly detachListeners = new Set<CdpDetachListener>();
   private attached = false;
@@ -201,6 +206,13 @@ export class WebSocketCdpTransport implements CdpTransport {
   private mainFrameId: string | null = null;
   private currentUrl: string;
   private currentTitle = '';
+
+  trackResponse(params: object) {
+    const receipt = new WeakMap<object, string>();
+    this.receipts.set(params, receipt);
+    return (response: unknown) =>
+      response && typeof response === 'object' ? receipt.get(response) : undefined;
+  }
 
   private notifyDetach(reason: string): void {
     if (this.detachNotified) return;
@@ -231,6 +243,17 @@ export class WebSocketCdpTransport implements CdpTransport {
           const e = msg.error as { message?: string; code?: number; data?: string };
           p.reject(new Error(`CDP ${p.method} failed (${e.code ?? '?'}): ${e.message ?? 'unknown'}${e.data ? ` — ${e.data}` : ''}`));
         } else {
+          // Hash the original Chromium bytes before releasing the WebSocket
+          // buffer. Remove only the validated RPC id. An unfamiliar envelope
+          // remains a normal CDP response without an optimization receipt.
+          if (p.receipt && Buffer.isBuffer(raw) && msg.result && typeof msg.result === 'object') {
+            const prefix = `{"id":${msg.id},`;
+            const header = prefix + '"result":';
+            if (raw.toString('utf8', 0, header.length) === header) {
+              const digest = createHash('sha256').update(raw.subarray(prefix.length)).digest('hex');
+              p.receipt.set(msg.result, digest);
+            }
+          }
           p.resolve(msg.result ?? {});
         }
         return;
@@ -368,7 +391,9 @@ export class WebSocketCdpTransport implements CdpTransport {
         reject(new Error(`CDP RPC timeout (${timeoutMs} ms) : ${method}`));
       }, timeoutMs);
       timer.unref?.();
-      this.pending.set(id, { resolve, reject, method, timer });
+      const receipt = this.receipts.get(params);
+      if (receipt) this.receipts.delete(params);
+      this.pending.set(id, { resolve, reject, method, timer, receipt });
       try {
         this.ws.send(JSON.stringify(payload), (err) => {
           if (err) {

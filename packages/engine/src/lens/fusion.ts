@@ -1,0 +1,505 @@
+import type { CycladeNode, CycladeWorld } from '../brain/world';
+import { evaluateEffectiveCommitGuard } from '../commit-gate';
+import { cellLinkRuns } from '../retina/rendered-text';
+import { sensitiveSubmissions, separateCards } from '../retina/control-identity';
+import { inOverlay, tableScope } from './visibleTables';
+import {
+  cleanInline,
+  commitMarker,
+  coversRenderedLabelText,
+  isFormControl,
+  isPureIconNode,
+  normCmp,
+  renderedLabelMaxLen,
+  type SplicedProse,
+} from './control-format';
+
+export interface GeometricFusionResult {
+  absorbed: Set<number>;
+  /** Texte de prose enrichi avec les liens `[@id texte]` épissés inline. */
+  splicedProseText: Map<number, SplicedProse>;
+}
+
+export function rectEncloses(
+  outer: readonly [number, number, number, number],
+  inner: readonly [number, number, number, number],
+  tol = 4,
+): boolean {
+  return (
+    inner[0] >= outer[0] - tol &&
+    inner[1] >= outer[1] - tol &&
+    inner[0] + inner[2] <= outer[0] + outer[2] + tol &&
+    inner[1] + inner[3] <= outer[1] + outer[3] + tol
+  );
+}
+
+export function areaOf(r: readonly [number, number, number, number]): number {
+  return Math.max(0, r[2]) * Math.max(0, r[3]);
+}
+
+export function isCompactCardBox(world: CycladeWorld, box: number): boolean {
+  const bounds = world.retina.champ.boites[box]?.vpRect;
+  return !!bounds && bounds[2] <= world.viewport.width * 0.72 && bounds[3] <= world.viewport.height * 0.85;
+}
+
+export function isDomTableNode(nd: CycladeNode): boolean {
+  const tag = nd.atom.tag;
+  const ra = (nd.atom.roleAttr || '').toLowerCase();
+  return (
+    tag === 'TH' ||
+    tag === 'TD' ||
+    ra === 'columnheader' ||
+    ra === 'rowheader' ||
+    ra === 'cell' ||
+    ra === 'gridcell'
+  );
+}
+
+export function isExplicitTableNode(nd: CycladeNode): boolean {
+  return (
+    isDomTableNode(nd) ||
+    nd.role40 === 'TABLE_HEADER' ||
+    nd.role40 === 'TABLE_CELL'
+  );
+}
+
+// A layout wrapper can repeat the text of an entire nested table. Its box
+// enclosing a header does not make the header redundant. Compare cell IDs
+// only inside their own document, including when a frame is hosted out of process.
+export function sameFusionScope(a: CycladeNode['atom'], b: CycladeNode['atom']): boolean {
+  if (a.zPlane !== b.zPlane) return false;
+  const left = a.tableCell;
+  const right = b.tableCell;
+  if (!left || !right) return !left && !right;
+  return (
+    left.cell === right.cell &&
+    left.table === right.table &&
+    a.frameId === b.frameId &&
+    a.frameSessionId === b.frameSessionId &&
+    a.frameOwnerBackendId === b.frameOwnerBackendId
+  );
+}
+
+/**
+ * Conserve une association locale et univoque produit ↔ prix avant que les régions ou
+ * l'alignement des prix ne séparent les fiches d'une grille.
+ */
+export function productPairs(ids: number[], world: CycladeWorld): Map<number, number> | undefined {
+  if (!ids.some((i) => world.nodes[i].role40 === 'PRICE_VALUE')) return;
+  const prices: CycladeNode[] = [];
+  const titles: CycladeNode[] = [];
+  for (const id of ids) {
+    const n = world.nodes[id];
+    if (n.role40 !== 'CARD_LINK' && n.role40 !== 'PRICE_VALUE') continue;
+    const a = n.atom;
+    if (
+      a.tableCell ||
+      a.preBlockId ||
+      isExplicitTableNode(n) ||
+      !a.inViewport ||
+      inOverlay(n) ||
+      a.fixedOrSticky ||
+      a.isEditable ||
+      a.isNativeButton ||
+      a.isClipped
+    ) {
+      continue;
+    }
+    if (n.role40 === 'CARD_LINK') {
+      if (n.interactive && a.href && a.isNativeLink && !a.isImgLinkOnly && n.roleConf >= 0.7) titles.push(n);
+    } else if (
+      !n.interactive &&
+      !a.optique.strikethrough &&
+      /\d/.test(a.texte) &&
+      /\p{Sc}|\b(?:USD|CAD|EUR|GBP|CHF|AUD|JPY|INR)\b/iu.test(a.texte)
+    ) {
+      prices.push(n);
+    }
+  }
+  if (!prices.length || !titles.length) return;
+  const cards = new Map<number, number>();
+  for (const c of world.retina.graphe.cartes) {
+    if (c.prixIdx >= 0 && c.titreIdx >= 0) cards.set(c.prixIdx, c.titreIdx);
+  }
+
+  const proposals = new Map<number, CycladeNode[]>();
+  for (const p of prices) {
+    const [px, py, pw, ph] = p.atom.docRect;
+    let owner: CycladeNode | undefined;
+    for (const t of titles) {
+      const [x, y, w, h] = t.atom.docRect;
+      const gap = py - y - h;
+      if (
+        py < y ||
+        gap < -Math.max(52, ph * 2) ||
+        gap > 150 ||
+        Math.min(x + w, px + pw) - Math.max(x, px) < Math.min(pw, w) * 0.75 ||
+        tableScope(t) !== tableScope(p) ||
+        separateCards(world.nodes, t.idx, p.idx)
+      ) {
+        continue;
+      }
+      if (owner) {
+        owner = undefined;
+        break;
+      }
+      owner = t;
+    }
+    if (!owner) continue;
+    const list = proposals.get(owner.idx);
+    if (list) list.push(p);
+    else proposals.set(owner.idx, [p]);
+  }
+
+  const pairs = new Map<number, number>();
+  for (const [id, matches] of proposals) {
+    if (matches.length !== 1) continue;
+    const t = world.nodes[id];
+    const p = matches[0];
+    const left = t.atom.boiteParente;
+    const right = p.atom.boiteParente;
+    if (left >= 0 && right >= 0 && left !== right && isCompactCardBox(world, left) && isCompactCardBox(world, right)) continue;
+    const [x, y, w, h] = t.atom.docRect;
+    const [px, py, pw, ph] = p.atom.docRect;
+    if (cards.get(p.idx) !== id && p.parent2d !== id) {
+      const inside = px >= x - 2 && px + pw <= x + w + 2 && py + ph <= y + h + 2;
+      if (p.parent2d >= 0 || py - y - h > 48 || (!inside && p.roleConf < 0.8)) continue;
+      const repeated = titles.some((s) => {
+        if (s.atom.href === t.atom.href || tableScope(s) !== tableScope(t)) return false;
+        const [sx, sy, sw] = s.atom.docRect;
+        const other = proposals.get(s.idx);
+        return (
+          other?.length === 1 &&
+          Math.abs(y - sy) <= 24 &&
+          Math.abs(sw - w) <= 24 &&
+          (sx + sw <= x || x + w <= sx) &&
+          Math.abs(other[0].atom.docRect[1] - py) <= 48
+        );
+      });
+      if (!repeated) continue;
+    }
+    pairs.set(id, p.idx);
+    pairs.set(p.idx, id);
+  }
+  return pairs.size ? pairs : undefined;
+}
+
+/** Loi 1 (Absorption Enceinte Interactive 2D) & Loi 2 (Épissure Inline Prose ↔ Liens). */
+export function apply2DEnclosureAndProseFusion(
+  inViewIds: number[],
+  world: CycladeWorld,
+  pairs?: ReadonlyMap<number, number>,
+  secrets?: ReadonlySet<string>,
+): GeometricFusionResult {
+  const absorbed = new Set<number>();
+  const splicedProseText = new Map<number, SplicedProse>();
+
+  const byAreaDesc = [...inViewIds].sort(
+    (a, b) => areaOf(world.nodes[b].atom.docRect) - areaOf(world.nodes[a].atom.docRect),
+  );
+
+  const isSemanticActionEl = (a: CycladeNode['atom']): boolean => {
+    const ra = (a.roleAttr || '').toLowerCase();
+    return Boolean(
+      a.isNativeLink ||
+        a.isNativeButton ||
+        a.tag === 'LABEL' ||
+        a.tag === 'SUMMARY' ||
+        ra === 'button' ||
+        ra === 'link' ||
+        ra === 'tab' ||
+        ra === 'menuitem' ||
+        ra === 'menuitemradio' ||
+        ra === 'menuitemcheckbox' ||
+        ra === 'treeitem' ||
+        ra === 'option',
+    );
+  };
+
+  // LOI 1-pre : Atomicité des contrôles interactifs & dissolution des conteneurs structurels.
+  const isContainerRole = (ra: string): boolean =>
+    /^(?:dialog|alertdialog|listbox|menu|menubar|combobox|radiogroup|group|region|navigation|main|search|list)$/i.test(ra);
+  const preservedWrapperLabelIds = new Set<number>();
+  for (const pid of byAreaDesc) {
+    if (absorbed.has(pid)) continue;
+    const p = world.nodes[pid];
+    const pa = p.atom;
+    if (isFormControl(p)) continue;
+    const pra = (pa.roleAttr || '').toLowerCase();
+    const isWrapperTag =
+      pa.tag === 'DIV' ||
+      pa.tag === 'SECTION' ||
+      pa.tag === 'ARTICLE' ||
+      pa.tag === 'LI' ||
+      pa.tag === 'FORM' ||
+      pa.tag === 'UL' ||
+      pa.tag === 'OL' ||
+      pa.tag === 'NAV' ||
+      pa.tag === 'MAIN' ||
+      pa.tag === 'DIALOG' ||
+      pa.tag === 'ASIDE';
+    const isSemanticEl = isSemanticActionEl(pa);
+    if (!isWrapperTag && !isContainerRole(pra) && !isSemanticEl) continue;
+    const pRect = pa.docRect;
+    const pArea = areaOf(pRect);
+    let formChildCount = 0;
+    let realChildCount = 0;
+    const enclosedFormIds: number[] = [];
+    for (const cid of inViewIds) {
+      if (cid === pid || absorbed.has(cid)) continue;
+      const c = world.nodes[cid];
+      if (c.atom.zPlane !== pa.zPlane) continue;
+      const cIsForm = isFormControl(c);
+      const cIsSem = isSemanticActionEl(c.atom);
+      if (!cIsForm && !cIsSem) continue;
+      if (pa.isNativeLink && c.atom.tag === 'LABEL' && c.atom.forAttr && c.atom.ariaLabelOnly) continue;
+      if (areaOf(c.atom.docRect) <= pArea * 1.02 && rectEncloses(pRect, c.atom.docRect, 6)) {
+        if (cIsForm) {
+          formChildCount++;
+          enclosedFormIds.push(cid);
+        }
+        realChildCount++;
+        if (realChildCount >= 2 || (formChildCount >= 1 && pa.tag !== 'LABEL')) break;
+      }
+    }
+    if (isSemanticEl) {
+      // Un nœud portant `role="button"` ou `<button>`/`<a>` qui englobe un `<input>`/`<select>` OU ≥ 2 contrôles
+      // interactifs distincts (ex. DocSearch-Container 1280×800 `role="button"`) est un conteneur composite → dissoudre !
+      // Exception Parité Perceptuelle : un `<label>` englobant géométriquement UN seul contrôle de formulaire (aucun
+      // autre contrôle enfant) dont le libellé rendu (ex. `aria-label="Toggle Todo"` ou `"Unpaid"` vs `"Paid"`) ne
+      // couvre PAS son texte visible par frontière de mots ne doit jamais être supprimé silencieusement.
+      const labelHasUncoveredVisibleText =
+        pa.tag === 'LABEL' &&
+        formChildCount === 1 &&
+        realChildCount === 1 &&
+        (() => {
+          const pNorm = normCmp(pa.texte);
+          if (!pNorm) return false;
+          const fid = enclosedFormIds[0];
+          const fNode = world.nodes[fid];
+          return !coversRenderedLabelText(world.labelOf(fid), renderedLabelMaxLen(fNode), pNorm);
+        })();
+      if (labelHasUncoveredVisibleText) {
+        preservedWrapperLabelIds.add(pid);
+      } else if (formChildCount >= 1 || realChildCount >= 2) {
+        absorbed.add(pid);
+      }
+    } else if (
+      (p.role40 === 'NOISE' && realChildCount >= 1) ||
+      (p.interactive && realChildCount >= 1) ||
+      realChildCount >= 2 ||
+      (isContainerRole(pra) && realChildCount >= 1)
+    ) {
+      absorbed.add(pid);
+    }
+  }
+
+  for (const pid of byAreaDesc) {
+    if (absorbed.has(pid)) continue;
+    const p = world.nodes[pid];
+    const pa = p.atom;
+    const isCheckRadioParent = Boolean(
+      pa.isNativeCheckRadio || p.role40 === 'RADIO_OPTION' || p.role40 === 'CHECKBOX_SWITCH',
+    );
+    if (!p.interactive || (isFormControl(p) && !isCheckRadioParent)) continue;
+    const pra = (pa.roleAttr || '').toLowerCase();
+    if (!isCheckRadioParent && !isSemanticActionEl(pa) && (p.role40 === 'NOISE' || isContainerRole(pra))) continue;
+    const pRect = pa.docRect;
+    const pArea = areaOf(pRect);
+    const pNorm = normCmp(world.labelOf(pid));
+    if (!pNorm) continue;
+
+    for (const cid of inViewIds) {
+      if (cid === pid || absorbed.has(cid)) continue;
+      const c = world.nodes[cid];
+      const ca = c.atom;
+      if (!sameFusionScope(pa, ca)) continue;
+      if (ca.preBlockId) continue;
+      if (isFormControl(c)) continue;
+      if (isCheckRadioParent) {
+        if (isSemanticActionEl(ca) || ca.isNativeLink || ca.isNativeButton || c.role40 === 'ICON_BUTTON') continue;
+        const cRect = ca.docRect;
+        if (areaOf(cRect) > pArea * 1.02 || !rectEncloses(pRect, cRect, 4)) continue;
+        const cNorm = normCmp(ca.texte);
+        if (cNorm.length === 0 || pNorm.includes(cNorm)) absorbed.add(cid);
+        continue;
+      }
+      if (!isSemanticActionEl(pa) && isSemanticActionEl(ca)) continue;
+      if (!pa.isNativeButton && !pa.isNativeLink && (ca.isNativeButton || ca.isNativeLink)) continue;
+      if (!pa.isNativeButton && !pa.isNativeLink && !pa.cursorPointer && c.interactive && ca.cursorPointer) continue;
+      if (ca.isNativeLink && pa.isNativeLink && ca.href && pa.href && ca.href !== pa.href) continue;
+      if (ca.isNativeButton && pa.isNativeLink) continue;
+
+      const cRect = ca.docRect;
+      const cArea = areaOf(cRect);
+      if (cArea > pArea * 1.02) continue;
+      if (!rectEncloses(pRect, cRect, 5)) continue;
+
+      const cNorm = normCmp(c.atom.texte);
+      const isDecorIcon = isPureIconNode(c) && cArea <= pArea * 0.6;
+      const textCovered =
+        cNorm.length > 0 &&
+        (preservedWrapperLabelIds.has(pid)
+          ? coversRenderedLabelText(world.labelOf(pid), renderedLabelMaxLen(p), cNorm)
+          : pNorm.includes(cNorm));
+      const emptyChild = cNorm.length === 0;
+      const isUncoveredTime = ca.tag === 'TIME' && cNorm.length >= 2 && !textCovered;
+      const isUncoveredRichMediaAlt =
+        (ca.tag === 'IMG' || ca.tag === 'VIDEO') &&
+        cRect[2] >= 64 &&
+        cRect[3] >= 64 &&
+        cNorm.length >= 4 &&
+        !textCovered &&
+        !/^(?:logo|icon|avatar|banner|image|photo|thumbnail|spacer|bullet)$/i.test(ca.texte.trim());
+      const isUncoveredOverlayBadge =
+        !c.interactive &&
+        !textCovered &&
+        cNorm.length >= 2 &&
+        ca.texte.trim().length <= 28 &&
+        (c.role40 === 'PRICE_VALUE' ||
+          c.role40 === 'RATING_BADGE' ||
+          c.role40 === 'METRIC_VALUE' ||
+          /\p{Sc}|\b(?:free|gratuit|sold\s+out|out\s+of\s+stock)\b|^\s*[-−]\d{1,2}\s*%/iu.test(ca.texte));
+      if (isUncoveredTime || isUncoveredRichMediaAlt || isUncoveredOverlayBadge || (pairs?.get(cid) === pid && !textCovered)) {
+        continue;
+      }
+      // Un `<label>` préservé uniquement parce qu'il englobe un contrôle de formulaire au libellé distinct
+      // ne doit jamais absorber un nœud de prose indépendant dont le texte n'est pas couvert par le label.
+      if (preservedWrapperLabelIds.has(pid) && !isDecorIcon && !textCovered && !emptyChild) continue;
+      if (isDecorIcon || textCovered || emptyChild || !c.interactive) {
+        absorbed.add(cid);
+      }
+    }
+  }
+
+  // LOI 1b : Absorption des icônes purement décoratives collées à côté d'un lien/item de menu
+  for (const cid of inViewIds) {
+    if (absorbed.has(cid)) continue;
+    const c = world.nodes[cid];
+    if (!isPureIconNode(c)) continue;
+    const ca = c.atom;
+    if (ca.isNativeButton || c.role40 === 'OBSTACLE_EXIT' || c.causal8 === 'DISMISS_OVERLAY') continue;
+    if (ca.texte.trim().length >= 3) continue;
+    const cr = ca.docRect;
+    if (cr[2] > 28 || cr[3] > 28) continue;
+    const ccy = cr[1] + cr[3] * 0.5;
+    const adjacentToLabeledItem = inViewIds.some((oid) => {
+      if (oid === cid || absorbed.has(oid)) return false;
+      const o = world.nodes[oid];
+      if (!o.interactive || isPureIconNode(o)) return false;
+      if (!sameFusionScope(ca, o.atom)) return false;
+      if (world.labelOf(oid).length < 2) return false;
+      const or = o.atom.docRect;
+      const ocy = or[1] + or[3] * 0.5;
+      if (Math.abs(ocy - ccy) > Math.max(14, or[3] * 0.6)) return false;
+      const hGap = Math.max(cr[0] - (or[0] + or[2]), or[0] - (cr[0] + cr[2]));
+      return hGap >= -6 && hGap <= 18;
+    });
+    if (adjacentToLabeledItem) absorbed.add(cid);
+  }
+
+  // LOI 1c : Déduplication d'enceinte non-interactive + fragments de prix redondants
+  for (const pid of byAreaDesc) {
+    if (absorbed.has(pid)) continue;
+    const p = world.nodes[pid];
+    const pa = p.atom;
+    if (pa.preBlockId) continue;
+    const pNorm = normCmp(p.interactive ? world.labelOf(pid) : pa.texte);
+    if (!pNorm) continue;
+    const pRect = pa.docRect;
+    const pArea = areaOf(pRect);
+
+    for (const cid of inViewIds) {
+      if (cid === pid || absorbed.has(cid)) continue;
+      const c = world.nodes[cid];
+      if (pairs?.has(cid) || c.atom.preBlockId || !sameFusionScope(pa, c.atom)) continue;
+      if (isFormControl(c)) continue;
+      const cRect = c.atom.docRect;
+      const cNorm = normCmp(c.atom.texte);
+      const enclosed = areaOf(cRect) <= pArea * 1.05 && rectEncloses(pRect, cRect, 8);
+      const inlineSpanOverlap =
+        pa.isNativeLink &&
+        !c.atom.isNativeButton &&
+        !c.atom.isNativeLink &&
+        pRect[3] <= 26 &&
+        cRect[0] >= pRect[0] - 4 &&
+        cRect[0] + cRect[2] <= pRect[0] + pRect[2] + 6 &&
+        cRect[1] + cRect[3] >= pRect[1] - 4 &&
+        cRect[1] <= pRect[1] + pRect[3] + 4 &&
+        cNorm.length > 0 &&
+        cNorm.length <= pNorm.length &&
+        pNorm.includes(cNorm);
+
+      if (!enclosed && !inlineSpanOverlap) continue;
+      const isPriceFrag =
+        p.interactive &&
+        c.interactive &&
+        cNorm.length > 0 &&
+        (cNorm.length <= 6 || inlineSpanOverlap) &&
+        cNorm.length <= pNorm.length &&
+        pNorm.includes(cNorm) &&
+        !c.atom.isNativeButton;
+      if ((!p.interactive && !c.interactive && (cNorm.length === 0 || pNorm.includes(cNorm))) || isPriceFrag || inlineSpanOverlap) {
+        absorbed.add(cid);
+      }
+    }
+  }
+
+  // LOI 2 : Épissure Inline des liens `<a>` géométriquement inclus dans un bloc de prose `<p>` / `<li>`
+  for (const pid of byAreaDesc) {
+    if (absorbed.has(pid)) continue;
+    const p = world.nodes[pid];
+    if (p.interactive) continue;
+    const pa = p.atom;
+    const rawProse = cleanInline(pa.texte, 950, secrets);
+    if (rawProse.length < 24) continue;
+    if (pa.tag === 'TD' && pa.tableCell && cellLinkRuns.has(pa.tableCell)) continue;
+    const pRect = pa.docRect;
+
+    const innerLinks: CycladeNode[] = [];
+    for (const lid of inViewIds) {
+      if (lid === pid || absorbed.has(lid)) continue;
+      const l = world.nodes[lid];
+      if (pairs?.has(lid) || !sameFusionScope(pa, l.atom)) continue;
+      if (!rectEncloses(pRect, l.atom.docRect, 12)) continue;
+      if (l.interactive && !isFormControl(l)) {
+        const lt = cleanInline(world.labelOf(lid), 80, secrets);
+        if (lt.length >= 2 && rawProse.includes(lt)) {
+          innerLinks.push(l);
+        } else if (isPureIconNode(l) && !l.atom.isNativeButton) {
+          absorbed.add(lid);
+        }
+      } else if (!l.interactive) {
+        const st = cleanInline(l.atom.texte, 200, secrets);
+        if (st && rawProse.includes(st)) absorbed.add(lid);
+      }
+    }
+
+    if (innerLinks.length > 0) {
+      innerLinks.sort((a, b) => world.labelOf(b.idx).length - world.labelOf(a.idx).length);
+      let work = rawProse.replace(/[\uE000\uE001]/g, ' ');
+      const slots: string[] = [];
+      for (const l of innerLinks) {
+        const lt = cleanInline(world.labelOf(l.idx), 80, secrets);
+        const pos = work.indexOf(lt);
+        if (pos >= 0) {
+          const guard = evaluateEffectiveCommitGuard(world, l);
+          const extra = guard.requiresConfirmation
+            ? ' ' + commitMarker(sensitiveSubmissions.get(l.atom), guard.reason)
+            : '';
+          const slotIdx = slots.length;
+          slots.push(`[@${l.idx} ${lt}${extra}]`);
+          work = `${work.slice(0, pos)}\uE000${slotIdx}\uE001${work.slice(pos + lt.length)}`;
+          absorbed.add(l.idx);
+        }
+      }
+      if (slots.length > 0) {
+        const expand = (s: string) => s.replace(/\uE000(\d+)\uE001/g, (_, k) => slots[Number(k)] ?? '');
+        const text = expand(work);
+        splicedProseText.set(pid, { text, words: text.length > 180 ? work.split(' ').map(expand) : undefined });
+      }
+    }
+  }
+
+  return { absorbed, splicedProseText };
+}

@@ -889,6 +889,13 @@ async function main() {
       pricing,
       shotsRoot,
     });
+    if (
+      rec.error &&
+      /rate_limit|rate limit|hit your limit|usage limit|out_of_credits|credit balance is too low/i.test(rec.error)
+    ) {
+      console.error(`  [${adapterName}|${model}] PAUSED on ${task.id}: quota/rate-limit hit (${rec.error.slice(0, 120)}). Re-run with --resume.`);
+      process.exit(75);
+    }
     fs.appendFileSync(outJsonl, JSON.stringify(rec) + '\n', 'utf8');
     console.log(
       `  [${adapterName}|${model}] ${String(i + 1).padStart(3)}/${tasks.length} ${task.id.padEnd(26)} | ` +

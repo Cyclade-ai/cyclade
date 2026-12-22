@@ -1,0 +1,428 @@
+import type { CycladeNode, CycladeWorld } from '../brain/world';
+import { redactTaintedText } from '../lens/project1d';
+import { indexVisibleTables, inOverlay, type VisibleTable } from '../lens/visibleTables';
+import { matchesCaption, renderKinds, type RenderKind } from '../retina/rendered-text';
+import { modalScope } from '../retina/modal-scope';
+
+/** Both columns are named by their visible headers. Only one visible record may match the key. */
+export interface CellExpectation {
+  key: string;
+  row: string;
+  column: string;
+  value: string;
+}
+
+/** Project visible values from a single table, in the caller's row and column order. */
+export interface CellQuery {
+  key: string;
+  rows: readonly string[];
+  columns: readonly string[];
+}
+
+export type CellReadResult =
+  | { ok: true; values: string[][] }
+  | { ok: false; reason: 'ambiguous' | 'missing' | 'blocked' | 'unstable' };
+
+/** Click only in the expected initial state and verify a distinct result on the same record. */
+export interface RowChangeTarget extends CellExpectation {
+  change: readonly [column: string, before: string, after: string];
+  /** Optionally open this exact HTTP(S) page before checking the record. */
+  open?: string;
+  /** Optional visible message required alongside the new cell value. */
+  text?: string;
+}
+
+export interface RowChange {
+  open?: string;
+  before: CellExpectation;
+  after: VisibleExpectation;
+}
+
+/** All supplied conditions must hold in the same main-frame observation. */
+export interface VisibleExpectation {
+  url?: string;
+  text?: string;
+  cells?: readonly CellExpectation[];
+  /** One exact painted caption or styled text run. No selectors or field values. */
+  rendered?: { kind: RenderKind; text: string };
+}
+
+export type EvidenceField = 'url' | 'text' | 'rendered' | `cells[${number}]`;
+export interface EvidenceChecks {
+  /** These are condition names, never values from the page. */
+  missing: EvidenceField[];
+  ambiguous: EvidenceField[];
+}
+
+function clean(s: string): string {
+  return s.normalize('NFC').replace(/\s+/gu, ' ').trim();
+}
+
+function validText(s: unknown): s is string {
+  return typeof s === 'string' && s.length <= 160 && !!clean(s);
+}
+
+function record(value: unknown, keys: string[]): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return (
+    (proto === Object.prototype || proto === null) && Object.keys(value).every((key) => keys.includes(key))
+  );
+}
+
+/** Take a bounded copy before opening a page. Normalize the same way as cell checks. */
+export function parseCellQuery(query: CellQuery): CellQuery {
+  const axis = (values: readonly string[]) => {
+    if (!Array.isArray(values) || !values.length || values.length > 8) {
+      throw new TypeError('Expected 1–8 rows and 1–8 columns.');
+    }
+    const copy = Array.from(values, value => {
+      if (!validText(value)) throw new TypeError('Expected a nonempty label up to 160 characters.');
+      return clean(value);
+    });
+    if (new Set(copy).size !== copy.length) throw new TypeError('Use distinct rows and distinct columns.');
+    return copy;
+  };
+  if (!record(query, ['key', 'rows', 'columns']) || !validText(query.key)) {
+    throw new TypeError('Expected a table key, rows and columns.');
+  }
+  const key = clean(query.key), rows = axis(query.rows), columns = axis(query.columns);
+  if (columns.includes(key) || rows.length * columns.length > 16) {
+    throw new TypeError('Select up to 16 values outside the key column.');
+  }
+  return { key, rows, columns };
+}
+
+export function validateExpectation(e: VisibleExpectation): void {
+  if (!record(e, ['url', 'text', 'cells', 'rendered']) || !Object.keys(e).length) {
+    throw new TypeError('until expects visible text or a nonempty object with url, text, rendered or cells.');
+  }
+  if ('url' in e) {
+    const s = e.url;
+    if (
+      typeof s !== 'string' ||
+      s.length > 2048 ||
+      !/^https?:\/\/[^/]/i.test(s) ||
+      /[?#\\\s\u0000-\u001f]/u.test(s) ||
+      s.split('/')[2].includes('@') ||
+      !URL.canParse(s)
+    ) {
+      throw new TypeError('until.url requires an HTTP(S) address without credentials, query or fragment.');
+    }
+  }
+  if ('text' in e && !validText(e.text)) throw new TypeError('until.text requires 1–160 characters.');
+  if ('rendered' in e) {
+    const r = e.rendered;
+    if (!r || !record(r, ['kind', 'text']) || !renderKinds.includes(r.kind) || !validText(r.text)) {
+      throw new TypeError('until.rendered requires a supported kind and 1–160 characters of text.');
+    }
+  }
+  if ('cells' in e) {
+    if (!Array.isArray(e.cells) || !e.cells.length || e.cells.length > 8) {
+      throw new TypeError('until.cells requires 1–8 cell checks.');
+    }
+    for (const cell of e.cells) {
+      if (
+        !record(cell, ['key', 'row', 'column', 'value']) ||
+        !validText(cell.key) ||
+        !validText(cell.row) ||
+        !validText(cell.column) ||
+        !validText(cell.value) ||
+        clean(cell.key) === clean(cell.column)
+      ) {
+        throw new TypeError(
+          'Each cell needs key, row, column and value (1–160 characters), with distinct headers.',
+        );
+      }
+    }
+  }
+}
+
+/** Copy the request before the first await. Unknown fields must never turn a guarded click into a plain one. */
+export function parseCellTarget(target: CellExpectation | RowChangeTarget): {
+  cell: CellExpectation;
+  change?: RowChange;
+} {
+  if (!target || !('change' in target)) {
+    validateExpectation({ cells: [target] });
+    return { cell: { ...target } };
+  }
+  if (!record(target, ['key', 'row', 'column', 'value', 'change', 'open', 'text']) ||
+      !Array.isArray(target.change) || target.change.length !== 3) {
+    throw new TypeError('Expected a cell target with change: [column, before, after].');
+  }
+  const { key, row, column, value, open, text } = target;
+  const [state, from, to] = target.change;
+  const cell = { key, row, column, value };
+  const before = { key, row, column: state, value: from };
+  const after = { cells: [{ ...before, value: to }], ...('text' in target && { text }) };
+  validateExpectation({ cells: [cell, before], ...('open' in target && { url: open }) });
+  validateExpectation(after);
+  if (clean(column) === clean(state) || clean(from) === clean(to)) {
+    throw new TypeError('Use distinct action and state columns and distinct before and after values.');
+  }
+  return { cell, change: { open: open && new URL(open).href, before, after } };
+}
+
+/** Never treat a field value, accessibility fallback or inactive layer as visible text. */
+export function readable(
+  node: CycladeNode,
+  world: CycladeWorld,
+  masked: ReadonlySet<number>,
+  allowComboCaption = false,
+): boolean {
+  const a = node.atom;
+  const scope = modalScope.get(world.retina.champ);
+  if (
+    !a.inViewport ||
+    a.occluded ||
+    a.opticallyInvisible ||
+    a.textMasked ||
+    a.ariaLabelOnly ||
+    a.externalLabelBids?.length ||
+    a.tag.startsWith('::') ||
+    masked.has(a.backendId) ||
+    (scope && (a.frameDepth || a.frameSessionId || !scope.has(a.backendId))) ||
+    !a.texte ||
+    a.isEditable ||
+    a.isNativeInput ||
+    a.isNativeSelect ||
+    a.isNativeCheckRadio ||
+    /^(INPUT|TEXTAREA|SELECT|OPTION|IMG|VIDEO|CANVAS)$/.test(a.tag) ||
+    /^(textbox|searchbox|spinbutton|slider)$/.test(a.roleAttr) ||
+    (a.roleAttr === 'combobox' && !allowComboCaption) ||
+    (world.blockingOverlay && !inOverlay(node))
+  )
+    return false;
+  const [x, y, w, h] = a.vpRect;
+  return (
+    w >= 2 &&
+    h >= 2 &&
+    x + w > 2 &&
+    y + h > 4 &&
+    x < world.viewport.width - 2 &&
+    y < world.viewport.height - 8
+  );
+}
+
+interface TableEvidence {
+  tables: Set<VisibleTable>;
+  words: Map<number, string>;
+  controls: Map<number, string>;
+  seen: boolean;
+  rendered: number;
+}
+
+interface CellMatch {
+  ids: number[];
+  heads: number[][];
+  cells: number[][];
+}
+
+function resolveCell(
+  { key, row, column }: Pick<CellExpectation, 'key' | 'row' | 'column'>,
+  world: CycladeWorld,
+  { tables, words }: TableEvidence,
+): CellMatch | 'missing' | 'ambiguous' {
+  if (world.retina.champ.incompleteVisibleTable) return 'ambiguous';
+  const exact = (ids: number[], s: string) => ids.length === 1 && words.get(ids[0]) === clean(s);
+  const cell = (ids: number[]) => world.nodes[ids[0]].atom.tableCell!;
+  const aligned = (head: number[], data: number[]) => {
+    const a = cell(head),
+      b = cell(data);
+    return (
+      a.columnHeader &&
+      !b.columnHeader &&
+      Math.abs(a.x - b.x) <= 2 &&
+      Math.abs(a.width - b.width) <= 2 &&
+      a.y < b.y && (a.stickyHeaderBottom === undefined || a.stickyHeaderBottom <= b.y + 1)
+    );
+  };
+  let records = 0;
+  let match: CellMatch | undefined;
+  for (const table of tables) {
+    if (table.stacked || !table.header) continue;
+    const heads = table.grid[0];
+    const keys = heads.flatMap((ids, i) => (exact(ids, key) ? [i] : []));
+    const cols = heads.flatMap((ids, i) => (exact(ids, column) ? [i] : []));
+    if (!keys.length) continue;
+    for (let i = 1; i < table.grid.length; i++) {
+      const cells = table.grid[i];
+      for (const k of keys) {
+        if (cells[k].length > 1 && cells[k].some(id => words.get(id) === clean(row))) return 'ambiguous';
+        if (!exact(cells[k], row)) continue;
+        // Count identities before filtering by the desired value. Never pick
+        // a winner by dropping rows with empty or incorrect result cells.
+        if (++records > 1 || keys.length !== 1 || cols.length > 1) return 'ambiguous';
+        if (!cols.length) continue;
+        const c = cols[0];
+        if (!cells[c].length) continue;
+        const left = cell(cells[k]),
+          right = cell(cells[c]);
+        if (
+          !aligned(heads[k], cells[k]) ||
+          !aligned(heads[c], cells[c]) ||
+          Math.abs(left.y - right.y) > 2 ||
+          Math.abs(cell(heads[k]).y - cell(heads[c]).y) > 2 ||
+          Math.min(left.x + left.width, right.x + right.width) > Math.max(left.x, right.x) + 2
+        ) {
+          return 'ambiguous';
+        }
+        match = { ids: cells[c], cells, heads };
+      }
+    }
+  }
+  return match ?? 'missing';
+}
+
+/** All or nothing. No joins across tables, no fallback to a field or an accessibility label. */
+export function projectCells(
+  query: CellQuery,
+  world: CycladeWorld,
+  masked: ReadonlySet<number>,
+  secrets: ReadonlySet<string>,
+): CellReadResult {
+  if (world.pageSignals?.antiBot?.blocked || (world.pageSignals?.httpStatus ?? 0) >= 400 ||
+      world.blockingOverlay || !world.retina.cropBatch) return { ok: false, reason: 'blocked' };
+  const frame = collect(world, masked, secrets);
+  const values: string[][] = [];
+  let headings: number[][] | undefined;
+  for (const row of query.rows) {
+    const line: string[] = [];
+    for (const column of query.columns) {
+      const match = resolveCell({ key: query.key, row, column }, world, frame);
+      if (typeof match === 'string') return { ok: false, reason: match };
+      if (match.ids.length !== 1 || (headings && headings !== match.heads)) {
+        return { ok: false, reason: 'ambiguous' };
+      }
+      headings = match.heads;
+      const value = frame.words.get(match.ids[0]);
+      if (!value || value.length > 160 || /[\u0000-\u001f\u007f]/u.test(value)) {
+        return { ok: false, reason: 'missing' };
+      }
+      line.push(value);
+    }
+    values.push(line);
+  }
+  return { ok: true, values };
+}
+
+export function inspectExpectation(
+  e: VisibleExpectation,
+  world: CycladeWorld,
+  masked: ReadonlySet<number>,
+  secrets: ReadonlySet<string>,
+): EvidenceChecks {
+  const missing: EvidenceField[] = [],
+    ambiguous: EvidenceField[] = [];
+  if (e.url && (world.url !== new URL(e.url).href || redactTaintedText(world.url, secrets) !== world.url)) {
+    missing.push('url');
+  }
+  if (!e.cells && !e.text && !e.rendered) return { missing, ambiguous };
+  const frame = collect(world, masked, secrets, e.text && clean(e.text), !!e.cells, e.rendered);
+  if (e.text && !frame.seen) missing.push('text');
+  if (e.rendered && !frame.rendered) missing.push('rendered');
+  else if (frame.rendered > 1) ambiguous.push('rendered');
+  e.cells?.forEach((expected, i) => {
+    const match = resolveCell(expected, world, frame);
+    const field = `cells[${i}]` as const;
+    if (match === 'ambiguous' || (match !== 'missing' && match.ids.length > 1)) ambiguous.push(field);
+    else if (match === 'missing' || frame.words.get(match.ids[0]) !== clean(expected.value)) missing.push(field);
+  });
+  return { missing, ambiguous };
+}
+
+/** A structured click uses the same physical cell and exact key as the postcondition. */
+export function resolveCellControl(
+  e: CellExpectation,
+  world: CycladeWorld,
+  masked: ReadonlySet<number>,
+  secrets: ReadonlySet<string>,
+  before?: CellExpectation,
+): { node: CycladeNode; rowText: string } | 'missing' | 'ambiguous' | 'precondition' {
+  if (world.pageSignals?.antiBot?.blocked || (world.pageSignals?.httpStatus ?? 0) >= 400) return 'missing';
+  const frame = collect(world, masked, secrets);
+  const match = resolveCell(e, world, frame);
+  if (typeof match === 'string') return match;
+  const matches = match.ids.filter((id) => frame.controls.get(id) === clean(e.value));
+  if (matches.length !== 1) return matches.length ? 'ambiguous' : 'missing';
+  if (before) {
+    const state = resolveCell(before, world, frame);
+    if (state === 'ambiguous' || (state !== 'missing' && state.ids.length > 1)) return 'ambiguous';
+    if (state === 'missing' || state.cells !== match.cells ||
+        frame.words.get(state.ids[0]) !== clean(before.value)) return 'precondition';
+  }
+  // A row can retain its key and control while another operator changes its
+  // status or amount. Compare only readable, single-value fields on this row.
+  // Keep the text local to this gesture. Never expose it in an error or trace.
+  const word = (ids: number[]) => ids.length === 1 ? frame.words.get(ids[0]) : undefined;
+  const fields = match.cells.flatMap((ids, i) => {
+    if (ids === match.ids) return [];
+    const heading = word(match.heads[i]), value = word(ids);
+    return heading && value ? [[heading, value]] : [];
+  });
+  return { node: world.nodes[matches[0]], rowText: JSON.stringify(fields) };
+}
+
+function collect(
+  world: CycladeWorld,
+  masked: ReadonlySet<number>,
+  secrets: ReadonlySet<string>,
+  text?: string,
+  needTables = true,
+  caption?: VisibleExpectation['rendered'],
+): TableEvidence {
+  const ids: number[] = [];
+  const words = new Map<number, string>();
+  const controls = new Map<number, string>();
+  let seen = false;
+  let rendered = 0;
+  const expected = caption && clean(caption.text);
+  for (const node of world.nodes) {
+    const a = node.atom;
+    if (
+      a.frameDepth ||
+      a.frameOwnerBackendId ||
+      a.frameSessionId ||
+      !a.inViewport ||
+      a.occluded ||
+      a.opticallyInvisible ||
+      (world.blockingOverlay && !inOverlay(node))
+    )
+      continue;
+    const table = needTables && a.tableCell;
+    // A header can contain a visible title and a sort icon with an accessible
+    // name only. Neither an empty icon nor its unpainted name is a second title.
+    if (table && (!table.columnHeader || (a.texte && !a.ariaLabelOnly))) ids.push(node.idx);
+    const candidate = caption && matchesCaption(a, caption.kind);
+    if ((!text && !table && !candidate) || a.isClipped || a.tableCell?.clippedText ||
+        !readable(node, world, masked, candidate)) continue;
+    const [x, y, w, h] = a.vpRect;
+    if (x < -1 || y < -1 || x + w > world.viewport.width + 1 || y + h > world.viewport.height + 1) continue;
+    const word = clean(a.texte);
+    if (word !== text && !table && !(candidate && word === expected)) continue;
+    if (redactTaintedText(a.texte, secrets) !== a.texte ||
+        (word !== a.texte && redactTaintedText(word, secrets) !== word)) continue;
+    if (candidate && word === expected) rendered++;
+    // A noneditable combobox can prove its own visible caption only.
+    if (a.roleAttr === 'combobox') continue;
+    if (word === text) seen = true;
+    if (
+      table &&
+      a.backendId > 0 &&
+      (a.tag === 'BUTTON' || (a.tag === 'A' && a.isNativeLink) || a.roleAttr === 'button')
+    ) {
+      controls.set(node.idx, word);
+    }
+    // Linked identifiers and sortable headers are also the visible text of
+    // their cells. An action button in a data row is never a record key.
+    if (
+      table &&
+      (table.columnHeader || (!a.isNativeButton && !/^(button|checkbox|radio|switch)$/.test(a.roleAttr)))
+    ) {
+      words.set(node.idx, word);
+    }
+  }
+  const tables = new Set(indexVisibleTables(ids, world, new Set()).values());
+  return { tables, words, controls, seen, rendered };
+}

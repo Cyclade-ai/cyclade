@@ -11,6 +11,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { linkModelsForTest } from '../fixtures/models';
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { WebSocket } from 'ws';
 import {
@@ -19,6 +20,7 @@ import {
   CycladeBrowser,
   WebMcpRegistry,
   computeWebMcpIntegrity,
+  evaluateEffectiveCommitGuard,
   executeWebMcpTool,
   generateWebMcpKeyPair,
   signWebMcpDocument,
@@ -142,11 +144,7 @@ function spawnMcpClient(opts: {
   tmpDir?: string;
   extraArgs?: string[];
 }): McpClient {
-  const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
-  const linkedModels = path.join(opts.tmpHome, 'models');
-  if (fs.existsSync(defaultModels) && !fs.existsSync(linkedModels)) {
-    fs.symlinkSync(defaultModels, linkedModels, process.platform === 'win32' ? 'junction' : 'dir');
-  }
+  linkModelsForTest(opts.tmpHome);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     CYCLADE_HOME: opts.tmpHome,
@@ -982,8 +980,24 @@ describe('Field-Test Live E2E Regressions + Full Matrix + Lifecycle Leak Guard',
       assert.match(afterUnder.view1d.text, /Contenu principal/);
 
       // 10d) Multi-step back() after review modal: /hotels-list -> /hotel-detail -> #tab-reviews -> back() -> /hotel-detail -> back() -> /hotels-list
-      await page.goto(`${baseUrl}/hotels-list`);
-      await page.click('Hôtel Lumière Paris');
+      const listing = await page.goto(`${baseUrl}/hotels-list`);
+      const links = listing.world.nodes.filter(n => n.atom.isNativeLink && n.atom.href);
+      assert.equal(links.length, 1);
+      const hotel = links[0];
+      assert.equal(new URL(hotel.atom.href!, listing.world.url).href, `${baseUrl}/hotel-detail`);
+      assert.equal(listing.world.labelOf(hotel.idx), 'Hôtel Lumière Paris · 149 €');
+      // The same priced link can trigger a review with different system fonts.
+      // Test the refusal before approving only this verified local detail link.
+      if (evaluateEffectiveCommitGuard(listing.world, hotel).requiresConfirmation) {
+        await assert.rejects(page.click('Hôtel Lumière Paris'), {
+          code: 'COMMIT_GATE_BLOCKED', nodeIdx: hotel.idx, target: 'Hôtel Lumière Paris · 149 €',
+        });
+        assert.equal(await page.evaluate('location.href'), `${baseUrl}/hotels-list`);
+        await page.click('@' + hotel.idx, { strict: true, confirmCommit: true });
+      } else {
+        await page.click('Hôtel Lumière Paris');
+      }
+      assert.equal(await page.evaluate('location.href'), `${baseUrl}/hotel-detail`);
       await page.click('Lire tous les commentaires');
       const back1 = await page.back();
       assert.equal(back1.ok, true);
@@ -1040,10 +1054,7 @@ describe('Field-Test Live E2E Regressions + Full Matrix + Lifecycle Leak Guard',
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-s6-matrix-'));
     const tmpHome = path.join(tmpDir, 'home');
     fs.mkdirSync(tmpHome, { recursive: true });
-    const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
-    if (fs.existsSync(defaultModels)) {
-      fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
-    }
+    linkModelsForTest(tmpHome);
 
     const hasModel = Boolean(Cyclade1OnnxEngine.resolveDefaultModelPath());
     const browser = await CycladeBrowser.launch({ headless: true, allowLocalhost: true, ...(hasModel ? {} : { modelPath: '' }) });

@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { linkModelsForTest } from '../fixtures/models';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { CycladeBrowser, CausalTraceBuffer, Cyclade1OnnxEngine } from '@cyclade/engine';
 
@@ -257,10 +258,7 @@ describe('v1.0.8 Field-Test Deep-Tech Live E2E Regressions', () => {
   it('6. MCP webmcp_compile: distinct site_id on SAME origin succeeds without --allow-webmcp-write, output_keys=["creators"] extracts deduplicated CARD_LINKs at 0 LLM tokens', async () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-v108-mcp-'));
     // Symlink local models into isolated CYCLADE_HOME if present
-    const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
-    if (fs.existsSync(defaultModels)) {
-      fs.symlinkSync(defaultModels, path.join(tmpHome, 'models'), process.platform === 'win32' ? 'junction' : 'dir');
-    }
+    linkModelsForTest(tmpHome);
 
     const mcpPath = path.resolve(process.cwd(), 'packages/mcp-server/cyclade-mcp.mjs');
     const child: ChildProcessWithoutNullStreams = spawn(

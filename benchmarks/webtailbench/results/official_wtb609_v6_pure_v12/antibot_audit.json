@@ -1,0 +1,973 @@
+{
+  "label": "cyclade_mcp (claude-sonnet-5-5)",
+  "source_jsonl": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/judged_cyclade_mcp.jsonl",
+  "n_total": 609,
+  "n_passed": 340,
+  "n_antibot_or_dead": 95,
+  "n_accessible": 514,
+  "raw_pass_pct": 55.8,
+  "raw_ci95": [
+    51.9,
+    59.7
+  ],
+  "accessible_pass_pct": 66.1,
+  "accessible_ci95": [
+    62.0,
+    70.1
+  ],
+  "total_cost_usd": 450.666,
+  "raw_cost_of_pass_usd": 1.3255,
+  "accessible_cost_of_pass_usd": 1.2316,
+  "exclusions": [
+    {
+      "id": "compositional_tasks_v2__composite_114",
+      "site": "compositional_tasks_v2:composite_114",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Amazon checkpoint page: 'Check the box to continue.' with an 'I am human' checkbox and a disabled 'Continue shopping' button",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.cCLfT9XqoQ4_qvkSQXVykejZGm8CN0QZrv7mkhaGXg7HYDDVqPMDmvqrHFP_7tY_pQrR3CKMHFU2qYOOYgSW0dDXdHqnWyOv8Ui3lBr9_Ayvo_3XWwlGisOseY7-iEmzVue7qwShNWTUuoH_QRPUXDVsSc3ztseHq-h8tKmCH2QtxO68_cEwiryKs9rZgseGNjNqcz5KHVItarbuoD1HK3ztHPQNEHMt1nYgFolLtiEw1vxWS1vR7x158y5YtholskOkuwYyEPMJY5IXv5vQuhtBLfn5uTx1sst11UCnp_citN1Uufww2VrbZZSQe17aPv90wAPUxbg4VGjYu_uGVVu_lwgeBLKEgnrsygrB4J5RQICeVeJmhWvQ3e_QLgNrOz46YFqtJe4Vq6FBqkxFcq0qTXbJlpHnMryFLHZTYsmSQW8sVWim5vwg9NAWbRtwsodDMXLyOKBE8T27JL3uUbU0xZf1_phiWd5LaZqgcIWCDtX9Svnz_HD_M0jVsXopJJPQNvQJVfAGRFjtpw95rvMEJlIMxzV4NQ_BzuewEgd726VS7YHn91rYTr8dPzM2_PFX34eYVUZNlyGHBzC2I0tj4as-ib_q6tKxWsOqTLy-EPIhNrXW6JgSbBPoor8PxpuObQ5NNauWoIPH_8kR8HktZIXzL4OJdJs9_GLP3JDmaxmCxzdsBaXw_kv77LAciQ",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/compositional_tasks_v2__composite_114/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "compositional_tasks_v2__composite_27",
+      "site": "compositional_tasks_v2:composite_27",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. I am human",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.Uj_BEyZTUBEcYV3u1lkt2kGy7GhXSRLHV8V8QEwyVLVSSBCyp3t53vOlQvVWVdbLtAs-F-t_AJ3N9nB4gVXB7oKt0UnHgbVYth0H1qxGLoClr6MhwTvsiIzw2oeraqC1rgHfWUwuiSN9uxE_o05cPEfyJkWoEn3YXDaylzQX9DeiaG_hog6IE5MkJjqQlSjKtUA-byYI6o-sWHihkcQW0NmiaWfgKe0T6uWf8hYswTNgUSFgVuStF8eauKxVOMnZpRoN_vjo-xPucCkMzeUW",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/compositional_tasks_v2__composite_27/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "compositional_tasks_v2__composite_52",
+      "site": "compositional_tasks_v2:composite_52",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Prove your humanity — We're committed to safety and security. But not for bots. Complete the challenge below and let us know you're a real person. [I'm not a robot reCAPTCHA]",
+      "final_url": "https://www.reddit.com/search/?q=blues%20club%20in%20New%20Orleans",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/compositional_tasks_v2__composite_52/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "compositional_tasks_v2__composite_74",
+      "site": "compositional_tasks_v2:composite_74",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Human Check Required - To keep our platform safe, please confirm you're human: [ ] I am not a robot",
+      "final_url": "https://www.salary.com/research/salary/benchmark/law-student-research-assistant-hourly-wages",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/compositional_tasks_v2__composite_74/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "compositional_tasks_v2__composite_78",
+      "site": "compositional_tasks_v2:composite_78",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. / I am human (amazon.com/checkpoint/continue)",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.X46fCeVw6VKhNsNMJ3o9mxn4pfShnFlc5r76t4j7bVmyhZpFWh8RZPiI9tx2ELLNZIvQh3DBVh5AVMTBoDEdxefK8aXMLzpGEnFNR-1IbhC-CSZbv6vSfQZmyEDM9FR_yyg-ynBwj9Rq3YqQhAkxsPcromlxC4Llh8aZ2E2cWscEiuer34SQMvWU8Mt5mkF_jZiTbLAzK_b3NX_rVBWedgsIJdARQ6gbvQcJKqGAgJc-jg",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/compositional_tasks_v2__composite_78/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "compositional_tasks_v2__composite_79",
+      "site": "compositional_tasks_v2:composite_79",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. [ ] I am human — Continue shopping (amazon.com/checkpoint/continue)",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.Yp095h-WG_6uSrkvsD7Iq2y0DSJkyTdx6gu3pBOrm0vfq5Dpy3dm5s7vtiwX9z7XikFqofIegnx97tLqgIwX3_4X7s2P5Fkj1hcgDq-AdBPvkvxihnqG_wp4GdeyL9wc3sUELZhT4cpajy_20veMIgjUgjcAx48yh4aI6J03q1-BZeOl1g-guOCpmFOrFgm3-cyjnRNUvE7qkgLwUN6sXEKXtjL__kINBDqpukA8ljTVyn76KX0SVSeXNKo7g2j-uO6fUt6eYCZiBS6bfAEidmsYTyXBberU",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/compositional_tasks_v2__composite_79/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "compositional_tasks_v2__composite_98",
+      "site": "compositional_tasks_v2:composite_98",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "LinkedIn redirected the job search to its sign-in landing page ('Bienvenue dans votre communauté professionnelle' with 'Continuer avec Google' / 'S'identifier avec une adresse e-ma",
+      "final_url": "https://www.linkedin.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/compositional_tasks_v2__composite_98/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__allegiantair_53",
+      "site": "allegiantair",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked. You are unable to access allegiantair.com (Cloudflare 'Attention Required!' page)",
+      "final_url": "https://www.allegiantair.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__allegiantair_53/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__goindigo_52",
+      "site": "goindigo",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Requested flight date is too far in the future.",
+      "final_url": "https://www.google.com/travel/flights?q=Business%20class%20one%20way%20flights%20from%20SHJ%20to%20DEL%20on%202027-11-15",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__goindigo_52/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__klm_21",
+      "site": "klm",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied — You don't have permission to access \"http://www.klm.com/\" on this server. Reference #18.584bdd58.1797893343.49407a0f",
+      "final_url": "https://www.klm.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__klm_21/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__klm_9",
+      "site": "klm",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.klm.com/\" on this server. Reference #18.614bdd58.1797893349.3a18ad47",
+      "final_url": "https://www.klm.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__klm_9/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__singaporeair_41",
+      "site": "singaporeair",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Blocked: You're seeing this error because we've detected unusual browsing activity from your network. We'll just need to verify that it's really you sending these requests, ",
+      "final_url": "https://www.singaporeair.com/flightsearch/searchFlight.form",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__singaporeair_41/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__spirit_5",
+      "site": "spirit",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Ce site est inaccessible — Vérifiez si l'adresse www.spirit.com est correcte. DNS_PROBE_FINISHED_NXDOMAIN",
+      "final_url": "https://www.bing.com/search?q=spirit.com+Spirit+Airlines+flights+BWI+to+EWR",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__spirit_5/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__turkishairlines_11",
+      "site": "turkishairlines",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Before we continue... Press & Hold to confirm you are a human (and not a bot). Reference ID 86761290-fd97-11f1-ab7b-b75b7256c51e",
+      "final_url": "https://www.turkishairlines.com/en-us/flights/booking/availability-international/?cId=a3cd7b30-ba8d-4548-aeff-a8184534e23c",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__turkishairlines_11/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "flights__united_13",
+      "site": "united",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "We're sorry, but united.com was unable to complete your request. Please try again later.",
+      "final_url": "https://www.united.com/en/us/fsr/choose-flights?f=ORD&t=GRU&d=2026-12-21&r=2027-01-11&px=1&tt=1&sc=7%2C7&clm=7&st=bestmatches&tqp=R",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/flights__united_13/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "hotels_head__marriott_20",
+      "site": "marriott",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, we can't find the page you requested. You may have received this message because the page you seek is no longer available on Marriott website.",
+      "final_url": "https://www.marriott.com/en-us/hotels/bnagl-gaylord-opryland-resort-and-convention-center/overview/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/hotels_head__marriott_20/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "jobs__apply_apply_1219",
+      "site": "jobs:apply_apply_1219",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "LinkedIn homepage login wall visible ('Bienvenue dans votre communauté professionnelle', 'S'identifier'); the claimed HTTP 429 text is not visible in the screenshots",
+      "final_url": "https://www.linkedin.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/jobs__apply_apply_1219/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "jobs__apply_apply_2473",
+      "site": "jobs:apply_apply_2473",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Votre connexion n'est pas privée — Des pirates informatiques tentent peut-être de voler vos informations sur careers.spectrum.com",
+      "final_url": "https://careers.spectrum.com/search-jobs/customer%20service/Charlotte%2C%20NC",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/jobs__apply_apply_2473/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "jobs__wording_wording_2838",
+      "site": "wording",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "It looks like nothing was found at this location.",
+      "final_url": "https://www.bing.com/search?q=%22ATL+Careers%22+airline+jobs+Atlanta+%22Bachelor%27s%22+%22Airline%22+job+listing+apply",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/jobs__wording_wording_2838/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__amazon_comparison_shopping_297",
+      "site": "amazon",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.homedepot.com/b/Hardware-Mailboxes-Residential-Mailboxes-Parcel-Drop-Boxes/Mailbox/N-5yc1vZc8g4Z1z0le8z\" on this ser",
+      "final_url": "https://www.homedepot.com/b/Hardware-Mailboxes-Residential-Mailboxes-Parcel-Drop-Boxes/Mailbox/N-5yc1vZc8g4Z1z0le8z",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__amazon_comparison_shopping_297/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__amazon_comparison_shopping_456",
+      "site": "amazon",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied — You don't have permission to access \"http://www.homedepot.com/b/Hardware-Chains-Ropes-Rope/N-5yc1vZc2d2\" on this server. Reference #18.8efe1602.1797890319.f99eb31",
+      "final_url": "https://www.homedepot.com/b/Hardware-Chains-Ropes-Rope/N-5yc1vZc2d2",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__amazon_comparison_shopping_456/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__autozone_comparison_shopping_61",
+      "site": "autozone",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "CarParts.com is currently not available in your region. (carparts.com also returned 'Access Denied'); Amazon: 'Check the box to continue.' / 'I am human",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.WlBY3Fvxx1gDMarSZV0BEEeGbqtNCJz9cMryD4FtuLD3-0ay1iDB7jHkNMyaovyTJBCRxfoGIjySQJAKq4puoxueP77k_1dS-zKRd9mG-9aBIT2WQTy6G_j0oAy86v6EtOeFxsI7YS49q3Z34hxe8pHRIF2toeFS5Nwg86YiD9x46GYE-VIZ4bDwO3TRmSOORavx35EcA99ya12EinGegO2LawSGqTlbZnOOS9pE6uabr_r3Ui06dfmXxw6YBfqIbvGnfKvrow",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__autozone_comparison_shopping_61/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__dickssportinggoods_comparison_shopping_28",
+      "site": "dickssportinggoods",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Due to European Union General Data Protection Regulation (GDPR) requirements, our website is currently unavailable in your area.",
+      "final_url": "https://minnesota-vikings-foundation.square.site/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__dickssportinggoods_comparison_shopping_28/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__dickssportinggoods_comparison_shopping_6",
+      "site": "dickssportinggoods",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Amazon: 'Check the box to continue.' with an 'I am human' checkbox (CAPTCHA checkpoint). Dick's: 'Site Unavailable' (agent reports HTTP 451 / GDPR unavailable in your area).",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.8LwxwAiT7I3KIpllmd5Tb2TVXSpqYP2UUBc5LfeYPX9bAf2_f92lni5xPLZMCeuNsLn5W0j9EfhPIebpUY82lICJRWjcg1Fiq193va2NzJBzO1VP_Pvz-BVH8IKPA84BmYhImzJwU9brWoo4q9jgBzvNQPKEOpu1v_JrG7R_-4Pmxd2etHH0pN8f_SKxUf0h5tf9VJDff9hhhJWAwGMMYtNwRopznvd49Pj7LUt_gWiPEXwEZxiMvCI2xrmTe9kqVzirmN40P7iYMCquZQrFT30rpCWzP4Jgj8NTn13l650LtL_JyRH-92KXyWaYSeL6ipvPoCUft6uTxJ-NBKj3G1mGX81BpdGaILsHk3Wl2r6AmG8_is38yrfjm8SMu5S08kV9NfWCljN2ljo68nMypTsAv_X1W2pFWPvT4qRoGWjq0tvEbSV_52GH2fzxQpMN1LmGOw6DprGW7M0llVqqZAyxsTot7sKosSC7Dg7lBCzwa82WCqnhvhVBnWhW4Iw3ffoZaoX5A4Qc_nxaL6IkogZkbw4hthTeQ0wf3_NwuBPzpZLtULkxwQyjLOCf5uzI3hpkpQiw6B3qGZcPA3YhEsF5emXoYFJfNGMmxmoAv0CbAIf6IDpM13emDwJqmQl_rlruFaB9W8Gmy-0D1rUZm-F17ES5iY6O5QmBUyRc4dgunTHLtadeiJn7IDJEhvTWX6RxMxnFgOL0_RH8bjPMSwGeRFtfRD6TLNFBbnl6S80obUpZA8Lsszbgh4QuM9FutgZfgY5JRRmIZkrEYr_FMAzwSLF98flxieF7fl9oQaVy-4ZBBqrZ_Vemh2ps9IUYOPVXgSDXHYvedFcsxk0A9vtNROsTg1c4wo8-WeFIn2CS0-poha5d0M7PWlmif2T15p8XkL4bRa6t8Z15IvoQbA1vXhQ51kXo6915sdhsIml6n2RCwvV-WhSKl7yF2_qitsFVJxjk9zbwPq_VS4a11ADDGFQ1ChPQadNS3A",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__dickssportinggoods_comparison_shopping_6/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__ebay_comparison_shopping_154",
+      "site": "ebay",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Robot or human? Activate and hold the button to confirm that you're human. Thank You! (PRESS & HOLD)",
+      "final_url": "https://www.walmart.com/cart",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__ebay_comparison_shopping_154/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__heb_comparison_shopping_1",
+      "site": "heb",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. I am human",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.__kBoX2zpZ03EdFjQXxRjODCH6nd76xnDa5JVn54nldenh3KsmjTFLz2pDgvxUNn96YPBLo6NgtpQTBqjDpLeDdGhG50ULHy2EP87BC7uBSVup4YpGLf3Z0urBxKch23sqxPtAXBDLJlvNObTIDgel4ugiGagsUjI9qwBtY-OYArmRUKtXgJJJ2qY3LqOAiwcUA3jyFHv_LJB2TbBkVBbwRmwvV281SE_SampbpXgVATZ9-aOW_HFLd0dI4fVGsDarwzQz9Bq0qrxg",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__heb_comparison_shopping_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__homedepot_comparison_shopping_13",
+      "site": "homedepot",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Amazon: 'Check the box to continue.' / 'I am human' checkpoint; Home Depot: 'Access Denied",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.EZZ0cvjvBB7NU4RdGi-CgB__ijPTubD9bsXr_kzcy3mhgSRLy0rk9hjshFkXjl7US3c_bTzyNMRUO5eVSbd0Coj24Ukg6EaKb8sQo7q-yX7FsFQLPC-rYX-96A6fMC6Rcg5wSsYEH2YbUdnADxepqwUnxBPAJF2onOte1qhosS_rpHmbj-ygbkh7va2liyDcnBf3X_VkXIciD-EV832vQo42VSCJpWwO7xz_z6kdKNAcF0qUFJ4JxAtf5Xs",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__homedepot_comparison_shopping_13/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__homedepot_comparison_shopping_18",
+      "site": "homedepot",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.homedepot.com/s/3-way%20coaxial%20cable%20splitter\" on this server. Reference #18.8efe1602.1797890804.f9c1c21",
+      "final_url": "https://www.homedepot.com/s/3-way%20coaxial%20cable%20splitter",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__homedepot_comparison_shopping_18/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__homedepot_comparison_shopping_421",
+      "site": "homedepot",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Home Depot: \"Access Denied - You don't have permission to access \"http://www.homedepot.com/p/Wolverine-3-4-in-x-3-1-3-in-x-10-ft-White-Vinyl-Outside-Corner-Trim-Post-9101701/332623",
+      "final_url": "https://www.homedepot.com/p/Wolverine-3-4-in-x-3-1-3-in-x-10-ft-White-Vinyl-Outside-Corner-Trim-Post-9101701/332623568",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__homedepot_comparison_shopping_421/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__homedepot_comparison_shopping_440",
+      "site": "homedepot",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied",
+      "final_url": "https://www.amazon.com/dp/B00BMWJMZ4?lv=shuf&channelId=520&plpRedirect=mhFallback",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__homedepot_comparison_shopping_440/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__homedepot_comparison_shopping_97",
+      "site": "homedepot",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.homedepot.com/s/4x6x12%20pressure%20treated%20ground%20contact%20southern%20pine%20timber\" on this server. Reference",
+      "final_url": "https://www.homedepot.com/s/4x6x12%20pressure%20treated%20ground%20contact%20southern%20pine%20timber",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__homedepot_comparison_shopping_97/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__kohls_comparison_shopping_1",
+      "site": "kohls",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Kohl's: 'Access Denied' (HTTP 403). Amazon: 'Check the box to continue.' / 'I am human",
+      "final_url": "https://www.amazon.com/s?k=IZOD+Men%27s+Golf+Swing+Flex+Cargo+Short&rh=p_n_pt_nav_size_men_waist%3A2445350011&dc&qid=1797892325&rnid=2445340011&ref=sr_nr_p_n_pt_nav_size_men_waist_6&ds=v1%3A58F43%2FMmekxSc9pXQG1Hop%2F6anCrCPEagc%2FsAkPKwwM",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__kohls_comparison_shopping_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__rockauto_comparison_shopping_4",
+      "site": "rockauto",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://parts.gmparts.com/product/gm-genuine-parts-side-obstacle-detection-control-module-84440529\" on this server.",
+      "final_url": "https://www.gmpartscenter.net/search?search_str=84440529",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__rockauto_comparison_shopping_4/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__sephora_comparison_shopping_8",
+      "site": "sephora",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Macy's search, homepage and featured pages rendered as completely blank white pages (screenshot shows an empty white viewport); no explicit CAPTCHA or error text visible.",
+      "final_url": "https://duckduckgo.com/?q=macys.com+Giorgio+Armani+Men%27s+Acqua+di+Gio+Eau+de+Toilette+Spray+1.6+oz&ia=web",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__sephora_comparison_shopping_8/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__tractorsupply_comparison_shopping_19",
+      "site": "tractorsupply",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied: You don't have permission to access \"http://www.tractorsupply.com/tsc/catalog/stock-tanks-troughs\" on this server. Also Amazon: \"Check the box to continue.\" / \"I am ",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.oH58X6jVq4VPwlAAnU3I1ViOO6HXkqmLoO5ygELkayVAFcm2WRT4BBOw4r7sd5__lfenCTYoCW4kXUHT6L6GedFsSftIg5uqxCIfKi5qq12lisdbDiKatoELw2yDgLu9KfD-okeDQd7VyuS9ZmcugAz0v7IMBd3TVIKIq6mzAb2PkD9qAknbeu6xw2-djO7KHInmkQqk5q4qDHSCaZGb3PiMPrzhAwD9OypEFLQ9CyhFm9GZMArnh8PKKEtE6yX6r2OTzgoOrnM7upKzMLiM4CToO3NkR3_59ovsEMujdfXwu7M7YgfIgt7S8Hg0FWAODNdLxSJLX0s2gJV-4T2pztm_5KFON6s1axcyNWR3krvSz3sUZxa5ZZmuV_cD1aJq-DZKfAHS4P9sImYuH9W9FUR3TwEqI5P3Wzd8NPwpr2YO4ATeZs8VeY2N7K0ZllBfwZRpYJcaDgJtPJaJy5tjgMxbWI6kOZKc-4HrGQIAPY3WAGJJ2Z4lduMWQoYjQ9riPQ2xoh2e81NNx_ILbQiizAa6xTdaH-vzqntgkTI0nyEUtoTBi1tqTAYVdhKRReAeBaBwGdbCqy4dPCfD4016sN24icK_bNfjAthR_pE1mqPfM_pi83TdPXqGBf-sM7sGVtKGx8uu8uYDWkaxq8ZaJE50BLhw4u9Pgm3UTSnTqFokaKt5BaOjZHIDGc3VIIdS1eGA4ufQ-QTnUjB1RTpAYKdHQhlj-4Q9Foo20INcIw",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__tractorsupply_comparison_shopping_19/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__walmart_comparison_shopping_22",
+      "site": "walmart",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied (homedepot.com/s/top%20soil returned an anti-bot block page, per the agent's trace; no screenshot of it was attached)",
+      "final_url": "https://www.walmart.com/search?q=top+soil+bulk",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__walmart_comparison_shopping_22/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__walmart_comparison_shopping_245",
+      "site": "walmart",
+      "category": "amazon_checkpoint",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue",
+      "final_url": "https://www.walmart.com/search?q=Athletic+Works+2-Pack+Sports+Whistles",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__walmart_comparison_shopping_245/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__walmart_comparison_shopping_270",
+      "site": "walmart",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Amazon 'I am human' checkpoint page (https://www.amazon.com/checkpoint/continue) after clicking the product, per the agent's report; Walmart product link click redirected to https:",
+      "final_url": "https://www.walmart.com/search?q=Pro+Lift+lawn+mower+jack",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__walmart_comparison_shopping_270/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "price_comparison__walmart_comparison_shopping_375",
+      "site": "walmart",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Robot or human? Activate and hold the button to confirm that you're human. Thank You! (PRESS & HOLD) at walmart.com/blocked",
+      "final_url": "https://www.walmart.com/blocked?url=L3NlYXJjaD9xPVdhZGRsZStidW1wZXIrY2FyK3RvZGRsZXI=&uuid=7956b390-fd8c-11f1-8e7a-530e6fb2c23c&vid=695b08e0-fd8c-11f1-9301-02b4c746df48&g=b",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/price_comparison__walmart_comparison_shopping_375/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "realestate_complex__buy_other_lafayette__co_19861",
+      "site": "buy",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Let's confirm you are human; Not available in your region – realtor.com®",
+      "final_url": "https://www.homes.com/lafayette-co/condos-for-sale/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/realestate_complex__buy_other_lafayette__co_19861/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "realestate_complex__buy_other_minnesota_2733",
+      "site": "buy",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Realtor.com: 'Not available in your region'; Redfin: 'Let's confirm you are human",
+      "final_url": "https://www.zillow.com/mn/?searchQueryState=%7B%22pagination%22%3A%7B%7D%2C%22isMapVisible%22%3Atrue%2C%22mapBounds%22%3A%7B%22west%22%3A-98.3271108125%2C%22east%22%3A-88.3954701875%2C%22south%22%3A42.4319833588676%2C%22north%22%3A50.32478386328946%7D%2C%22regionSelection%22%3A%5B%7B%22regionId%22%3A31%2C%22regionType%22%3A2%7D%5D%2C%22filterState%22%3A%7B%22sort%22%3A%7B%22value%22%3A%22globalrelevanceex%22%7D%2C%22lot%22%3A%7B%22min%22%3A21780%2C%22max%22%3Anull%2C%22units%22%3Anull%7D%2C%22att%22%3A%7B%22value%22%3A%22farm%2C%20central%20air%2C%20move-in%20ready%2C%20price%20reduced%22%7D%7D%2C%22isListVisible%22%3Atrue%2C%22mapZoom%22%3A6%2C%22usersSearchTerm%22%3A%22MN%22%7D",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/realestate_complex__buy_other_minnesota_2733/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "restaurants_tail__restaurants_6",
+      "site": "restaurants",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Verifying the device... The requested content will be available after verification.",
+      "final_url": "https://www.yelp.com/search?find_desc=Soul+Food&find_loc=Towaco%2C+NJ&dd_referrer=",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/restaurants_tail__restaurants_6/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "restaurants_tail__rockawave_1",
+      "site": "rockawave",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "The Wave page showed 'Solve this puzzle to prove you are human. Select the letters in order to spell EVENTS with your pointer.'; Yelp also returned an anti-bot block.",
+      "final_url": "https://www.rockawave.com/articles/the-rockaway-bar-scene-a-retrospective/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/restaurants_tail__rockawave_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "restaurants_tail__sawasdeethaicuisine-asheville_1",
+      "site": "sawasdeethaicuisine-asheville",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked — You are unable to access sawasdeethaicuisine-asheville.com",
+      "final_url": "https://www.opentable.com/s?term=Sawasdee%20Thai%20Asheville&corrid=b95cb45f-500b-44d2-96de-71f94c0538ae&intentModifiedTerm=sawasdee%20thai&metroId=99&latitude=35.5776543&longitude=-82.5437307&originalTerm=Sawasdee%20Thai%20Asheville&pinnedRid=1018858&queryUnderstandingType=location&showMap=true&sortBy=web_conversion",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/restaurants_tail__sawasdeethaicuisine-asheville_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__amazon_1230",
+      "site": "amazon",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. / I am human (amazon.com/checkpoint/continue)",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.3bmEBm9eZFfmrfv-HERJzi6oXjN-A8PTAFYycFa_Xqybxa-5_psyNhERLc8u9HfdoOVBjCQwTbIYLIaqBbArWWhT6I6TekdPBE3dfhV6Eg2zGI7yI5DsCLEqSO1pDdvl1P1ItyW5c94BP7oKy64VAev8q061mTWdNBUa2i8X80v0vZzej_bjgU7W-4LPKyL85NPs-PbnACX37P0Ab8nfryT-Ey0bzgcdpAfIwcCZaeqroFfkzywQ7o8KP8Tm_a6LsCpnCw3Mf5aBPcj41ptHsRLRPzlBvN53qi02rY6phleM1h-xRklV9uYl56A69nGibDA8Q87WAh__6If0mDKzAdY1MayP8te_t9pwHxMh08siuemk3aByfi5OjbvHLJX-EBh33pnzkp4gEkJfjZUiZSDt9UL8AmjSfZyMVhyASmudm5vDCWy5TnxPGgXJxhRy26NZZwu1-F2Tmu-n-MTaQpiZ46NuvxD47x4A_PDP8eXZA316uebX7APrJG0yc2FMEuJpWUjMeW8pHqoiPjA_KWTX8Ms-bSkYp5nHJBxqc_-8YhMEHiluuzCtXsPCbS1XmC5c8OY4wB6KRr-inUkIXGG8NzXRoNV-mr2-dt-TBxz8Nwmt0pp3br0tQJnLxE_rsIhRD8QhwUsi3cR3hmfPfmhGqbVBE-kkqA",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__amazon_1230/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__amazon_1934",
+      "site": "amazon",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. — I am human (Amazon checkpoint with 'Continue shopping' button)",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.skMYKI6DE2Ddu4kUNxsMt57FHQUWvZlc1NwSpSrGiVTyjuiBtXqYKTNv9lSabMcjoUX07FaPqmWO_3ogK97sUQfeKDtCKNPVlDssVCGFAaSrVOwYkeHXVbLQjNM-cUk_b4uQUyfsDE74dsApUSpHZbAGvQ2lhGy_MGZ3rfcMTpHeC_-_vI2lR_7UgYW0_ZI32G8hl2oe_E94sCLrjCRJy3rGSrT8WAlvZf_dvfC21l8SlHWVdp3BnORWxvEqLBQc3cMD9cp4yg",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__amazon_1934/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__amazon_9969",
+      "site": "amazon",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. I am human",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.Nvsz5wS4irJ7VoVZprN0FYMQDAqFtuILlLunoNVCvjRmbmF8SkPsoSLO0Jj95UtNT3oO3qQMLlc44MBXka9R23QoCzhINGNmT0zeazEfxIJ51O1IeBH9n9ZR8RDRr9j513iTFIWfHr2fDZDrRHPX6K5OhNkxECLq2w_8pwcyT_J1YynL_SXPsdK2MgJ5pDF4QtWJmRX7JB5sNMYDnx44j3U-6PsoQSSwY8Qh8xbwNwtRCQBws10N7kD7Z8BexDl45t1e3H8r",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__amazon_9969/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__hobbylobby_299",
+      "site": "hobbylobby",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "ACCESS DENIED - ERROR 16 - Access Denied — HobbyLobby.com cannot be accessed from this area. This request was blocked by our security service (Powered by imperva)",
+      "final_url": "https://www.hobbylobby.com/search?q=metal+cake+stand",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__hobbylobby_299/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__hobbylobby_351",
+      "site": "hobbylobby",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied — HobbyLobby.com cannot be accessed from this area (ERROR 16). This request was blocked by our security service. Incident ID: 969000610001351368-2069899422273397",
+      "final_url": "https://www.hobbylobby.com/search?q=1/4%20inch%20square%20hardwood%20dowels",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__hobbylobby_351/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__homedepot_7304",
+      "site": "homedepot",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.homedepot.com/s/dewalt%20atomic%20sawzall\" on this server. Reference #18.8efe1602.1797890923.f9ca696",
+      "final_url": "https://www.homedepot.com/s/dewalt%20atomic%20sawzall",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__homedepot_7304/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__kohls_7716",
+      "site": "kohls",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.kohls.com/search.jsp?\" on this server. Reference #18.61690317.1797892342.37ed443f",
+      "final_url": "https://www.kohls.com/search.jsp?search=starter+pittsburgh+steelers+hoodie",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__kohls_7716/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__kohls_8946",
+      "site": "kohls",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.kohls.com/search.jsp?\" on this server. Reference #18.53690317.1797892348.6ce2b61b",
+      "final_url": "https://www.kohls.com/search.jsp?search=pink+skechers+girls+slip-on+shoes+size+13",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__kohls_8946/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__lowes_8758",
+      "site": "lowes",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.lowes.com/search?\" on this server. Reference #18.dc6bd117.1797891847.c8418705",
+      "final_url": "https://www.lowes.com/search?searchTerm=cotoneaster",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__lowes_8758/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__michaels_2250",
+      "site": "michaels",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Access Denied - You don't have permission to access \"http://www.michaels.com/search?\" on this server. Reference #18.fa79cc17.1797895974.bd52fb7",
+      "final_url": "https://www.michaels.com/search?q=baby+fabric+half+yard",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__michaels_2250/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__potterybarn_1237",
+      "site": "potterybarn",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Pottery Barn: 403 - Restricted Access — \"Sorry, due to website restrictions we are unable to display the requested page.",
+      "final_url": "https://www.potterybarn.com/search/results.html?words=drop+leaf+dining+table",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__potterybarn_1237/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__potterybarn_7344",
+      "site": "potterybarn",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, due to website restrictions we are unable to display the requested page. (Pottery Barn: 403 - Restricted Access)",
+      "final_url": "https://www.potterybarn.com/search/results.html?words=chesterfield+sectional",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__potterybarn_7344/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__publix_2256",
+      "site": "publix",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Currently, we are unable to service customers outside of the United States, and our site is not fully available internationally.",
+      "final_url": "https://www.publix.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__publix_2256/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__publix_3096",
+      "site": "publix",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Currently, we are unable to service customers outside of the United States, and our site is not fully available internationally.",
+      "final_url": "https://www.publix.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__publix_3096/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__publix_4839",
+      "site": "publix",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Currently, we are unable to service customers outside of the United States, and our site is not fully available internationally.",
+      "final_url": "https://www.publix.com/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__publix_4839/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__underarmour_3963",
+      "site": "underarmour",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Enter the characters seen in the image below: (Under Armour 'Client Challenge' CAPTCHA page with Answer field and Submit button)",
+      "final_url": "https://www.underarmour.com/en-us/search/?q=kids+lunch+box",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__underarmour_3963/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__underarmour_6889",
+      "site": "underarmour",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Enter the characters seen in the image below: (Client Challenge CAPTCHA page on underarmour.com)",
+      "final_url": "https://www.underarmour.com/en-us/search/?q=Project+Rock+BSR",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__underarmour_6889/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__underarmour_7483",
+      "site": "underarmour",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Client Challenge: 'Enter the characters seen in the image below:' (image CAPTCHA with Answer field and Submit button) on underarmour.com/en-us/search/?q=mens+beanie",
+      "final_url": "https://www.underarmour.com/en-us/search/?q=mens+beanie",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__underarmour_7483/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__underarmour_784",
+      "site": "underarmour",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Enter the characters seen in the image below: (Under Armour 'Client Challenge' CAPTCHA page with Answer field and Submit button)",
+      "final_url": "https://www.underarmour.com/en-us/search/?q=Men%27s%20UA%20Base%204%20long%20sleeve",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__underarmour_784/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__westelm_19",
+      "site": "westelm",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, due to website restrictions we are unable to display the requested page.",
+      "final_url": "https://www.westelm.com/search/results.html?words=gemini+bed",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__westelm_19/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__westelm_7538",
+      "site": "westelm",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "West Elm: 403 - Restricted Access — \"Sorry, due to website restrictions we are unable to display the requested page.",
+      "final_url": "https://www.westelm.com/search/results.html?words=green%20rug%208x10",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__westelm_7538/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__wholefoodsmarket_4455",
+      "site": "wholefoodsmarket",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Amazon checkpoint page: 'Check the box to continue.' with an 'I am human' checkbox and a disabled 'Continue shopping' button",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.EDl5V1BDLpg7g32CgYLPnQAnITb5DclzfOm93-_cUsfhQuPWg8-xtJ0RgtWdzR2LfLyzJgv7oSt3mftsDALBZkVPyPMHDwOcULXSneh5-CyzLXA9P2CW-USCcfX9OEtzXDEG_bT1jpwyf61AqMrivxrt6sZhCq4XJxDPBNijDNXG3utZrNA9z2da7IP13MlA6lxOnYbeVKuaq-UQXmrKesltw3aaFre1DBHSKrtnbkZDtSXUNw0hvEn5LT2J1GyrhmtsjJi7OTW0LR0bjbxSRsmQiHEdSHlilRcl-79WW0BF_6MbKn01vUFLleaO7dI7aY65tRcez77xvRfh7isFN25TonITfolQLK3DxJd-kFmmUrFD6gzrMpxvbVC_o_61LNY7N91wAUmGJ3yVEE2S6BL6rsJcE7RQ6yHcDdNU7RQgqMce-ttC6FJe3YA_fIky38dCD6bkGgG65Im-yR5uc2po3uJeNI17wGGNXX8ih1CyOCTS6vlzC-rBOiBSBad7FPIqHgf0b9tV58r49RghtmME64b4zYJBHUVJacyYw75PiXqmRZmRvB4N5-7BKZcu-AxCwJRP7rdOWqTtzUvRUMZeGt0NdjvLRxSesQy8c4mB4IpuTzlnYpu4ifY3RB-lIC7lbxoo45SB8wiUd3co4AHGRwvWdIKKhUPdriWyqqZ97g",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__wholefoodsmarket_4455/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_head__wholefoodsmarket_5324",
+      "site": "wholefoodsmarket",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. [ ] I am human (Continue shopping) at amazon.com/checkpoint/continue",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.DbDYxPVm0A-TLE_F4Rk2vPFj5leL3ZWtiyuymCv0PlLnsBQTE9noQ56e8q4rYa8gYHgxRbE4E3euQiaiOml8uJJk-QF2TGsafyzqYpEvzGJHoHYUvlaYvYujkTa1t5NmLTocwNQHBL0jBNHHob76nOwBytHSHb9jqWYuD-sgxmMuxppDmOuGoUTTzHsKPhhP6xZ8SILi2TGrMx7u6BvEWXKHbZ4chpDcx0_yjbsxE5c4sQ5yis4Xip1Qd4J-HccNO5-mNq_0i_Q59FECizrHzrfcpVFcdPuQ4pgZW1wQDAhNMCsPJoMCMKLJ8Da4tNM-QIo98_iRIddL26hg3BExa4_vDzBvYTrDf2UGtS5uW0bjeuB-F0j-6ZG6QEO5YrZ158DBtD67HkKZ9JGSberXjY69G54yidh_fEUwfe41v7cLemAunzVpCz96QCSN0Pr8mCZ0XP1UTNfPfcQxP0BlZCqbgaOeTg8mieI8yDuldsqbDQE7drRbJ2D-6kJLm6on_-M4x5rBu_Hf6rVLFt2kdw0I6v4JjNXh3gM-kwLyCGqM_K1QxaXvaeofzIDG8U-JKTm5H7h1FdrRqJx1OCgyFOpm8kwGtz1TcamEvlDhFO_JYyUR6ygMK4mEts70RsVldixcqZb7RJ9oLJxZ321gSLy9qAKWN31W8GYfMRDO5wfa9aAf_X6GBbmWmvScqqzzlF5u-3bA9Nr7tpTCn-xCIzXbu56D9fa0rS199M3g13VlGV1thr3z-UVwS-4wqr4UQkgBhym_DtG-2Q_c5QfnNXSflrh5",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_head__wholefoodsmarket_5324/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_lists_tail__acrylux_1",
+      "site": "acrylux",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. I am human",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1.E5xC1_cKB2rA8_pv2Q7gBWd6XGXv0XpQjjktgfLKi3LxpKnnooU7izaHvl6vjpaHbgdPxg-lGjDX5miy7-czYxN4-QSrvTSkHPwdyk-9VPWVrppTbjjb9vis_MDblvNmmlWU3loFyoFg5fewbjhy2QOdfO9f-ux-gBhZkOfyM4x3DJTuHhEHXREZb_04qDb8KYqUWQbOByZgPbIjLEocnT1XRHMIfrvCMxcZ6JmbJfCh6s21rmkLPl1e9EOd1UcTwOgH6Aka",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_lists_tail__acrylux_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_lists_tail__extremerate_3",
+      "site": "extremerate",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Amazon.com: 'Check the box to continue.' / 'I am human' checkbox page",
+      "final_url": "https://www.playvital.com/products/2-pack-transparent-clear-hd-saver-protector-film-tempered-glass-screen-protector-for-nintendo-switch-anti-scratch-anti-fingerprint-shatterproof-bubble-free-nspj0710?_pos=2&_sid=00663c10f&_ss=r",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_lists_tail__extremerate_3/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_lists_tail__frederickbuechner_1",
+      "site": "frederickbuechner",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Check the box to continue. / I am human / Continue shopping (Amazon checkpoint at amazon.com/checkpoint/continue)",
+      "final_url": "https://www.amazon.com/checkpoint/continue?token=v1._Nuc2miiZ4avTkgxeoaD7DeRFkMQMSEmSqCWtJTqnCYcZ-LVp12q4YaK8kqUOfssCGgEReheXFgMASEdIj0YpRM6vWmtNGnBY0XgAifS0w57Uv22h9bVcaXZRctAkNzVN8MS2C-W0PmamVJpVz7nXgkJRj3tFNvctvVdpQjwry2G7fNn6Ev5oO1a3NrwDrQW40eHgm5J-Sd23aDjyt2N5Zx7VXtBD_--sQQlJQPvrCocUbuhGYIh-S1oL1tG7_yqlpoU",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_lists_tail__frederickbuechner_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_lists_tail__mcfeelys_2",
+      "site": "mcfeelys",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked — You are unable to access mcfeelys.com",
+      "final_url": "https://www.mcfeelys.com/search?q=1/4-20%20t-nut",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_lists_tail__mcfeelys_2/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "shopping_lists_tail__rvusa_11",
+      "site": "rvusa",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked. You are unable to access rvusa.com (Cloudflare \"Attention Required!\")",
+      "final_url": "https://www.rvusa.com/rv-guide/aliner-evolution",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/shopping_lists_tail__rvusa_11/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__alltrails_find_206",
+      "site": "alltrails",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Verifying the device... The requested content will be available after verification. (later screenshot: 404 We've reached the end of the trail. The page you're looking for either do",
+      "final_url": "https://www.alltrails.com/trail/us/arizona/petrified-forest-loop-trail",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__alltrails_find_206/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__alltrails_find_223",
+      "site": "alltrails",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "AllTrails returned a 403 anti-bot check (reported by the agent); Outdooractive and pendletonor.gov walking-trails pages returned 404 errors (screenshots show a blank City of Pendle",
+      "final_url": "https://www.traillink.com/trail/pendleton-river-parkway/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__alltrails_find_223/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__alltrails_find_243",
+      "site": "alltrails",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "AllTrails returned an anti-bot block (HTTP 403), per the agent's report; the screenshots do not show the block text.",
+      "final_url": "https://www.bing.com/search?q=Creekside+Terrace+Trailhead+Salinas+top+rated+trail+length+difficulty+rating",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__alltrails_find_243/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__alltrails_find_282",
+      "site": "alltrails",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Verifying the device... The requested content will be available after verification.",
+      "final_url": "https://www.bing.com/search?q=alltrails+Pike+National+Forest+top+trails+Devil%27s+Head+Trail+Mount+Herman+Waldo+Canyon+reviews",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__alltrails_find_282/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__eventbrite_tickets_book_136",
+      "site": "eventbrite",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "403 Forbidden - Code: AccessDenied - Message: Access Denied (edgarallanpoebar.com/tickets/)",
+      "final_url": "https://edgarallanpoebar.com/tickets/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__eventbrite_tickets_book_136/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__eventbrite_tickets_book_37",
+      "site": "eventbrite",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Viator: 'Verifying the device... The requested content will be available after verification.",
+      "final_url": "https://www.getyourguide.com/s/?q=Winter%20Haven",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__eventbrite_tickets_book_37/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__eventbrite_tickets_book_92",
+      "site": "eventbrite",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "502 - Web server received an invalid response while acting as a gateway or proxy server.",
+      "final_url": "https://www.bing.com/search?q=Coppell+TX+turkey+trot+2027+runsignup+OR+raceroster+OR+active",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__eventbrite_tickets_book_92/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__tiqets_tickets_book_4",
+      "site": "tiqets",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Ce site est inaccessible — www.museudoazulejo.gov.pt a mis fin à la connexion de manière inattendue. ERR_CONNECTION_CLOSED",
+      "final_url": "https://museusemonumentos.pt/pt/museus-e-monumentos/museu-nacional-do-azulejo",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__tiqets_tickets_book_4/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__tiqets_tickets_book_5",
+      "site": "tiqets",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "403 - Forbidden: Access is denied. You do not have permission to view this directory or page using the credentials that you supplied.",
+      "final_url": "https://www.google.com/search?q=Odeon+of+Herodes+Atticus+visit+ticket+official+hhticket&sei=M6opa_e4C7L3kdUP1LXUwAk",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__tiqets_tickets_book_5/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__tripadvisor_plan_a_trip_118",
+      "site": "tripadvisor",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "You're almost done - To complete your ticket purchase, sign in. (Create account / Sign In)",
+      "final_url": "https://entradasba.buenosaires.gob.ar/visitas/124",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__tripadvisor_plan_a_trip_118/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__tripadvisor_plan_a_trip_226",
+      "site": "tripadvisor",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "TripAdvisor returned an anti-bot HTTP 403 error, according to the agent's final answer; no screenshot shows it.",
+      "final_url": "https://www.lonelyplanet.com/destinations/philippines/palawan",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__tripadvisor_plan_a_trip_226/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__tripadvisor_question_answering_185",
+      "site": "tripadvisor",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sign in",
+      "final_url": "https://www.tripadvisor.in/UserReview",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__tripadvisor_question_answering_185/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "things_to_do__tripadvisor_question_answering_278",
+      "site": "tripadvisor",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Ce site est inaccessible — Vérifiez si l'adresse tickets.dmns.org est correcte. DNS_PROBE_FINISHED_NXDOMAIN",
+      "final_url": "https://tickets.dmns.org/events/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/things_to_do__tripadvisor_question_answering_278/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__anaheim_citation_3",
+      "site": "anaheim",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Just a moment... (Cloudflare 'Verify you are human' check on anaheim.net/164/Traffic-Citations); Page not found - 'The requested page could not be found.' on ocgov.com",
+      "final_url": "https://www.ocgov.com/residents/law-justice/traffic-tickets",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__anaheim_citation_3/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__azfamily_citation_1",
+      "site": "azfamily",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked — You are unable to access citepayusa.com",
+      "final_url": "https://mobile.citepayusa.com/?agency=ParadiseMuniAZ",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__azfamily_citation_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__confirmtkt_transportation_1",
+      "site": "confirmtkt",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "ConfirmTkt date picker shows February 2027 with 23–28 greyed out and the '›' next-month arrow disabled (the agent's trace reports '[BLOCKED: @83 \"›\" is disabled]'); the requested d",
+      "final_url": "https://www.confirmtkt.com/rbooking/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__confirmtkt_transportation_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__fandango_movie_87",
+      "site": "fandango",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, Fandango is not available outside the United States.",
+      "final_url": "https://www.fandango.com/region-error",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__fandango_movie_87/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__flyontario_transportation_1",
+      "site": "flyontario",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "is verifying your browser...",
+      "final_url": "https://www.jetblue.com/booking/flights?adults=1&children=0&infants=0&from=ONT&to=JFK&depart=2027-06-06&isMultiCity=false&noOfRoute=1&roundTripFaresFlag=false&sharedMarket=false&usePoints=false",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__flyontario_transportation_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__morgancountyutah.gov_citation_1",
+      "site": "morgancountyutah.gov",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "apps.utcourts.gov a mis trop de temps à répondre. ERR_CONNECTION_TIMED_OUT (Ce site est inaccessible)",
+      "final_url": "https://apps.utcourts.gov/",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__morgancountyutah_gov_citation_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__plandisney.disney.go_theme_park_6",
+      "site": "plandisney.disney.go",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Let us know you're human (no robots allowed) — PRESS & HOLD (samsclub.com/are-you-human)",
+      "final_url": "https://www.samsclub.com/are-you-human?url=L2NwLzMwMDAxNzc2P21pZD0yMDI1X3NlcnZpY2VzX2hwX21lbnU=&uuid=704444c0-fd96-11f1-b309-ad5c65947f77&vid=6ca1ddc9-fd96-11f1-a631-18a83f66772a&g=b",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__plandisney_disney_go_theme_park_6/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__regmovies_movie_58",
+      "site": "regmovies",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Sorry, you have been blocked. You are unable to access regmovies.com (Attention Required! | Cloudflare)",
+      "final_url": "https://www.regmovies.com/theatres",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__regmovies_movie_58/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__romehacks_music_event_1",
+      "site": "romehacks",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "Performing security verification - This website uses a security service to protect against malicious bots. This page is displayed while the website verifies you are not a bot. [Ver",
+      "final_url": "https://tickets.museivaticani.va/home",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__romehacks_music_event_1/final.png",
+      "screenshot_exists_locally": true
+    },
+    {
+      "id": "ticketing__tripadvisor_other_event_5",
+      "site": "tripadvisor",
+      "category": "judge_verified_antibot_or_dead",
+      "signal_source": "judge_visual",
+      "matched_evidence": "503 Service Unavailable - Please visit status.squarespace.com for updates",
+      "final_url": "https://www.missouriscave.com/plan-your-visit",
+      "screenshot": "benchmarks/webtailbench/results/official_wtb609_v6_pure_v12/screenshots/cyclade_mcp/ticketing__tripadvisor_other_event_5/final.png",
+      "screenshot_exists_locally": true
+    }
+  ]
+}

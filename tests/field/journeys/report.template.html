@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Cyclade • Journal de navigation</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#122943;background:#f4f6fa;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{max-width:1170px;margin:auto;padding:0 28px}
+header{background:#112840;color:#fff;padding:26px 0 42px}
+.brand, .spread{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{font-size:12px;letter-spacing:1.75px;font-weight:650;color:#a6e8df}.mark{font-size:20px;letter-spacing:.5px;color:white}
+.mark:before{content:'';display:inline-block;width:16px;height:16px;border:4px solid #65dfc3;border-right-color:transparent;border-radius:50%;vertical-align:-4px;margin-right:10px;transform:rotate(-30deg)}
+h1{font-size:clamp(29px,4vw,47px);letter-spacing:-.043em;font-weight:650;line-height:1.1;margin:31px 0 10px}
+h2{font-size:22px;letter-spacing:-.5px;margin:0}p{margin:7px 0}header p{color:#d5e0ee}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:-22px}
+.card,.box,details.method{border-radius:13px;border:1px solid #dfe6ef;background:white}
+button,select,input{font:inherit;color:inherit;background:white;border:1px solid #cad4e0;border-radius:8px;padding:9px 14px;min-width:0}
+button,summary,select{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+button:not(:disabled):hover,summary:hover{background:#eff6fc}button:focus-visible,select:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #3381e5;outline-offset:3px}
+.card{text-align:left;padding:17px 19px}.card[aria-pressed=true]{border-color:#2776b2;box-shadow:0 0 0 2px #2776b2 inset}
+.card small{display:block;color:#546476;font-size:13px}.card strong{display:block;font-size:34px;line-height:1.3}
+.passed{--tone:#10745d;--tint:#e1f5ee}.partial{--tone:#8a550e;--tint:#fff1d7}.blocked{--tone:#9b424b;--tint:#fceced}.pilot,.inconsistent{--tone:#575488;--tint:#f0edfc}
+.card strong,.tag{color:var(--tone)}.tag{background:var(--tint);display:inline-block;padding:3px 9px;border-radius:7px;font-size:13px;font-weight:620;justify-self:start}
+.box,details.method{margin:20px 0;padding:20px}.muted,.why,footer{color:#52657a;font-size:14px}
+#rate{display:flex;border-radius:6px;overflow:hidden;height:11px;margin:11px 0 13px}#rate span{background:var(--tone)}
+.method summary{font-weight:620}.method p{max-width:90ch}.method[open] summary{margin-bottom:13px}
+#groups{display:grid;grid-template-columns:repeat(3,1fr);gap:7px 23px;margin-top:12px}.group{border:0;text-align:left;background:#f5f8fc;font-size:14px;padding:8px}
+.group b{float:right}progress{display:block;width:100%;height:8px;accent-color:#137b69;margin-top:5px}
+.controls{display:grid;gap:10px;grid-template-columns:1.2fr 1fr 1fr 1fr;align-items:end;margin:17px 0 10px}
+label{color:#41536a;font-size:13px;font-weight:550}select,input{display:block;width:100%;margin-top:5px;font-weight:400;font-size:14px;padding:10px}
+#results summary,.heads{display:grid;grid-template-columns:1.5fr .85fr 1fr .46fr .42fr;align-items:center;gap:8px;list-style:none;padding:14px 6px}
+#results summary::-webkit-details-marker{display:none}.heads{font-size:12px;text-transform:uppercase;letter-spacing:.75px;color:#51647c;border-bottom:1px solid #dfe6ee}
+#results details{border-bottom:1px solid #e4e9f0}#results details[open] summary{background:#f1f5fb}
+.host{overflow-wrap:anywhere;font-weight:630}.host:before{content:'＋';color:#4273a7;margin-right:8px}details[open] .host:before{content:'−'}
+.extra{padding:9px 16px 14px;background:#f7f9fc;overflow-wrap:anywhere}ol{margin:10px 0;padding-left:28px}
+li{padding:6px 0;border-top:1px solid #e0e6ef;font-size:14px}li small{display:block;color:#556b83;overflow-wrap:anywhere}
+a{color:inherit}.pager{margin-top:16px}footer{margin:20px 0 32px}.right{text-align:right}
+@media(max-width:850px){.controls,#groups{grid-template-columns:repeat(2,minmax(0,1fr))}.cards{grid-template-columns:1fr 1fr}
+#results summary{grid-template-columns:1fr auto;gap:6px}.heads,#results .right{display:none}.why{grid-column:1/-1}}
+@media(max-width:570px){main,header>div{padding:0 14px}.box,details.method,.card{padding:13px}.card{font-size:14px}.card strong{font-size:27px}.tag{padding:3px 6px}#groups{grid-template-columns:1fr}.extra{padding:7px}li{font-size:13px}.why{font-size:13px}.controls{grid-template-columns:1fr}.brand{font-size:11px}}
+</style></head>
+<body><header><div><div class="brand"><span class="mark">Cyclade</span><span id="date"></span></div>
+<h1>Journal de navigation</h1><p id="subtitle"></p></div></header>
+<main><section class="cards" id="cards" aria-label="Filtrer par résultat"></section>
+<section class="box"><div class="spread"><h2>Par domaine d’usage</h2><span class="muted">Parcours vérifiés / tentatives</span></div><div id="rate"></div><div id="groups"></div></section>
+<details class="method"><summary>Comment lire les résultats</summary>
+<p>Chaque hôte compte une fois, avec et sans le préfixe www. Plusieurs hôtes peuvent appartenir à la même organisation. Les scénarios ont été choisis à la main. Le taux de réussite ne mesure donc pas la fiabilité sur tout le Web.</p>
+<p>Un parcours vérifié nécessite au moins 12 transitions réussies, ouverture comprise. Une transition change le chemin, la largeur ou la position de défilement arrondie à la dizaine de pixels. Les attentes ne comptent pas. Chaque parcours revient à son point de départ.</p>
+<p>Le scénario sur deux écrans ouvre deux rubriques et retrouve leurs extraits à 390 pixels. Le scénario à trois pages vérifie de nouveau le dernier extrait après rechargement. Les empreintes de texte normalisé permettent de comparer les observations sans conserver les pages. Elles ne prouvent pas à elles seules la pertinence métier.</p>
+<p>Le classement hybride utilise les représentations sémantiques locales et les scores du modèle. La sélection par règles utilise les mots et la structure. Les deux modes utilisent Cyclade-1 et la vue 1D. Les sites diffèrent entre les deux groupes. Les missions guidées directement par IA et les relectures WebMCP sont comptées séparément dans le bilan.</p>
+<p>Un arrêt de précaution peut signaler une superposition, une restriction d’accès ou une sortie du périmètre. Certaines superpositions peuvent être bénignes. Un parcours partiel a échoué à au moins un contrôle. Les réussites du pilote manquent de preuves intermédiaires et sont isolées du total vérifié.</p></details>
+<section class="box"><div class="spread"><h2>Explorer les sites</h2><button id="reset">Tout afficher</button></div>
+<div class="controls"><label>Site ou titre<input id="search" type="search" placeholder="Rechercher un site"></label>
+<label>Domaine<select id="group"><option value="">Tous les domaines</option></select></label>
+<label>Choix des liens<select id="mode"><option value="">Les deux méthodes</option><option value="rank">Classement hybride</option><option value="rules">Règles</option></select></label>
+<label>Motif d’arrêt<select id="stop"><option value="">Tous les motifs</option></select></label></div>
+<p id="count" class="muted" role="status"></p><div class="heads"><span>Site</span><span>Résultat</span><span>Contrôle</span><span class="right">Transitions</span><span class="right">Durée</span></div>
+<div id="results"></div><div class="spread pager"><button id="prev">Précédent</button><span id="page"></span><button id="next">Suivant</button></div></section>
+<footer>Lecture locale • Les chemins affichés sont sans paramètres. Les données de cette campagne ont été recueillies au fil des corrections.</footer></main>
+<script type="application/json" id="payload">/*DATA*/</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const {rows,summary:s}=JSON.parse($('payload').textContent);
+const statuses={passed:'Vérifiés',blocked:'Arrêts de précaution',partial:'Partiels',pilot:'Pilote',inconsistent:'À revoir'};
+const tags={passed:'Vérifié',blocked:'Arrêt',partial:'Partiel',pilot:'Pilote',inconsistent:'À revoir'};
+const groups={public:'Services publics',tools:'Logiciels',culture:'Culture',academy:'Universités',infrastructure:'Infrastructure','open-web':'Web et standards',reading:'Livres et presse',engineering:'Systèmes','data-science':'Science des données',creative:'Création',reference:'Documentation',mapping:'Cartographie'};
+const stops={overlay:'Superposition détectée',challenge:'Restriction détectée',outside_origin:'Hors du site prévu',no_matching_link:'Lien adapté absent',too_short:'Parcours trop court',no_new_page:'Page inchangée',exception:'Exception technique',no_content_witness:'Extrait absent',new_tab:'Nouvel onglet',empty:'Vue insuffisante',unexpected_redirect:'Redirection inattendue',missing_mobile_witness:'Extrait absent sur mobile',missing_after_reload:'Extrait perdu au rechargement'};
+const operations={goto:'Ouverture',scroll:'Défilement',back:'Retour',forward:'Page suivante',find:'Recherche',viewport:'Changement de largeur',click:'Clic',reload:'Rechargement',settle:'Attente'};
+const nf=n=>n.toLocaleString('fr-FR');
+const pct=(n,total)=> (100*n/total).toLocaleString('fr-FR',{maximumFractionDigits:1})+' %';
+const node=(tag,text,cls)=>{const a=document.createElement(tag);if(text!=null)a.textContent=text;if(cls)a.className=cls;return a};
+const label=k=>stops[k]||k?.replace('http_','HTTP ');
+const kind=r=>r.kind==='mobile'?'Deux écrans':'Trois pages';
+const method=r=>r.mode==='rank'?'Classement hybride':'Règles';
+const sorted=[...rows].sort((a,b)=>a.host.localeCompare(b.host));
+let state='',page=0;const limit=20;
+$('date').textContent='CYCLADE-1 / 1D   •   '+new Date(Math.min(...rows.map(r=>Date.parse(r.start)))).toLocaleDateString('fr-FR',{timeZone:'Europe/Paris',day:'numeric',month:'long',year:'numeric'});
+$('subtitle').textContent=nf(s.total)+' hôtes ciblés   ·   '+nf(s.steps)+' observations   ·   '+nf(s.entry200)+' réponses HTTP 200 à l’ouverture';
+for(const [key,name] of Object.entries(statuses)){
+ const n=s[key];if(!n)continue;
+ const b=node('button',null,'card '+key);b.dataset.key=key;
+ b.append(node('span',name),node('strong',nf(n)),node('small',pct(n,s.total)+' des tentatives'));
+ b.onclick=()=>{state=state===key?'':key;$('stop').value='';resetPage()};$('cards').append(b);
+ const seg=node('span',null,key);seg.style.width=100*n/s.total+'%';seg.title=name+' · '+n;$('rate').append(seg);
+}
+for(const [k,g] of Object.entries(s.byGroup).sort((a,b)=>b[1].total-a[1].total)){
+ const name=groups[k]||k;
+ const b=node('button',null,'group'),bar=node('progress');bar.max=g.total;bar.value=g.passed;
+ b.append(node('b',g.passed+' / '+g.total),document.createTextNode(name),bar);
+ b.onclick=()=>{clearFilters();$('group').value=k;resetPage();$('count').scrollIntoView({block:'center'})};
+ $('groups').append(b);$('group').add(new Option(name,k));
+}
+for(const [k,n] of Object.entries(s.stops).sort((a,b)=>b[1]-a[1]))$('stop').add(new Option(label(k)+' ('+n+')',k));
+function draw(){
+ const q=$('search').value.toLowerCase().trim();
+ const list=sorted.filter(r=>(!state||state===r.status)&&['mode','group','stop'].every(k=>!$(k).value||$(k).value===r[k])&&
+  (!q||r.host.includes(q)||r.events.some(e=>e.title?.toLowerCase().includes(q))));
+ for(const b of $('cards').children)b.setAttribute('aria-pressed',String(b.dataset.key===state));
+ $('count').textContent=nf(list.length)+' résultat'+(list.length===1?'':'s')+(state?' · '+statuses[state]:'')+' · Ouvrir une ligne pour voir les étapes.';
+ $('results').replaceChildren();
+ for(const r of list.slice(page*limit,(page+1)*limit)){
+   const d=node('details'),head=node('summary');
+   head.append(node('span',r.host,'host'),node('span',tags[r.status],'tag '+r.status),node('span',label(r.stop)||kind(r),'why'),
+    node('span',String(r.moves),'right'),node('span',(r.elapsedMs/1000).toFixed(1).replace('.',',')+' s','right'));d.append(head);
+   d.ontoggle=()=>{
+    if(!d.open||d.children.length>1)return;
+    const extra=node('div',null,'extra');
+    extra.append(node('strong',[groups[r.group],method(r),kind(r)].join(' · ')));
+    extra.append(node('p',r.moves+' transitions retenues · '+r.events.length+' observations · '+(r.closed?'Contexte fermé':'Fermeture non confirmée'),'muted'));
+    if(!r.events.length)extra.append(node('p','Arrêt avant la première observation.'));
+    const ol=node('ol');
+    for(const e of r.events){
+     const li=node('li',(operations[e.op]||e.op)+(e.label?' « '+e.label+' »':'')+' · '+(e.title||e.path));
+     li.append(node('small',e.path+' · '+e.at[0]+' px · y '+e.at[1]+' · '+nf(e.ms)+' ms'+(e.status?' · HTTP '+e.status:'')+
+      (e.ok?'':' · Échec')+(e.confirmed?' · Extrait confirmé '+e.confirmed:'')+(e.changedChoice?' · Choix différent du score lexical':'')));
+     ol.append(li);
+    }
+    extra.append(ol);d.append(extra);
+   };
+   $('results').append(d);
+ }
+ $('prev').disabled=!page;$('next').disabled=(page+1)*limit>=list.length;
+ $('page').textContent=list.length?'Page '+(page+1)+' sur '+Math.ceil(list.length/limit):'Aucun résultat';
+}
+function resetPage(){page=0;draw()}
+function clearFilters(){state='';for(const k of ['mode','group','search','stop'])$(k).value=''}
+$('reset').onclick=()=>{clearFilters();resetPage()};
+for(const k of ['search','mode','group','stop'])$(k).oninput=()=>{if(k==='stop')state='';resetPage()};
+for(const [k,step] of [['prev',-1],['next',1]])$(k).onclick=()=>{page+=step;draw();$('count').scrollIntoView({block:'center'})};
+draw();
+</script></body></html>

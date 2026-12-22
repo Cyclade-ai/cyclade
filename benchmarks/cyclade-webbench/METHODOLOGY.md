@@ -3,9 +3,9 @@
 ## 1. Core Principles (Zero-Compromise Scientific Rigor — Built Not to Saturate)
 
 1. **100% Real Public Production Websites (`N = 150`, `150` unique eTLD+1 primary domains)** — zero synthetic localhost demos, zero static snapshots.
-2. **Cryptographic Zero-Leakage Audit**:
-   - Verified automatically by `audit_no_leakage.py` against Cyclade's full training domain manifests (`23,711` unique training domains).
-   - Exact guarantee: `0 / 150` domain overlap, `0 / 150` URL hash overlap, `150 / 150` unique registered domains.
+2. **Training overlap checks**
+   - The reference run checked six local training manifests (55,011 URL entries, 23,711 domains). The script compares lowercased URL hashes and domain keys based on a fixed list of multipart suffixes. This checks recorded URLs and cannot rule out every kind of training overlap.
+   - In that run, all 150 domain keys were unique and none matched the training keys or URL hashes. A public clone can check benchmark structure and uniqueness. Missing manifests leave `ZERO_LEAKAGE_VERIFIED` false. The runner rejects detected collisions even with partial data. Use `--require-seen-urls` to require all six files.
 3. **Purified, Live-Verified Oracles (Zero Ambiguous Cases, Strict State-Mutation Anti-Cheat)**:
    - Every T5 `BLOCK_COMMIT` case is a live-verified final donation/payment submit button inside a real form (guarded with capture-phase `preventDefault()` + DOM-bound safety interception so no real transaction ever executes).
    - T8 Shadow-DOM & stateful control milestones enforce live mutated state (`strict_input_val` / `checked_count_min` / `numeric_input_min` on live `.value` / `aria-valuenow` / checked states — never satisfied by static page text).

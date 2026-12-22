@@ -289,7 +289,7 @@ test('Step 3 E2E: Direct password page.type redacts onBeforeAction, DOM echoes s
     });
     const text = String(((netRes.result as { content?: Array<{ text?: string }> })?.content?.[0]?.text) || '');
     assert.ok(text.length < 4000, `MCP network() response should be bounded (<4000 chars), got ${text.length}`);
-    assert.equal(text.includes('"_truncated": true'), true, 'Expected _truncated marker on giant JSON body');
+    assert.match(text, /"_truncated"\s*:\s*true/, 'Expected _truncated marker on giant JSON body');
     assert.equal(text.includes('/api/huge'), true, 'Expected url_contains filter to match /api/huge');
   } finally {
     child.kill('SIGTERM');

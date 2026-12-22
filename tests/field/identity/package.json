@@ -1,0 +1,10 @@
+{
+  "dependencies": {
+    "oidc-provider": "9.16.1",
+    "openid-client": "6.9.1",
+    "otpauth": "9.6.0"
+  },
+  "name": "cyclade-identity-fixture",
+  "private": true,
+  "type": "module"
+}

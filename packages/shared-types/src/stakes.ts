@@ -3,6 +3,8 @@
  * Covers EN, FR, DE (incl. `ß -> ss`), ES, PT, IT, NL, JA, and ZH (CJK-safe without ASCII `\b`).
  */
 
+import { hasExplicitWriteIntent } from './write-intent';
+
 const plierNom = (s: string): string =>
   String(s || '')
     .toLowerCase()
@@ -53,8 +55,12 @@ export function enjeuDuGeste(nom: string, surPaiement = false): Enjeu {
   if (!n1.trim()) return '';
   // Unfold snake_case / kebab-case / camelCase (e.g. WebMCP `pay_invoice`, `deleteAccount`)
   // while preserving hyphenated forms (`Cadastre-se`, `Inscrever-se`).
-  const n2 = plierNom(brut.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2'));
+  const unfolded = brut.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+  const n2 = plierNom(unfolded);
   if (FORT.test(n1) || FORT.test(n2) || FORT_CJK.test(brut)) return 'fort';
+  // Keep the existing folded matches and preserve voicing marks for native commands.
+  if (hasExplicitWriteIntent(n2) || (/[ぁ-ヿ一-龯а-яёА-ЯЁ]/u.test(unfolded) && hasExplicitWriteIntent(unfolded)))
+    return 'fort';
   if (!ENGAGE.test(n1) && !ENGAGE.test(n2) && !ENGAGE_CJK.test(brut)) return '';
   return surPaiement ? 'fort' : 'engage';
 }

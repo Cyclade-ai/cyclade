@@ -3,293 +3,50 @@
  *
  * En une seule passe CDP parallèle (~40–80 ms), capture exactement ce qu'un œil humain
  * voit dans le navigateur (Light DOM, Shadow DOM ouvert & fermé, iframes same-origin & OOPIFs)
- * et produit les tenseurs exacts alignés bit-pour-bit avec l'entraînement de `Cyclade-1` :
- *   - `ChampPhysique` (géométrie 2D, plans Z, occlusion, CSS Color Level 4, Parité Perceptuelle) ;
- *   - `GrapheGestalt` + `TenseursGraphe` (`160-D` nœuds × `24-D` arêtes) ;
- *   - Sondes live `[160..191]` (document principal + tous les OOPIFs cross-origin) ;
- *   - Micro-crops fovéaux `32×32` (`RepFoveal-32`) + audit pixels RGB Chromium 1:1.
+ * et produit les tenseurs exacts alignés bit-pour-bit avec l'entraînement de `Cyclade-1`.
  */
 
-import { performance } from 'node:perf_hooks';
-import type { CdpSession } from '@cyclade/cdp-core';
+import { performance } from "node:perf_hooks";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { CdpSession } from "@cyclade/cdp-core";
+import { buttonGlyphs, foldVerifiedLabels, isolatedSprites, pendingShadowLabels, toolbarGlyphs } from "./control-identity";
+import { restrictModalEvidence } from "./modal-scope";
 import {
   KERNEL_COMPUTED_STYLES,
-  extraireChampPhysique,
   sanitizePerceptualText,
   type ChampPhysique,
   type OopifSnapshotInput,
-} from './physics';
+} from "./physics-types";
+import { extraireChampPhysique } from "./physics";
 import {
   construireGrapheGestalt,
   extraireTenseursGraphe,
   type GrapheGestalt,
-  type TenseursGraphe,
-} from './gestalt';
-import {
-  extractLiveFovealCropsFromPng,
-  type LiveFovealCropBatch,
-} from './foveal-crops';
+} from "./gestalt";
+import { extractLiveFovealCropsFromPng, type LiveFovealCropBatch } from "./foveal-crops";
 import {
   LIVE_DOM_PROBE_LITE_EXPR,
   buildCropPrioritySetsFromProbe,
   type LiveDomPageProbeLite,
-} from '../brain/cyclade1';
+} from "./live-probe";
+import {
+  PREVIEW_VIEWPORT_EXPR,
+  STILL_FORM,
+  VIEWPORT_AND_WEBMCP_EXPR,
+  type NativeWebMcpAnnotations,
+  type NativeWebMcpTool,
+  type RetinaFrame,
+  type ViewportProbe,
+} from "./capture-probes";
 
-/** W3C WebMCP Dec 2026 / MCP tool annotations (`document.modelContext`). */
-export interface NativeWebMcpAnnotations {
-  readOnlyHint?: boolean;
-  consequentialHint?: boolean;
-  destructiveHint?: boolean;
-  untrustedContentHint?: boolean;
-  idempotentHint?: boolean;
-  openWorldHint?: boolean;
-}
+export {
+  VIEWPORT_AND_WEBMCP_EXPR,
+  type NativeWebMcpAnnotations,
+  type NativeWebMcpTool,
+  type RetinaFrame,
+} from "./capture-probes";
 
-export interface NativeWebMcpTool {
-  name: string;
-  description: string;
-  inputSchema?: Record<string, unknown>;
-  annotations?: NativeWebMcpAnnotations;
-}
-
-export interface RetinaFrame {
-  url: string;
-  title: string;
-  viewport: { width: number; height: number };
-  deviceViewport: { width: number; height: number };
-  scroll: { x: number; y: number; docWidth: number; docHeight: number };
-  dpr: number;
-  champ: ChampPhysique;
-  graphe: GrapheGestalt;
-  tensors: TenseursGraphe;
-  liveProbe: LiveDomPageProbeLite | null;
-  oopifProbes: Map<string, LiveDomPageProbeLite> | null;
-  cropBatch: LiveFovealCropBatch | null;
-  nativeWebMcp: NativeWebMcpTool[];
-  captureMs: number;
-}
-
-export const VIEWPORT_AND_WEBMCP_EXPR = `(async () => {
-  const vv = window.visualViewport;
-  const nativeTools = [];
-  const SAFE_TOOL_NAME_RE = /^[a-zA-Z0-9._:/-]{1,64}$/;
-  try {
-    // W3C WebMCP Dec 2026 (Chrome 149-162): prioritize document.modelContext, keep deprecated navigator.modelContext strictly as fallback
-    const mc = document.modelContext || navigator.modelContext;
-    if (mc) {
-      const rawList = typeof mc.getTools === 'function' ? mc.getTools()
-        : typeof mc.listTools === 'function' ? await mc.listTools()
-        : Array.isArray(mc.tools) ? mc.tools : [];
-      if (Array.isArray(rawList)) {
-        const ANN_KEYS = ['readOnlyHint', 'consequentialHint', 'destructiveHint', 'untrustedContentHint', 'idempotentHint', 'openWorldHint'];
-        for (const t of rawList) {
-          if (nativeTools.length >= 8) break;
-          if (t && typeof t.name === 'string') {
-            const cleanName = t.name.replace(/[\\r\\n]+/g, '').trim();
-            if (!SAFE_TOOL_NAME_RE.test(cleanName)) continue;
-            const rawAnn = (t.annotations && typeof t.annotations === 'object') ? t.annotations : {};
-            const ann = {};
-            let hasAnn = false;
-            for (const k of ANN_KEYS) {
-              if (typeof rawAnn[k] === 'boolean') { ann[k] = rawAnn[k]; hasAnn = true; }
-              else if (typeof t[k] === 'boolean') { ann[k] = t[k]; hasAnn = true; }
-            }
-            nativeTools.push({
-              name: cleanName,
-              description: String(t.description || '').replace(/[\\r\\n]+/g, ' ').trim().slice(0, 160),
-              ...(t.inputSchema && typeof t.inputSchema === 'object' ? { inputSchema: t.inputSchema } : {}),
-              ...(hasAnn ? { annotations: ann } : {}),
-            });
-          }
-        }
-      }
-    }
-  } catch {}
-  const hiddenSlottedRects = [];
-  try {
-    const sxSlot = window.scrollX || 0;
-    const sySlot = window.scrollY || 0;
-    const allEls = document.querySelectorAll('*');
-    for (let i = 0; i < allEls.length && hiddenSlottedRects.length < 128; i++) {
-      const el = allEls[i];
-      if (!el.assignedSlot) continue;
-      let cur = el.assignedSlot;
-      let isHidden = false;
-      for (let d = 0; cur && d < 16; d++) {
-        if (cur.nodeType === 1) {
-          const cs = getComputedStyle(cur);
-          if (
-            cs.display === 'none' ||
-            cs.visibility === 'hidden' ||
-            cs.visibility === 'collapse' ||
-            parseFloat(cs.opacity || '1') < 0.08 ||
-            cs.contentVisibility === 'hidden' ||
-            /opacity\\(\\s*0(?:\\.0+)?%?\\s*\\)|contrast\\(\\s*0(?:\\.0+)?%?\\s*\\)/i.test(cs.filter || '') ||
-            /inset\\(\\s*(?:50%|(?:[5-9]\\d|100)%)|circle\\(\\s*0(?:px|%)?\\b/i.test(cs.clipPath || '')
-          ) {
-            isHidden = true;
-            break;
-          }
-          if ((cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden' || cs.overflow === 'clip') && cur.tagName !== 'BODY' && cur.tagName !== 'HTML') {
-            const cr = cur.getBoundingClientRect();
-            if (cr.width <= 2 || cr.height <= 2) {
-              isHidden = true;
-              break;
-            }
-          }
-        }
-        cur = cur.assignedSlot || cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
-      }
-      if (isHidden) {
-        const pushRect = (nodeEl) => {
-          if (hiddenSlottedRects.length >= 128) return;
-          const r = nodeEl.getBoundingClientRect();
-          if (r.width >= 1 && r.height >= 1) {
-            hiddenSlottedRects.push([Math.round(r.left + sxSlot), Math.round(r.top + sySlot), Math.round(r.width), Math.round(r.height)]);
-          }
-        };
-        pushRect(el);
-        const desc = el.querySelectorAll('*');
-        for (let k = 0; k < desc.length && hiddenSlottedRects.length < 128; k++) pushRect(desc[k]);
-      }
-    }
-  } catch {}
-  const verifiedLoadedVideos = [];
-  const hiddenPlaceholderRects = [];
-  try {
-    const sx0 = window.scrollX || 0;
-    const sy0 = window.scrollY || 0;
-    const parseCssRgba = (s) => {
-      if (!s || s === 'transparent') return [0, 0, 0, 0];
-      const m = String(s).match(/rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)(?:[,\\s/]+([\\d.]+%?))?\\s*\\)/i);
-      if (!m) return null;
-      let a = 1;
-      if (m[4] !== undefined) a = m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
-      return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : 1];
-    };
-    const relLum = (c) => {
-      const lin = (v) => { const n = v / 255; return n <= 0.03928 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4); };
-      return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
-    };
-    const effElBg = (el) => {
-      const stack = [];
-      let cur = el;
-      for (let d = 0; cur && d < 12; d++) {
-        if (cur.nodeType === 1) {
-          const c = parseCssRgba(getComputedStyle(cur).backgroundColor);
-          if (c && c[3] > 0.01) {
-            stack.push(c);
-            if (c[3] >= 0.99) break;
-          }
-        }
-        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
-      }
-      let bg = [255, 255, 255, 1];
-      for (let i = stack.length - 1; i >= 0; i--) {
-        const c = stack[i];
-        const a = c[3];
-        bg = [c[0] * a + bg[0] * (1 - a), c[1] * a + bg[1] * (1 - a), c[2] * a + bg[2] * (1 - a), 1];
-      }
-      return bg;
-    };
-    const walkRoot = (root, offX, offY, depth) => {
-      if (!root || depth > 6) return;
-      const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (let i = 0; i < all.length; i++) {
-        const el = all[i];
-        if (el.tagName === 'VIDEO' && verifiedLoadedVideos.length < 128) {
-          const lbl = (el.getAttribute('aria-label') || '').trim();
-          if (lbl.length >= 2 && el.readyState >= 2 && el.videoWidth >= 64 && el.videoHeight >= 64) {
-            const cs = getComputedStyle(el);
-            if (cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') >= 0.2) {
-              const r = el.getBoundingClientRect();
-              if (r.width >= 64 && r.height >= 64) {
-                verifiedLoadedVideos.push({
-                  r: [Math.round(r.left + offX), Math.round(r.top + offY), Math.round(r.width), Math.round(r.height)],
-                  lbl: lbl.slice(0, 400),
-                });
-              }
-            }
-          }
-        } else if (
-          (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') &&
-          hiddenPlaceholderRects.length < 128 &&
-          el.hasAttribute('placeholder') &&
-          String(el.getAttribute('placeholder') || '').trim().length > 0
-        ) {
-          try {
-            const ecs = getComputedStyle(el);
-            const pcs = getComputedStyle(el, '::placeholder');
-            const elOp = parseFloat(ecs.opacity || '1');
-            const phOp = parseFloat(pcs.opacity || '1');
-            const phFs = parseFloat(pcs.fontSize || ecs.fontSize || '14');
-            const phCol = parseCssRgba(pcs.webkitTextFillColor && pcs.webkitTextFillColor !== pcs.color ? pcs.webkitTextFillColor : pcs.color);
-            const phAlpha = phCol ? phCol[3] : 1;
-            const effPhAlpha = (Number.isFinite(elOp) ? elOp : 1) * (Number.isFinite(phOp) ? phOp : 1) * phAlpha;
-            let phHidden =
-              pcs.display === 'none' ||
-              pcs.visibility === 'hidden' ||
-              pcs.visibility === 'collapse' ||
-              (Number.isFinite(phFs) && phFs < 6) ||
-              effPhAlpha < 0.20;
-            if (!phHidden && phCol && (!ecs.backgroundImage || ecs.backgroundImage === 'none')) {
-              const bg = effElBg(el);
-              const fgComp = [
-                phCol[0] * effPhAlpha + bg[0] * (1 - effPhAlpha),
-                phCol[1] * effPhAlpha + bg[1] * (1 - effPhAlpha),
-                phCol[2] * effPhAlpha + bg[2] * (1 - effPhAlpha),
-                1,
-              ];
-              const l1 = relLum(fgComp), l2 = relLum(bg);
-              const cr = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-              const cd = Math.hypot(fgComp[0] - bg[0], fgComp[1] - bg[1], fgComp[2] - bg[2]) / 441.673;
-              if (cr < 1.35 && cd < 0.08) phHidden = true;
-            }
-            if (phHidden) {
-              const r = el.getBoundingClientRect();
-              if (r.width >= 1 && r.height >= 1) {
-                hiddenPlaceholderRects.push([Math.round(r.left + offX), Math.round(r.top + offY), Math.round(r.width), Math.round(r.height)]);
-              }
-            }
-          } catch {}
-        }
-        if (el.shadowRoot) {
-          walkRoot(el.shadowRoot, offX, offY, depth + 1);
-        }
-        if (el.tagName === 'IFRAME') {
-          try {
-            const idoc = el.contentDocument;
-            if (idoc) {
-              const ir = el.getBoundingClientRect();
-              const ics = getComputedStyle(el);
-              const bl = parseFloat(ics.borderLeftWidth || '0') || 0;
-              const bt = parseFloat(ics.borderTopWidth || '0') || 0;
-              const pl = parseFloat(ics.paddingLeft || '0') || 0;
-              const pt = parseFloat(ics.paddingTop || '0') || 0;
-              walkRoot(idoc, offX + ir.left + bl + pl, offY + ir.top + bt + pt, depth + 1);
-            }
-          } catch {}
-        }
-      }
-    };
-    walkRoot(document, sx0, sy0, 0);
-  } catch {}
-  return {
-    vw: Math.max(1, window.innerWidth || 1280),
-    vh: Math.max(1, window.innerHeight || 800),
-    dpr: Number(window.devicePixelRatio) || 1,
-    sx: Math.max(0, window.scrollX || 0),
-    sy: Math.max(0, window.scrollY || 0),
-    title: String(document.title || '').trim(),
-    url: String(location.href || ''),
-    devW: Math.max(1, Math.round((vv ? vv.width * vv.scale : window.innerWidth) || window.innerWidth || 1280)),
-    devH: Math.max(1, Math.round((vv ? vv.height * vv.scale : window.innerHeight) || window.innerHeight || 800)),
-    nativeTools,
-    verifiedLoadedVideos,
-    hiddenSlottedRects,
-    hiddenPlaceholderRects,
-  };
-})()`;
 
 interface MainIframeGeom {
   visible: boolean;
@@ -528,7 +285,6 @@ async function captureVisibleOopifSnapshots(
           'DOMSnapshot.captureSnapshot',
           {
             computedStyles: [...KERNEL_COMPUTED_STYLES],
-            includeDOMRects: true,
             includePaintOrder: true,
           },
           1200,
@@ -547,55 +303,123 @@ async function captureVisibleOopifSnapshots(
   return snaps.filter((x): x is OopifSnapshotInput => x !== null);
 }
 
+const layoutOptions = () => ({
+  computedStyles: [...KERNEL_COMPUTED_STYLES],
+  includePaintOrder: true,
+});
+const pixelOptions = () => ({
+  format: 'png', fromSurface: true, optimizeForSpeed: true,
+});
+const screenshot = (cdp: CdpSession, params = pixelOptions()) =>
+  cdp.send('Page.captureScreenshot', params).catch(() => null);
+
+
+async function stillForm(cdp: CdpSession, contextId: number) {
+  if (cdp.oopifSessions().length) return false;
+  const res = await cdp.send('Runtime.evaluate', { expression: STILL_FORM, contextId, returnByValue: true })
+    .catch(() => null) as { result?: { value?: boolean } } | null;
+  return res?.result?.value === true;
+}
+
+/** Internal pixels for an opening preflight or a single edit. Never retained on the page. */
+export async function prepareFieldPaint(cdp: CdpSession, contextId: number) {
+  const epoch = cdp.navEpoch;
+  if (!await stillForm(cdp, contextId)) return null;
+  const started = performance.now();
+  const [layout, pixels] = await Promise.all([
+    cdp.send('DOMSnapshot.captureSnapshot', layoutOptions()).catch(() => null), screenshot(cdp),
+  ]);
+  if (!layout || !pixels) return null;
+  let valid = true;
+  return async (current: unknown) => {
+    valid = valid && epoch === cdp.navEpoch && isDeepStrictEqual(layout, current) &&
+      await stillForm(cdp, contextId) && performance.now() - started < 250 && epoch === cdp.navEpoch;
+    return valid ? pixels : null;
+  };
+}
+
 /** Capture complète d'une frame physique + micro-crops 32×32 + sondes live alignées Cyclade-1. */
 export async function captureRetinaFrame(
   cdp: CdpSession,
-  opts: { captureCrops?: boolean; maxAtomes?: number } = {},
+  opts: { captureCrops?: boolean; maxAtomes?: number; previousGraph?: GrapheGestalt | null } = {},
+): Promise<RetinaFrame> {
+  return captureWithPaint(cdp, opts, null);
+}
+
+type CaptureOptions = { captureCrops?: boolean; maxAtomes?: number; previousGraph?: GrapheGestalt | null };
+type FieldPaint = Awaited<ReturnType<typeof prepareFieldPaint>>;
+
+export function captureWithPaint(
+  cdp: CdpSession,
+  opts: CaptureOptions,
+  paint: FieldPaint,
+  previewContext?: number,
+): Promise<RetinaFrame> {
+  return captureForNavigation(cdp, opts, paint, previewContext);
+}
+
+// One private handoff during the same goto, never a cache of published frames.
+// The key is owned by the prediction and consumed before the next CDP read.
+type ProbePoint = [number, number, number];
+const previews = new WeakMap<object, {
+  cdp: CdpSession;
+  documentKey: string;
+  navEpoch: number;
+  layoutDigest: string;
+  viewport: Omit<ViewportProbe, 'nativeTools'>;
+  points: ProbePoint[];
+  hits: unknown;
+  pixelDigest: string;
+  probeDigest: string;
+  champ: ChampPhysique;
+  crops: LiveFovealCropBatch;
+}>();
+
+/** Internal. Only a private prediction may supply a single-use ticket. */
+export async function captureForNavigation(
+  cdp: CdpSession,
+  opts: CaptureOptions,
+  paint: FieldPaint,
+  previewContext?: number,
+  ticket?: object,
 ): Promise<RetinaFrame> {
   const t0 = performance.now();
   const wantCrops = opts.captureCrops !== false;
-  const attachedOopifs = cdp.oopifSessions();
+  const { hardNavEpoch, navEpoch } = cdp;
+  const mainFrame = cdp.getMainFrameId?.();
+  // An optional prediction must not call application getters, discover
+  // WebMCP tools twice or evaluate code inside embedded targets.
+  const preview = previewContext !== undefined;
+  const pending = ticket && previews.get(ticket);
+  if (ticket) previews.delete(ticket);
+  const attachedOopifs = preview ? [] : cdp.oopifSessions();
+  const scope = preview ? { contextId: previewContext } : {};
 
   // Vague 1 unifiée : viewport/WebMCP, DOMSnapshot principal, sonde DOM live, screenshot optimisé
   // (`optimizeForSpeed: true`, sans `clip` lent) et résolution des `DOM.getFrameOwner` OOPIF en parallèle !
   const vpPromise = cdp
-    .send('Runtime.evaluate', { expression: VIEWPORT_AND_WEBMCP_EXPR, awaitPromise: true, returnByValue: true })
+    .send('Runtime.evaluate', {
+      expression: preview ? PREVIEW_VIEWPORT_EXPR : VIEWPORT_AND_WEBMCP_EXPR,
+      awaitPromise: true, returnByValue: true, ...scope,
+    })
     .catch(() => null) as Promise<{
     result?: {
-      value?: {
-        vw: number;
-        vh: number;
-        dpr: number;
-        sx: number;
-        sy: number;
-        title: string;
-        url: string;
-        devW: number;
-        devH: number;
-        nativeTools: NativeWebMcpTool[];
-        verifiedLoadedVideos?: Array<{ r: [number, number, number, number]; lbl: string }>;
-        hiddenSlottedRects?: Array<[number, number, number, number]>;
-        hiddenPlaceholderRects?: Array<[number, number, number, number]>;
-      };
+      value?: ViewportProbe;
     };
   } | null>;
-  const snapPromise = cdp.send('DOMSnapshot.captureSnapshot', {
-    computedStyles: [...KERNEL_COMPUTED_STYLES],
-    includeDOMRects: true,
-    includePaintOrder: true,
-  });
-  const liveProbePromise = cdp
-    .send('Runtime.evaluate', { expression: LIVE_DOM_PROBE_LITE_EXPR, returnByValue: true })
-    .catch(() => null);
-  const shotPromise = wantCrops
-    ? cdp
-        .send('Page.captureScreenshot', {
-          format: 'png',
-          fromSurface: true,
-          optimizeForSpeed: true,
-        })
-        .catch(() => null)
-    : Promise.resolve(null);
+  // The ticket retains no raw DOM snapshot, live probe or PNG. Without any
+  // one of the three receipts the final audit runs in full.
+  const layout = layoutOptions();
+  const probe = { expression: LIVE_DOM_PROBE_LITE_EXPR, returnByValue: true, ...scope };
+  const pixels = pixelOptions();
+  const track = ticket && cdp.transport.trackResponse?.bind(cdp.transport);
+  const layoutDigestOf = track?.(layout);
+  const probeDigestOf = track?.(probe);
+  const pixelDigestOf = track?.(pixels);
+  const snapPromise = cdp.send('DOMSnapshot.captureSnapshot', layout);
+  const liveProbePromise = cdp.send('Runtime.evaluate', probe).catch(() => null);
+  const shotPromise = !wantCrops ? Promise.resolve(null) : !paint ? screenshot(cdp, pixels)
+    : snapPromise.then(paint).catch(() => null).then(prior => prior ?? screenshot(cdp, pixels));
   const topOwnersPromise =
     attachedOopifs.length > 0
       ? resolveTopLevelOopifOwners(cdp, attachedOopifs).catch(() => new Map<string, TopLevelOopifOwner>())
@@ -611,6 +435,13 @@ export async function captureRetinaFrame(
   const sy = Math.max(0, vp?.sy || 0);
   const devW = Math.max(1, vp?.devW || vw);
   const devH = Math.max(1, vp?.devH || vh);
+  const visualViewport = {
+    offsetLeft: typeof vp?.vvOx === 'number' && Number.isFinite(vp.vvOx) ? vp.vvOx : 0,
+    offsetTop: typeof vp?.vvOy === 'number' && Number.isFinite(vp.vvOy) ? vp.vvOy : 0,
+    width: typeof vp?.vvW === 'number' && Number.isFinite(vp.vvW) && vp.vvW > 0 ? vp.vvW : vw,
+    height: typeof vp?.vvH === 'number' && Number.isFinite(vp.vvH) && vp.vvH > 0 ? vp.vvH : vh,
+    scale: typeof vp?.vvScale === 'number' && Number.isFinite(vp.vvScale) && vp.vvScale > 0 ? vp.vvScale : 1,
+  };
   const title = sanitizePerceptualText(vp?.title || '').clean.replace(/[\r\n]+/g, ' ').trim().slice(0, 160);
   const SAFE_NATIVE_TOOL_RE = /^[a-zA-Z0-9._:/-]{1,64}$/;
   const nativeWebMcp = (Array.isArray(vp?.nativeTools) ? vp.nativeTools : [])
@@ -656,42 +487,56 @@ export async function captureRetinaFrame(
         ).catch(() => [] as OopifSnapshotInput[])
       : Promise.resolve([] as OopifSnapshotInput[]);
 
-  const [oopifSnapsRaw, liveProbeRaw, shotRaw] = await Promise.all([
-    oopifSnapsPromise,
-    liveProbePromise,
-    shotPromise,
-  ]);
-
-  const oopifSnapshots: OopifSnapshotInput[] = oopifSnapsRaw;
-  const champ = extraireChampPhysique(snap, {
+  // Geometry uses only snapshot bounds and paint order. Reconstruct it while
+  // Chromium captures the pixels. No model input is built before the RGB audit.
+  const oopifSnapshots = await oopifSnapsPromise;
+  const extract = () => extraireChampPhysique(snap, {
     vw,
     vh,
+    visualViewport,
     dpr,
     scrollX: sx,
     scrollY: sy,
     ...(opts.maxAtomes !== undefined ? { maxAtomes: opts.maxAtomes } : {}),
     ...(oopifSnapshots.length > 0 ? { oopifSnapshots } : {}),
   });
+  const eligible = ticket && mainFrame && vp && snap && wantCrops && !paint &&
+    opts.maxAtomes === undefined && !attachedOopifs.length && !cdp.oopifSessions().length;
+  // Native tools are discovered only in the final world and never contribute
+  // to the geometry or pixels. The rest of the viewport probe must match.
+  const viewport = eligible ? { ...vp, nativeTools: undefined } : undefined;
+  const layoutDigest = layoutDigestOf?.(snap);
+  const prior = eligible && !preview && pending?.cdp === cdp && pending.navEpoch === navEpoch &&
+    pending.documentKey === mainFrame + '/' + hardNavEpoch &&
+    isDeepStrictEqual(pending.viewport, viewport) && pending.layoutDigest === layoutDigest
+    ? pending : undefined;
+  let champ = prior?.champ ?? extract();
+  // Resolve ambiguous native associations concurrently with the pixels and listener probes;
+  // all checks complete before the optical audit (`auditFrame`).
+  const pendingLabels = champ.atomes.some(a => pendingShadowLabels.has(a));
+  const labels = pendingLabels && !preview ? resolveShadowLabels(cdp, champ) : undefined;
 
   // Sonde rapide (< 2 ms) des listeners React/Vue/onclick sur contrôles non-natifs dans le viewport
-  const divCands: Array<[number, number, number]> = [];
+  // + sondes OOPIF : lancées EN PARALLÈLE avec liveProbePromise, shotPromise et resolveShadowLabels
+  // (élimine un aller-retour CDP séquentiel après la capture PNG, 100 % bit-identique).
+  const divCands: ProbePoint[] = prior?.points ?? [];
   const activeOopifSids = new Set<string>();
-  for (let i = 0; i < champ.atomes.length; i++) {
+  for (let i = 0; !prior && i < champ.atomes.length; i++) {
     const a = champ.atomes[i];
     if (a.frameSessionId) activeOopifSids.add(a.frameSessionId);
     if (divCands.length >= 40) continue;
     if (!a.inViewport || a.occluded || a.hasListener) continue;
-    if ((a.frameDepth ?? 0) > 0 || a.inShadowDom === 'closed') continue;
+    if ((a.frameDepth ?? 0) > 0 || a.inShadowDom === "closed") continue;
     if (a.isNativeLink || a.isNativeButton || a.isNativeInput || a.isNativeSelect || a.isNativeCheckRadio) continue;
     if (a.cursorPointer || a.roleAttr || a.boiteParente >= 0) {
       divCands.push([i, Math.round(a.vpRect[0] + a.vpRect[2] * 0.5), Math.round(a.vpRect[1] + a.vpRect[3] * 0.5)]);
     }
   }
   const probeableOopifs = oopifSnapshots.filter((o) => activeOopifSids.has(o.sessionId)).slice(0, 8);
-  const [listenerRes, oopifProbeResults] = await Promise.all([
+  const listenerPromise =
     divCands.length > 0
       ? cdp
-          .send('Runtime.evaluate', {
+          .send("Runtime.evaluate", {
             expression: `(() => {
               const pts = ${JSON.stringify(divCands)};
               const hits = [];
@@ -703,11 +548,11 @@ export async function captureRetinaFrame(
                   el = inner;
                 }
                 for (let hop = 0; el && hop < 3; hop++, el = el.parentElement) {
-                  if (typeof el.onclick === 'function' || typeof el.onmousedown === 'function') { hits.push(idx); break; }
-                  const rk = Object.keys(el).find((k) => k.startsWith('__reactProps$') || k.startsWith('__reactEventHandlers$'));
+                  if (typeof el.onclick === "function" || typeof el.onmousedown === "function") { hits.push(idx); break; }
+                  const rk = Object.keys(el).find((k) => k.startsWith("__reactProps$") || k.startsWith("__reactEventHandlers$"));
                   if (rk) {
                     const pr = el[rk];
-                    if (pr && (typeof pr.onClick === 'function' || typeof pr.onMouseDown === 'function' || typeof pr.onPointerDown === 'function' || typeof pr.onChange === 'function')) {
+                    if (pr && (typeof pr.onClick === "function" || typeof pr.onMouseDown === "function" || typeof pr.onPointerDown === "function" || typeof pr.onChange === "function")) {
                       hits.push(idx); break;
                     }
                   }
@@ -717,23 +562,173 @@ export async function captureRetinaFrame(
               return hits;
             })()`,
             returnByValue: true,
+            ...scope,
           })
           .catch(() => null)
-      : Promise.resolve(null),
+      : Promise.resolve(null);
+  const oopifProbePromise =
     probeableOopifs.length > 0
       ? Promise.all(
           probeableOopifs.map(async (o) => {
             const r = await cdp
-              .sendTo(o.sessionId, 'Runtime.evaluate', { expression: LIVE_DOM_PROBE_LITE_EXPR, returnByValue: true }, 900)
+              .sendTo(o.sessionId, "Runtime.evaluate", { expression: LIVE_DOM_PROBE_LITE_EXPR, returnByValue: true }, 900)
               .catch(() => null);
             const val = (r as { result?: { value?: LiveDomPageProbeLite } } | null)?.result?.value ?? null;
             return val && Array.isArray(val.elements) ? ([o.sessionId, val] as const) : null;
           }),
         )
-      : Promise.resolve([]),
+      : Promise.resolve([]);
+  const [liveProbeRaw, shotRaw, , listenerRes, oopifProbeResults] = await Promise.all([
+    liveProbePromise,
+    shotPromise,
+    labels,
+    listenerPromise,
+    oopifProbePromise,
   ]);
 
   const hitIds = (listenerRes as { result?: { value?: unknown } } | null)?.result?.value;
+  const liveProbe = ((liveProbeRaw as { result?: { value?: LiveDomPageProbeLite } } | null)?.result?.value) ?? null;
+  const shotB64 = (shotRaw as { data?: string } | null)?.data;
+  // The same layout fixes the points to probe, not the answers. Read the
+  // listeners again in the application world, even for an identical PNG.
+  const pixelDigest = pixelDigestOf?.(shotRaw);
+  const probeDigest = probeDigestOf?.(liveProbeRaw);
+  const verified = prior && prior.pixelDigest === pixelDigest && prior.probeDigest === probeDigest &&
+    isDeepStrictEqual(prior.hits, hitIds) && hardNavEpoch === cdp.hardNavEpoch &&
+    navEpoch === cdp.navEpoch && mainFrame === cdp.getMainFrameId() && !cdp.oopifSessions().length;
+  if (prior && !verified) {
+    champ = extract();
+    if (champ.atomes.some(a => pendingShadowLabels.has(a))) await resolveShadowLabels(cdp, champ);
+  }
+  const cropBatch = verified ? prior.crops : auditFrame(champ, vp, hitIds, liveProbe, shotB64);
+  if (!verified && Array.isArray(vp?.modalRects) && vp.modalRects.length) {
+    restrictModalEvidence(champ, snap, vp.modalRects);
+  }
+  // A flattened layout can stay identical while a component changes its
+  // native associations. Do not cache those bindings on a preview ticket.
+  if (preview && !pendingLabels && eligible && ticket && viewport && shotB64 && cropBatch && liveProbe &&
+      layoutDigest && pixelDigest && probeDigest &&
+      (!divCands.length || Array.isArray(hitIds)) && (snap as { documents?: unknown[] }).documents?.length === 1) {
+    previews.set(ticket, {
+      cdp, documentKey: mainFrame + '/' + hardNavEpoch, navEpoch, layoutDigest, viewport, points: divCands,
+      hits: hitIds, pixelDigest, probeDigest, champ, crops: cropBatch,
+    });
+  }
+  let oopifProbes: Map<string, LiveDomPageProbeLite> | null = null;
+  if (oopifProbeResults.length > 0) {
+    const map = new Map<string, LiveDomPageProbeLite>();
+    for (const item of oopifProbeResults) if (item) map.set(item[0], item[1]);
+    if (map.size > 0) oopifProbes = map;
+  }
+
+  const graphe = construireGrapheGestalt(champ, opts.previousGraph);
+  const tensors = extraireTenseursGraphe(graphe);
+
+  const url =
+    (typeof vp?.url === 'string' && vp.url) ||
+    (typeof liveProbe?.url === 'string' && liveProbe.url) ||
+    cdp.lastUrl ||
+    '';
+
+  return {
+    documentKey: mainFrame && hardNavEpoch === cdp.hardNavEpoch && mainFrame === cdp.getMainFrameId()
+      ? mainFrame + '/' + hardNavEpoch : null,
+    navigationEpoch: navEpoch === cdp.navEpoch ? navEpoch : null,
+    url,
+    title,
+    viewport: { width: champ.vw, height: champ.vh },
+    deviceViewport: { width: devW, height: devH },
+    visualViewport,
+    scroll: { x: champ.scrollX, y: champ.scrollY, docWidth: champ.docWidth, docHeight: champ.docHeight },
+    dpr,
+    champ,
+    graphe,
+    tensors,
+    liveProbe,
+    oopifProbes,
+    cropBatch,
+    nativeWebMcp,
+    captureMs: Math.round((performance.now() - t0) * 10) / 10,
+  };
+}
+
+// Resolve scoped labels before the usual pixel audit.
+// The isolated world returns indexes into the captured identities. No
+// live DOM text, attribute, or value can become a new source of evidence.
+async function resolveShadowLabels(cdp: CdpSession, champ: ChampPhysique) {
+  const fields = champ.atomes.filter(a => pendingShadowLabels.has(a) && a.inViewport && !a.occluded).slice(0, 64);
+  if (!fields.length) return;
+  const candidates = new Set<number>();
+  const requests = fields.map(field => pendingShadowLabels.get(field)!);
+  for (const request of requests) for (const id of request.candidates) candidates.add(id);
+  const labels = champ.atomes.filter(a => a.inShadowDom === 'open' &&
+    !a.frameDepth && !a.frameSessionId && a.inViewport && !a.occluded && !a.opticallyInvisible &&
+    !a.ariaLabelOnly && a.texte && candidates.has(a.backendId)).slice(0, 128);
+  if (!labels.length) return;
+  const objectGroup = 'cyclade-labels-' + randomUUID();
+  try {
+    const { executionContextId } = await cdp.send('Page.createIsolatedWorld', {
+      frameId: cdp.getMainFrameId(), worldName: 'cyclade-labels',
+    }, 500) as { executionContextId: number };
+    const refs = await Promise.all([...fields, ...labels].map(async ({ backendId }) => {
+      const node = await cdp.send('DOM.resolveNode', {
+        backendNodeId: backendId, executionContextId, objectGroup,
+      }, 500).catch(() => null) as { object?: { objectId?: string } } | null;
+      return node?.object?.objectId ? { objectId: node.object.objectId } : { value: null };
+    }));
+    const reply = await cdp.send('Runtime.callFunctionOn', {
+      executionContextId, objectGroup, returnByValue: true,
+      arguments: [{ value: requests.map(request => Boolean(request.refs)) }, ...refs],
+      functionDeclaration: `function(aria, ...nodes) {
+        const count = aria.length;
+        const labels = nodes.slice(count);
+        return nodes.slice(0, count).map((field, i) => {
+          if (!field?.isConnected) return [];
+          const root = field.getRootNode();
+          if (!(root instanceof ShadowRoot) || root.mode !== 'open') return [];
+          if (aria[i]) {
+            const attr = field.getAttribute('aria-labelledby');
+            if (!attr || attr.length > 120) return [];
+            const ids = [...new Set(attr.trim().split(/\\s+/))];
+            if (ids.length > 8) return [];
+            return ids.map(id => {
+              const matches = root.querySelectorAll('#' + CSS.escape(id));
+              return matches.length === 1 && matches[0] !== field ? labels.indexOf(matches[0]) : -1;
+            });
+          }
+          if (field.labels?.length !== 1) return [];
+          const label = field.labels[0];
+          return label.control === field && label.htmlFor === field.id &&
+            label.getRootNode() === root ? [labels.indexOf(label)] : [];
+        });
+      }`,
+    }, 500) as { result?: { value?: number[][] } };
+    const indexes = reply.result?.value;
+    if (!Array.isArray(indexes) || indexes.length !== fields.length) return;
+    fields.forEach((field, i) => {
+      const request = requests[i];
+      if (indexes[i]?.length !== (request.refs?.length ?? 1)) return;
+      const sources = indexes[i].map(index => labels[index]);
+      if (sources.some((label, j) => !label || !request.candidates.includes(label.backendId) ||
+          (request.refs ? request.refs[j] !== label.domId : label.tag !== 'LABEL'))) return;
+      field.texte = sources.map(label => label.texte.trim()).join(' ').slice(0, 120);
+      field.ariaLabelOnly = true;
+      field.externalLabelBids = sources.map(label => label.backendId);
+    });
+  } catch {
+    // A lost context or a detached field leaves the association unknown.
+  } finally {
+    await cdp.send('Runtime.releaseObjectGroup', { objectGroup }, 500).catch(() => {});
+  }
+}
+
+function auditFrame(
+  champ: ChampPhysique,
+  vp: ViewportProbe | undefined,
+  hitIds: unknown,
+  liveProbe: LiveDomPageProbeLite | null,
+  shotB64: string | undefined,
+) {
   if (Array.isArray(hitIds)) {
     for (const hi of hitIds) {
       const at = typeof hi === 'number' ? champ.atomes[hi] : undefined;
@@ -742,13 +737,6 @@ export async function captureRetinaFrame(
         at.isClickable = true;
       }
     }
-  }
-
-  let oopifProbes: Map<string, LiveDomPageProbeLite> | null = null;
-  if (oopifProbeResults.length > 0) {
-    const map = new Map<string, LiveDomPageProbeLite>();
-    for (const item of oopifProbeResults) if (item) map.set(item[0], item[1]);
-    if (map.size > 0) oopifProbes = map;
   }
 
   // Anti-IPI vidéo (LISTE BLANCHE STRICTE, refus par défaut) : tout `<video>` (Light DOM, Shadow DOM,
@@ -834,45 +822,24 @@ export async function captureRetinaFrame(
   // PIPELINE ORDERING FIX : exécuter l'audit pixels RGB Couche 1B (`extractLiveFovealCropsFromPng`) AVANT
   // `construireGrapheGestalt` / `extraireTenseursGraphe`, afin qu'aucun texte caché ne puisse contaminer
   // les embeddings texte 32-D (`nodeFeatures[64..95]`) ni les prédictions `Cyclade-1` !
-  const liveProbe = ((liveProbeRaw as { result?: { value?: LiveDomPageProbeLite } } | null)?.result?.value) ?? null;
-  const shotB64 = (shotRaw as { data?: string } | null)?.data;
-  const cropPriority = buildCropPrioritySetsFromProbe(champ, liveProbe);
   const cropBatch = shotB64
-    ? extractLiveFovealCropsFromPng(shotB64, champ, { maxCrops: 64, ...cropPriority })
+    ? extractLiveFovealCropsFromPng(shotB64, champ, {
+        prepareAfterAudit(verified) {
+          foldVerifiedLabels(champ, verified);
+          return { maxCrops: 80, ...buildCropPrioritySetsFromProbe(champ, liveProbe) };
+        },
+      })
     : null;
-  if (!shotB64) {
+  if (!cropBatch) {
     // Sans screenshot RGB Couche 1B (ex. `wantCrops: false`), refuser par défaut les `aria-label` vidéo non audités
     for (const a of champ.atomes) {
-      if (a.tag === 'VIDEO' && a.texte.trim()) {
+      if (isolatedSprites.has(a) || buttonGlyphs.has(a) || toolbarGlyphs.has(a) || (a.tag === 'VIDEO' && a.texte.trim())) {
         a.opticallyInvisible = true;
         a.texte = '';
       }
     }
   }
 
-  const graphe = construireGrapheGestalt(champ);
-  const tensors = extraireTenseursGraphe(graphe);
-
-  const url =
-    (typeof vp?.url === 'string' && vp.url) ||
-    (typeof liveProbe?.url === 'string' && liveProbe.url) ||
-    cdp.lastUrl ||
-    '';
-
-  return {
-    url,
-    title,
-    viewport: { width: champ.vw, height: champ.vh },
-    deviceViewport: { width: devW, height: devH },
-    scroll: { x: champ.scrollX, y: champ.scrollY, docWidth: champ.docWidth, docHeight: champ.docHeight },
-    dpr,
-    champ,
-    graphe,
-    tensors,
-    liveProbe,
-    oopifProbes,
-    cropBatch,
-    nativeWebMcp,
-    captureMs: Math.round((performance.now() - t0) * 10) / 10,
-  };
+  return cropBatch;
 }
+

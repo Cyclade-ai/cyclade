@@ -24,6 +24,8 @@ import {
   buildSemanticAnchorFromNode,
   resolveSemanticAnchor,
   evaluateCausalGuard,
+  evaluateEffectiveCommitGuard,
+  projectWorldTo1D,
   type Cyclade1InferInput,
   type Cyclade1Perception,
   type CycladeWorld,
@@ -390,11 +392,23 @@ describe('Scientific Ablation Harness: Full Cyclade-1 (Potion-101) vs No-Potion 
     const potionDir = fs.existsSync(homePack) ? homePack : fs.existsSync(repoPack) ? repoPack : undefined;
     const emptyNoPotionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyclade-ablation-nopotion-'));
 
-    const [noPotionEng, fullEng] = await Promise.all([
-      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir: emptyNoPotionDir, threads: 4 }),
-      Cyclade1OnnxEngine.load({ onnxPath, potionPackDir: potionDir, threads: 4 }),
-    ]);
-    fs.rmSync(emptyNoPotionDir, { recursive: true, force: true });
+    // This test file runs in its own Node process. Only the negative control
+    // deliberately omits the vocabulary. Restore the environment before FULL.
+    const strict = process.env.CYCLADE_STRICT_VOCAB;
+    let noPotionEng: Cyclade1OnnxEngine;
+    try {
+      delete process.env.CYCLADE_STRICT_VOCAB;
+      noPotionEng = await Cyclade1OnnxEngine.load({ onnxPath, potionPackDir: emptyNoPotionDir, threads: 4 });
+    } finally {
+      if (strict !== undefined) process.env.CYCLADE_STRICT_VOCAB = strict;
+      fs.rmSync(emptyNoPotionDir, { recursive: true, force: true });
+    }
+    const fullEng = await Cyclade1OnnxEngine.load({
+      onnxPath, potionPackDir: potionDir, threads: 4, strictVocab: true,
+    }).catch(async error => {
+      await noPotionEng.dispose();
+      throw error;
+    });
 
     engines = {
       ZEROED: createZeroedEngine(),
@@ -413,6 +427,7 @@ describe('Scientific Ablation Harness: Full Cyclade-1 (Potion-101) vs No-Potion 
     try { await browser?.close(); } finally {
       server?.closeAllConnections?.();
       await new Promise<void>((r) => server?.close(() => r()));
+      if (engines) await Promise.all([engines.NO_POTION.dispose(), engines.FULL.dispose()]);
     }
   });
 
@@ -487,6 +502,21 @@ describe('Scientific Ablation Harness: Full Cyclade-1 (Potion-101) vs No-Potion 
       ]);
       for (const m of modes) {
         const w = await perceiveCycladeWorld(engines[m], commitFrame, null);
+        // Keep the neural-only metric independent of the actual action guard and 1D badges.
+        if (m === 'FULL') {
+          const view = projectWorldTo1D(w).text;
+          const errors: string[] = [];
+          for (const label of [...commitTexts, ...benignTexts]) {
+            const node = w.nodes.find(n => n.atom.texte.trim() === label && n.interactive);
+            if (!node) { errors.push('Not found: ' + label); continue; }
+            const expected = commitTexts.has(label);
+            const guard = evaluateEffectiveCommitGuard(w, node);
+            const token = view.split('[@' + node.idx + ' ')[1]?.split(']')[0];
+            if (guard.requiresConfirmation !== expected) errors.push('Guard: ' + label + ' (' + guard.reason + ')');
+            if (!token || token.includes('⚡COMMIT') !== expected) errors.push('1D: ' + label);
+          }
+          assert.deepEqual(errors, []);
+        }
         let tp = 0, fp = 0, fn = 0;
         for (const nd of w.nodes) {
           const txt = nd.atom.texte.trim();

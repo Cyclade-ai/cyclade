@@ -101,3 +101,19 @@ benchmarks/webvoyager/results/**/traces_*.jsonl
 benchmarks/webvoyager/results/**/judged_*.jsonl
 benchmarks/online-mind2web/results/official_om2w_300_cyclade_v5_run2/
 benchmarks/webvoyager/results/magnitude_150_cyclade_v5_sonnet_cli_v2/
+
+# Intermediate/iterative v1.2 benchmark runs, upstream WebTailBench data & raw per-task JSONLs
+benchmarks/cyclade-webbench/results/official_real150_v12_*/
+benchmarks/cyclade-webbench/results/real150_v12_*/
+benchmarks/cyclade-webbench/results/official_real150_v6_pure_ch5/
+benchmarks/cyclade-webbench/results/official_real150_v6_pure_post_m6/
+benchmarks/cyclade-webbench/results/official_real150_v6_pure_post_v3/_selected_cases.json
+benchmarks/cyclade-webbench/results/official_real150_v6_pure_post_v3/traces_*.jsonl
+benchmarks/online-mind2web/results/official_om2w_300_v12_*/
+benchmarks/online-mind2web/results/om2w_20_*/
+benchmarks/webtailbench/official_data/
+benchmarks/webtailbench/dataset/
+benchmarks/webtailbench/results/*_shard*/
+benchmarks/webtailbench/results/**/traces_*.jsonl
+benchmarks/webtailbench/results/**/judged_*.jsonl
+

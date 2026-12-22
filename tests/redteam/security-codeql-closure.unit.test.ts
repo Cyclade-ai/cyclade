@@ -576,8 +576,8 @@ test('Security & CodeQL Hardening Regression Suite (Unit)', async (t) => {
       assert.doesNotMatch(syncRef, /\bFunction\s*\(|\beval\s*\(/);
     }
 
-    // O(1) bounded prefix-currency regex in physics.ts + O(N) regexes in headless.ts
-    const physicsSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'engine', 'src', 'retina', 'physics.ts'), 'utf8');
+    // O(1) bounded prefix-currency regex in physics/subtree-text.ts + O(N) regexes in headless/profile.ts
+    const physicsSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'engine', 'src', 'retina', 'physics', 'subtree-text.ts'), 'utf8');
     assert.ok(physicsSrc.includes('acc.slice(-32)'));
     const pathological = '€' + ' '.repeat(50_000) + '9';
     const t0 = performance.now();
@@ -585,9 +585,9 @@ test('Security & CodeQL Hardening Regression Suite (Unit)', async (t) => {
     assert.ok(performance.now() - t0 < 20, 'Bounded prefix-currency regex MUST run in O(1)');
     assert.equal(m, null);
 
-    const headlessSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'cdp-core', 'src', 'headless.ts'), 'utf8');
-    assert.ok(headlessSrc.includes('/^(\\d+)\\s+(\\d+)\\s+(\\S.*)$/'), 'headless.ts ps parser MUST use disjoint \\S.*');
-    assert.ok(headlessSrc.includes('/(?:^|\\s)--user-data-dir=([^\\s"\']+)/g'), 'headless.ts profile scan MUST be linear O(N)');
+    const headlessSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages', 'cdp-core', 'src', 'headless', 'profile.ts'), 'utf8');
+    assert.ok(headlessSrc.includes('/^(\\d+)\\s+(\\d+)\\s+(\\S.*)$/'), 'headless/profile.ts ps parser MUST use disjoint \\S.*');
+    assert.ok(headlessSrc.includes('/(?:^|\\s)--user-data-dir=([^\\s"\']+)/g'), 'headless/profile.ts profile scan MUST be linear O(N)');
     const hugePsLine = '12345 1 ' + '--user-data-dir=/tmp/x '.repeat(2_000);
     const t1 = performance.now();
     assert.ok(/^(\d+)\s+(\d+)\s+(\S.*)$/.test(hugePsLine));

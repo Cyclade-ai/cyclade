@@ -449,9 +449,9 @@ describe('Red-Team Wave 3A: Anti-IPI, Commit Gate, Neural Parity, MCP Resilience
   });
 
   it('Neural Train-Serve Parity: buildDenseNeighbors ranks neighbors by ef[12] (distance) + ef[13] + ef[25], NOT ef[2] (WEST one-hot)', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'packages/engine/src/brain/cyclade1.ts'), 'utf8');
+    const src = fs.readFileSync(path.join(ROOT, 'packages/engine/src/brain/cyclade1/graph-inputs.ts'), 'utf8');
     const fnMatch = src.match(/function buildDenseNeighbors\([\s\S]*?return \{ nbrIdx, nbrMask, nbrEdgeFeat \};/);
-    assert.ok(fnMatch, 'buildDenseNeighbors not found in cyclade1.ts');
+    assert.ok(fnMatch, 'buildDenseNeighbors not found in cyclade1/graph-inputs.ts');
     const body = fnMatch[0];
     assert.equal(
       /edgeFeat\[base \+ 2\]/.test(body),

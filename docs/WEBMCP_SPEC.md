@@ -126,8 +126,42 @@ Cyclade probes `document.modelContext` first (falling back to `navigator.modelCo
 | `siblingIndex` / `siblingCount` | `number` | Reading-order ordinal among same-role peers in the same container (desktop & mobile invariant) |
 | `matchMode` | `'semantic' \| 'dynamic_option' \| 'dynamic_text'` | Targeting mode — `dynamic_option` scopes to active autocomplete overlays/listboxes & excludes `<input>` controls when clicking dynamic suggestions like `{{input.destination}}` |
 | `preferFirstMatch` | `boolean` | Deterministically picks the first reading-order match when multiple dynamic suggestions start with the query (e.g. `"Marseille Saint-Charles"` vs `"Marseille Blancarde"`) |
-| `relativeTo` | `object` | Relational constraint (`SAME_ENTITY`, `LABELS_CONTROL`, `HEADS_GROUP`, `CONTROLS_TARGET`) with `containsText` or `containsDynamic` |
+| `relativeTo` | `object` | Relational constraint (`SAME_ROW`, `SAME_ENTITY`, `LABELS_CONTROL`, `HEADS_GROUP`, `CONTROLS_TARGET`) with `containsText` or `containsDynamic` |
 | `anchor128` / `iconAlign256` | `number[]` | L2-normalized 128-D structural embedding / 256-D visual icon embedding |
+
+A missing or blank input in a target label, alias or dynamic relation stops replay before the action. Matching preserves non-Latin letters and compares numeric identifiers as complete numbers. For example, `INV-10` cannot match `INV-100`.
+
+A `relativeTo` constraint applies to all three matching modes. The related text must be visible in the same frame and layer. `SAME_ENTITY` accepts a graph connection or a close row alignment within a pane. In a table, `SAME_ENTITY` respects the physical row boundary. The label, heading and control relations require their corresponding graph edges. When a relation supports both text constraints, both must match. Dynamic options default to the first match unless the caller supplies a margin. Set `preferFirstMatch: false` to require separation between similar suggestions.
+
+### Learning and repairing a table action
+
+Record a clean interaction with a visible record. For example, compile a click on the second of several identical `Inspect` links with `sample_inputs: {"id":"TK-101"}`. Inspect the exported anchor before using a different input.
+
+```json
+{
+  "label": "Inspect",
+  "roleHint": "link",
+  "relativeTo": {
+    "relation": "SAME_ROW",
+    "column": "Ticket",
+    "containsDynamic": "{{input.id}}"
+  }
+}
+```
+
+- `SAME_ROW` uses exactly one of `containsText` and `containsDynamic`. The latter accepts input templates. The whole visible key must match, including punctuation and leading zeros, ignoring case, canonical Unicode composition and repeated whitespace. A vertical screen coordinate, a hidden label or an input value cannot identify a record.
+- Automatic learning looks for a short visible alphanumeric reference containing a digit in a separate cell. A recognized identifier column can also supply a purely numeric key. When available, the heading travels with the anchor. Inspect the result if several identifier columns compete. Without reliable evidence, the compiler can leave the anchor without a row binding. Verify the input actually appears in the saved step.
+- The same binding works for form fields, selections, toggles and submit controls. A different row prevents two consecutive edits from being collapsed into one. Supplying the same sample record under two parameter names is ambiguous and prevents compilation.
+- Replay requires one visible row and one control matching the specified label or alias and role. A captured column heading must match when headers are present. On narrow screens with all headings hidden, only a single distinctive alphanumeric reference in the row can substitute. Frame, table and overlay boundaries still apply. The engine does not scroll to other pages of records automatically.
+- If `healRequest.cause` is `row_missing` or `row_ambiguous`, check the input and current view first. Changing thresholds cannot lift this constraint. If the cause is `control_changed`, check the current control and the previous steps for effects that may already have occurred.
+- An authorized `webmcp_heal` with a current handle checks the live node again and tests the proposed anchor without acting. Use the exact `healRequest.patchKey`, including a field index or `:submit`. For a dynamic target, use the same controller after the failed replay. A fresh `observe` is allowed. Label-only patches are marked `verifiedInView: false`. A successful check establishes the mapping on this view only.
+- Repairs preserve the workflow's record constraint and required label inputs. A simple renamed button containing the same unique identifier can recover its template automatically. More complex edits require an explicit template. Patches are local and bound to the document integrity. Saving a patch against a new document starts a new set of mappings. A stale mapping cannot migrate to a new workflow version. Verify a different safe record before sharing a repair.
+
+This additive relation requires a runtime that supports `SAME_ROW`. Existing workflows keep their recorded relations. Re-record a representative example to learn the stronger constraint.
+
+### Replaying a search
+
+A recorded search compiles to a fill and an anchored Enter. When an exact named search input has copies, replay can distinguish an on-screen field in the recorded region from off-screen copies in other regions of the same frame and layer. Two exact copies on screen remain ambiguous. When both adjacent steps use the same recorded anchor, replay rechecks the original control in the same document and frame, including its live focus and exact filled value. A replacement, a reset or focus moving to a different control stops the key. Verify an actual result using a result link, an expected URL or a business assertion before reporting completion.
 
 ### Site Step Kinds
 
@@ -145,6 +179,29 @@ Cyclade probes `document.modelContext` first (falling back to `navigator.modelCo
 > - **Safety ceilings:** up to `MAX_SITE_STEPS = 100` steps per site tool, `MAX_FLOW_STEPS = 100` steps per flow, `MAX_FOREACH_DEPTH = 3`, and `MAX_FLOW_DYNAMIC_STEPS = 500` total dynamic iterations.
 > - **Corporate intranet origins & policy inheritance:** `origins[]` uses strict `new URL()` validation accepting single-label intranet hosts (`http://erp:8080`, `https://intranet.corp.local`, `http://10.0.1.5:8080`, `http://[fd00::1]:8080`). `page.runWebMcp()` / `page.runWebMcpFlow()` inherit `allowPrivateNetwork`, `allowedPrivateOrigins`, `allowLocalhost`, `allowedLoopbackOrigins`, `blockedLoopbackPorts`, and `ignoreHTTPSErrors` from `page.getNavigationSecurityPolicy()`.
 > - **Intentional SDK-only boundaries:** `page.upload()`, `page.waitForDownload()`, and `browser.attachPopup()` are intentionally **SDK-only** (declarative `.webmcp` never reads arbitrary local files from disk). If a recorded trace includes `page.upload()`, `compileTraceToWebMcp()` emits an explicit non-fatal warning in `warnings[]`; keep file I/O in a thin TypeScript wrapper around `page.runWebMcp()`.
+
+### Checking a control change
+
+Use `expect.controlChange` to require a specific transition before replay proceeds. This step checks that choosing a shipping option enables the **Continue** button.
+
+```json
+{
+  "id": "delivery",
+  "kind": "act",
+  "action": "click",
+  "anchor": { "label": "Standard delivery", "roleHint": "radio" },
+  "expect": {
+    "controlChange": { "label": "Continue", "kind": "STATE_UNLOCKED" },
+    "noValidationErrors": true
+  }
+}
+```
+
+The literal label (1–120 characters) must identify exactly one visible interactive control **after** the action. Matching normalizes Unicode to NFC, whitespace and case. The [change kind](./CYCLADE_1D.md#observed-control-changes) must occur on that control. An already-enabled button, duplicate label, replaced node or prediction alone fails the expectation. A later passive read with `between_reads` cannot retroactively validate the action. Replay returns `status: "error"` and records the failed step. The action has already run, so check the current state before retrying.
+
+Use this option on required `act` steps with `click`, `fill`, `toggle`, `select`, `press` or `press_enter`. It selects browser replay for the whole tool so each gesture can be checked. Engines predating this option may ignore it. Test support with a deliberately unmet expectation before depending on it.
+
+For conditional forms, `"controlChange": { "label": "Department", "kind": "FIELD_REVEALED" }` requires an existing hidden native field to become visible in the same document. Inserting a new field or scrolling to an existing one cannot satisfy this check.
 
 ### Declarative `ExtractSource` Filters (Zero JS, Zero CSS)
 

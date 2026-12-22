@@ -1,0 +1,104 @@
+{
+  "timestamp": "2026-12-21T21:47:27Z",
+  "judge_model": "claude-sonnet-5-5",
+  "rows": [
+    {
+      "adapter": "cyclade_mcp",
+      "sdk_version": "Cyclade Browser (Cyclade-1 + Cyclade-1D)",
+      "llm_model": "claude-sonnet-5-5",
+      "n": 150,
+      "passed": 115,
+      "success_rate": 76.7,
+      "ci95": [
+        69.3,
+        82.7
+      ],
+      "avg_tokens": 117043,
+      "avg_tokens_in": 116053,
+      "avg_tokens_out": 990,
+      "usd_per_1k": 363.012,
+      "p50_s": 16.76,
+      "p90_s": 43.94,
+      "avg_turns": 9.3,
+      "error_rate": 0.0,
+      "per_site": {
+        "Allrecipes": {
+          "passed": 8,
+          "total": 10,
+          "rate": 80.0
+        },
+        "Amazon": {
+          "passed": 0,
+          "total": 10,
+          "rate": 0.0
+        },
+        "Apple": {
+          "passed": 8,
+          "total": 10,
+          "rate": 80.0
+        },
+        "ArXiv": {
+          "passed": 8,
+          "total": 10,
+          "rate": 80.0
+        },
+        "BBC News": {
+          "passed": 7,
+          "total": 10,
+          "rate": 70.0
+        },
+        "Booking": {
+          "passed": 10,
+          "total": 10,
+          "rate": 100.0
+        },
+        "Cambridge Dictionary": {
+          "passed": 9,
+          "total": 10,
+          "rate": 90.0
+        },
+        "Coursera": {
+          "passed": 8,
+          "total": 10,
+          "rate": 80.0
+        },
+        "ESPN": {
+          "passed": 8,
+          "total": 10,
+          "rate": 80.0
+        },
+        "GitHub": {
+          "passed": 7,
+          "total": 10,
+          "rate": 70.0
+        },
+        "Google Flights": {
+          "passed": 8,
+          "total": 10,
+          "rate": 80.0
+        },
+        "Google Map": {
+          "passed": 9,
+          "total": 10,
+          "rate": 90.0
+        },
+        "Google Search": {
+          "passed": 7,
+          "total": 10,
+          "rate": 70.0
+        },
+        "Huggingface": {
+          "passed": 10,
+          "total": 10,
+          "rate": 100.0
+        },
+        "Wolfram Alpha": {
+          "passed": 8,
+          "total": 10,
+          "rate": 80.0
+        }
+      }
+    }
+  ],
+  "mcnemar": []
+}

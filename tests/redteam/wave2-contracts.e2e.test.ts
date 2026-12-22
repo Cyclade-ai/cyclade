@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { linkModelsForTest } from '../fixtures/models';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   Cyclade1OnnxEngine,
@@ -100,11 +101,7 @@ interface McpClient {
 }
 
 function spawnMcpClient(opts: { tmpHome: string; tmpDir?: string; extraArgs?: string[] }): McpClient {
-  const defaultModels = path.join(os.homedir(), '.cyclade', 'models');
-  const linkedModels = path.join(opts.tmpHome, 'models');
-  if (fs.existsSync(defaultModels) && !fs.existsSync(linkedModels)) {
-    fs.symlinkSync(defaultModels, linkedModels, process.platform === 'win32' ? 'junction' : 'dir');
-  }
+  linkModelsForTest(opts.tmpHome);
   const child = spawn(process.execPath, [MCP_PATH, '--allow-localhost', ...(opts.extraArgs ?? [])], {
     env: {
       ...process.env,
