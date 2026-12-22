@@ -73,14 +73,106 @@ const DNS_PUBLIC_SAFE_CACHE = new Map<string, number>();
 /** Separate cache tracking hostnames whose DNS resolved 100% to authorized corporate intranet RFC1918/ULA IPs (used strictly for public-vs-intranet origin anti-pivot checks). */
 const DNS_PRIVATE_HOST_CACHE = new Map<string, number>();
 type DnsLookupFn = (host: string) => Promise<Array<{ address: string }>>;
-type DnsResolveOutcome = { records: Array<{ address: string }>; cacheableTtlMs: number } | 'timeout' | 'not_found';
+type DnsResolveOutcome =
+  | { records: Array<{ address: string }>; cacheableTtlMs: number }
+  | 'timeout'
+  | 'transient'
+  | 'not_found';
 /** Singleflight map coalescing concurrent in-flight DNS lookups per host (prevents resolver congestion / 4s timeout bursts on heavy pages like GitHub; GitHub Issue #7, thanks @jameswagar). */
 const DNS_IN_FLIGHT = new Map<string, Promise<DnsResolveOutcome>>();
 const CUSTOM_DNS_IN_FLIGHT = new WeakMap<DnsLookupFn, Map<string, Promise<DnsResolveOutcome>>>();
 const DNS_PUBLIC_CACHE_MAX_TTL_MS = 5_000;
 const DNS_PRIVATE_CACHE_TTL_MS = 60_000;
 const DNS_RESOLUTION_TIMEOUT_MS = 4_000;
+const DNS_PER_TRY_TIMEOUT_MS = 1_200;
+const DNS_PER_QUERY_TRIES = 2;
+const DNS_MAX_CONCURRENT_LOOKUPS = 16;
+const DNS_MAX_CONCURRENT_OS_LOOKUPS = 4;
 const DNS_CACHE_MAX_ENTRIES = 512;
+
+export interface DnsTtlRecord {
+  address: string;
+  ttl?: number;
+}
+
+export interface DnsResolverLike {
+  resolve4(host: string, options: { ttl: true }): Promise<DnsTtlRecord[]>;
+  resolve6(host: string, options: { ttl: true }): Promise<DnsTtlRecord[]>;
+  cancel(): void;
+}
+
+export interface DnsConcurrencyLimiter {
+  acquire(timeoutMs: number): Promise<(() => void) | null>;
+}
+
+export interface DnsResolutionDeps {
+  createResolver?: () => DnsResolverLike;
+  osLookup?: (host: string) => Promise<Array<{ address: string }>>;
+  timeoutMs?: number;
+  limiter?: DnsConcurrencyLimiter;
+  osLimiter?: DnsConcurrencyLimiter;
+}
+
+/**
+ * Bounded async concurrency limiter with deadline-aware waiter cancellation.
+ * Prevents heavy pages with dozens of distinct third-party hostnames from flooding
+ * the local stub resolver with simultaneous UDP queries and leaking slots on timeout.
+ */
+export function createDnsConcurrencyLimiter(maxConcurrent = DNS_MAX_CONCURRENT_LOOKUPS): DnsConcurrencyLimiter {
+  const limit = Math.max(1, Math.floor(maxConcurrent));
+  let active = 0;
+  type Waiter = {
+    settled: boolean;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: (release: (() => void) | null) => void;
+  };
+  const queue: Waiter[] = [];
+
+  const makeRelease = (): (() => void) => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      while (queue.length > 0) {
+        const next = queue.shift()!;
+        if (next.settled) continue;
+        next.settled = true;
+        clearTimeout(next.timer);
+        next.resolve(makeRelease());
+        return;
+      }
+      active = Math.max(0, active - 1);
+    };
+  };
+
+  return {
+    acquire(timeoutMs: number): Promise<(() => void) | null> {
+      if (active < limit) {
+        active++;
+        return Promise.resolve(makeRelease());
+      }
+      const boundedWait = Math.max(0, timeoutMs);
+      if (boundedWait === 0) return Promise.resolve(null);
+      return new Promise<(() => void) | null>((resolve) => {
+        const waiter: Waiter = {
+          settled: false,
+          timer: setTimeout(() => {
+            if (waiter.settled) return;
+            waiter.settled = true;
+            const idx = queue.indexOf(waiter);
+            if (idx >= 0) queue.splice(idx, 1);
+            resolve(null);
+          }, boundedWait),
+          resolve,
+        };
+        queue.push(waiter);
+      });
+    },
+  };
+}
+
+const DEFAULT_DNS_LIMITER = createDnsConcurrencyLimiter(DNS_MAX_CONCURRENT_LOOKUPS);
+const DEFAULT_OS_LOOKUP_LIMITER = createDnsConcurrencyLimiter(DNS_MAX_CONCURRENT_OS_LOOKUPS);
 
 function setBoundedCache(cache: Map<string, number>, key: string, exp: number): void {
   if (cache.size >= DNS_CACHE_MAX_ENTRIES && !cache.has(key)) {
@@ -352,61 +444,164 @@ async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promi
   }
 }
 
-async function resolveDnsRecordsWithTtlUncached(
+// Strict c-ares definitive negative-answer codes (excludes ENOTIMP, ESERVFAIL, EAI_AGAIN, etc.,
+// which leave the queried RR type unresolved).
+const DEFINITIVE_CARES_ABSENCE_CODES = new Set([
+  'ENODATA',
+  'ENOTFOUND',
+  'NODATA',
+  'NOTFOUND',
+]);
+
+function isDnsTimeoutError(reason: unknown): boolean {
+  const code = String((reason as { code?: unknown })?.code ?? '').toUpperCase();
+  return code === 'ETIMEOUT' || code === 'TIMEOUT' || code === 'ECANCELLED';
+}
+
+function isDefinitiveCaresAbsenceError(reason: unknown): boolean {
+  const code = String((reason as { code?: unknown })?.code ?? '').toUpperCase();
+  return DEFINITIVE_CARES_ABSENCE_CODES.has(code);
+}
+
+export async function resolveDnsRecordsWithTtlUncached(
   host: string,
   customLookup?: DnsLookupFn,
+  deps?: DnsResolutionDeps,
 ): Promise<DnsResolveOutcome> {
+  const timeoutMs = deps?.timeoutMs ?? DNS_RESOLUTION_TIMEOUT_MS;
   if (customLookup) {
-    const res = await raceWithTimeout(customLookup(host), DNS_RESOLUTION_TIMEOUT_MS);
-    if (res === DNS_TIMEOUT_SENTINEL) return 'timeout';
-    if (!Array.isArray(res) || res.length === 0) return 'not_found';
-    return { records: res, cacheableTtlMs: 0 };
+    try {
+      const res = await raceWithTimeout(Promise.resolve().then(() => customLookup(host)), timeoutMs);
+      if (res === DNS_TIMEOUT_SENTINEL) return 'timeout';
+      if (!Array.isArray(res) || res.length === 0) return 'not_found';
+      return { records: res, cacheableTtlMs: 0 };
+    } catch (err) {
+      if (isDnsTimeoutError(err)) return 'timeout';
+      // Custom callbacks may wrap `dns.lookup()` where `ENOTFOUND` is ambiguous (e.g. EMFILE),
+      // so any thrown lookup error fails closed; returning `[]` explicitly signals absence.
+      return 'transient';
+    }
   }
+
   const tStart = Date.now();
-  const ttlRes = await raceWithTimeout(
-    Promise.allSettled([
-      dns.promises.resolve4(host, { ttl: true }),
-      dns.promises.resolve6(host, { ttl: true }),
-    ]),
-    DNS_RESOLUTION_TIMEOUT_MS,
-  );
-  if (ttlRes === DNS_TIMEOUT_SENTINEL) return 'timeout';
-  const records: Array<{ address: string }> = [];
-  let minTtlSec = Number.POSITIVE_INFINITY;
-  for (const settled of ttlRes) {
-    if (settled.status === 'fulfilled' && Array.isArray(settled.value)) {
-      for (const rec of settled.value) {
-        if (rec && typeof rec.address === 'string' && rec.address) {
-          records.push({ address: rec.address });
-          if (typeof rec.ttl === 'number' && Number.isFinite(rec.ttl)) {
-            if (rec.ttl < minTtlSec) minTtlSec = rec.ttl;
-          } else {
-            minTtlSec = 0;
+  const limiter = deps?.limiter ?? DEFAULT_DNS_LIMITER;
+  const release = await limiter.acquire(timeoutMs);
+  if (!release) return 'timeout';
+
+  let needsOsFallback = false;
+  try {
+    const remainingBeforeQuery = timeoutMs - (Date.now() - tStart);
+    if (remainingBeforeQuery <= 0) return 'timeout';
+
+    // Isolate every lookup in its own bounded c-ares Resolver so:
+    //   1. A single dropped UDP packet retries within DNS_PER_TRY_TIMEOUT_MS (1.2s) instead of
+    //      waiting for c-ares's default 5s timeout (which exceeds the 4s fail-closed deadline).
+    //   2. Any outer timeout immediately invokes `resolver.cancel()`, preventing zombie retries
+    //      from saturating the local stub resolver across subsequent navigations.
+    const resolver: DnsResolverLike = deps?.createResolver
+      ? deps.createResolver()
+      : new dns.promises.Resolver({ timeout: DNS_PER_TRY_TIMEOUT_MS, tries: DNS_PER_QUERY_TRIES });
+
+    let allSettledDone = false;
+    const p4 = Promise.resolve().then(() => resolver.resolve4(host, { ttl: true }));
+    const p6 = Promise.resolve().then(() => resolver.resolve6(host, { ttl: true }));
+    const settledPromise = Promise.allSettled([p4, p6]).then((res) => {
+      allSettledDone = true;
+      return res;
+    });
+
+    const ttlRes = await raceWithTimeout(settledPromise, remainingBeforeQuery);
+    if (ttlRes === DNS_TIMEOUT_SENTINEL) {
+      if (!allSettledDone) {
+        try {
+          resolver.cancel();
+        } catch {
+          /* ignore */
+        }
+      }
+      return 'timeout';
+    }
+
+    // Dual-stack fail-closed SSRF invariant: only definitive c-ares negative answers (ENODATA /
+    // ENOTFOUND) prove an address family has no records. Timeouts and inconclusive/transient
+    // failures (ESERVFAIL / ENOTIMP / EAI_AGAIN / EREFUSED) MUST fail closed without caching.
+    let sawTransient = false;
+    for (const settled of ttlRes) {
+      if (settled.status === 'rejected') {
+        if (isDnsTimeoutError(settled.reason)) return 'timeout';
+        if (!isDefinitiveCaresAbsenceError(settled.reason)) sawTransient = true;
+      }
+    }
+    if (sawTransient) return 'transient';
+
+    const records: Array<{ address: string }> = [];
+    let minTtlSec = Number.POSITIVE_INFINITY;
+    for (const settled of ttlRes) {
+      if (settled.status === 'fulfilled' && Array.isArray(settled.value)) {
+        for (const rec of settled.value) {
+          if (rec && typeof rec.address === 'string' && rec.address) {
+            records.push({ address: rec.address });
+            if (typeof rec.ttl === 'number' && Number.isFinite(rec.ttl)) {
+              if (rec.ttl < minTtlSec) minTtlSec = rec.ttl;
+            } else {
+              minTtlSec = 0;
+            }
           }
         }
       }
     }
+    if (records.length > 0) {
+      const boundedTtlSec = Number.isFinite(minTtlSec) ? Math.max(0, minTtlSec) : 0;
+      const cacheableTtlMs =
+        boundedTtlSec <= 0 ? 0 : Math.min(boundedTtlSec * 1000, DNS_PUBLIC_CACHE_MAX_TTL_MS);
+      return { records, cacheableTtlMs };
+    }
+    needsOsFallback = true;
+  } finally {
+    // Always release the c-ares slot immediately so stalled OS fallbacks never block healthy DNS queries.
+    release();
   }
-  if (records.length > 0) {
-    const boundedTtlSec = Number.isFinite(minTtlSec) ? Math.max(0, minTtlSec) : 0;
-    const cacheableTtlMs =
-      boundedTtlSec <= 0 ? 0 : Math.min(boundedTtlSec * 1000, DNS_PUBLIC_CACHE_MAX_TTL_MS);
-    return { records, cacheableTtlMs };
-  }
-  // Fallback to OS resolver (`dns.promises.lookup`) for `/etc/hosts`, mDNS, or corporate search suffixes — NEVER cached cross-nav!
-  const remainingMs = Math.max(250, DNS_RESOLUTION_TIMEOUT_MS - (Date.now() - tStart));
+
+  if (!needsOsFallback) return 'not_found';
+
+  // Fallback to OS resolver (`dns.promises.lookup`) for `/etc/hosts`, mDNS, or corporate search
+  // suffixes — isolated in its own concurrency pool, strictly bounded by remaining deadline, NEVER cached cross-nav.
+  const remainingBeforeOs = timeoutMs - (Date.now() - tStart);
+  if (remainingBeforeOs <= 0) return 'timeout';
+  const osLimiter = deps?.osLimiter ?? DEFAULT_OS_LOOKUP_LIMITER;
+  const releaseOs = await osLimiter.acquire(remainingBeforeOs);
+  if (!releaseOs) return 'timeout';
+
+  let deferOsRelease = false;
   try {
-    const lookupRes = await raceWithTimeout(
-      dns.promises.lookup(host, { all: true, verbatim: true }),
-      remainingMs,
-    );
-    if (lookupRes === DNS_TIMEOUT_SENTINEL) return 'timeout';
-    if (!Array.isArray(lookupRes) || lookupRes.length === 0) return 'not_found';
-    return { records: lookupRes, cacheableTtlMs: 0 };
-  } catch (err) {
-    const code = String((err as { code?: unknown })?.code ?? '');
-    if (code === 'ETIMEOUT' || code === 'TIMEOUT') return 'timeout';
-    return 'not_found';
+    const remainingMs = timeoutMs - (Date.now() - tStart);
+    if (remainingMs <= 0) return 'timeout';
+    const osLookup =
+      deps?.osLookup ?? ((h: string) => dns.promises.lookup(h, { all: true, verbatim: true }));
+    const lookupPromise = Promise.resolve().then(() => osLookup(host));
+    lookupPromise.catch(() => {});
+    try {
+      const lookupRes = await raceWithTimeout(lookupPromise, remainingMs);
+      if (lookupRes === DNS_TIMEOUT_SENTINEL) {
+        // `getaddrinfo` cannot be cancelled once started; hold the OS fallback slot until it settles
+        // so repeated fallback timeouts cannot pile up unbounded background libuv threads.
+        deferOsRelease = true;
+        lookupPromise.then(
+          () => releaseOs(),
+          () => releaseOs(),
+        );
+        return 'timeout';
+      }
+      if (!Array.isArray(lookupRes) || lookupRes.length === 0) return 'not_found';
+      return { records: lookupRes, cacheableTtlMs: 0 };
+    } catch (err) {
+      if (isDnsTimeoutError(err)) return 'timeout';
+      // Per Node.js docs, `dns.lookup()` maps both NXDOMAIN and local system failures (e.g. EMFILE)
+      // to `ENOTFOUND`, so a rejected OS lookup is never definitive proof of absence — fail closed.
+      return 'transient';
+    }
+  } finally {
+    if (!deferOsRelease) releaseOs();
   }
 }
 
@@ -476,6 +671,13 @@ export async function assertSafeNavigationUrlWithDns(
       throw new SsrfBlockedError(
         urlStr,
         `DNS resolution timed out for "${host}" after ${DNS_RESOLUTION_TIMEOUT_MS}ms (fail-closed)`,
+      );
+    }
+    if (resolved === 'transient') {
+      DNS_PUBLIC_SAFE_CACHE.delete(host);
+      throw new SsrfBlockedError(
+        urlStr,
+        `DNS resolution failed transiently for "${host}" (fail-closed)`,
       );
     }
     if (resolved === 'not_found') {
@@ -560,7 +762,8 @@ export async function assertSafeNavigationUrlWithDns(
     }
   } catch (err) {
     if (err instanceof SsrfBlockedError) throw err;
-    // DNS lookup errors (ENOTFOUND/EAI_AGAIN) are surfaced by Chromium navigation as NavigationError
+    DNS_PUBLIC_SAFE_CACHE.delete(host);
+    throw new SsrfBlockedError(urlStr, `DNS resolution failed for "${host}" (fail-closed)`);
   }
 }
 
