@@ -7,7 +7,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/Cyclade-ai/cyclade/blob/main/LICENSE)
 
-https://github.com/user-attachments/assets/2058109a-93be-4970-9146-49f77ea1f4f7
+https://github.com/user-attachments/assets/3b9cf0b7-3534-4788-8db1-56c1c6796a3e
 
 [Watch the 60s launch film on Hugging Face](https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/cyclade-demo-60s.mp4) · [Full 2m18s walkthrough](https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/cyclade-demo.mp4)
 
