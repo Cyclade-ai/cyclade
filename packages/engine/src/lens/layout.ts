@@ -812,6 +812,8 @@ function detectVerticalRailRiver(
   if (baseNodes.length < 8) return null;
 
   let best: { cutX: number; startY: number; score: number } | null = null;
+  const vetoedRowLockedGaps: Array<{ x0: number; x1: number; minY: number; maxY: number }> = [];
+  const vetoedRailSplits: Array<{ x0: number; x1: number; startY: number }> = [];
   for (const startY of [64, 150, 225, 290]) {
     const sub = baseNodes.filter((id) => world.nodes[id].atom.vpRect[1] >= startY);
     if (sub.length < 8) continue;
@@ -854,11 +856,22 @@ function detectVerticalRailRiver(
             if (b >= 0) rightBoxCounts.set(b, (rightBoxCounts.get(b) ?? 0) + 1);
           }
           let cutsSharedContainerBox = false;
+          let sharedCompactRowBoxes = 0;
           for (const [b, lCnt] of leftBoxCounts.entries()) {
             const rCnt = rightBoxCounts.get(b) ?? 0;
-            if (lCnt >= 2 && rCnt >= 2) {
-              const box = world.retina.champ.boites[b];
-              if (box && box.vpRect[2] < vw * 0.88) {
+            if (rCnt < 1) continue;
+            const box = world.retina.champ.boites[b];
+            if (!box) continue;
+            if (lCnt >= 2 && rCnt >= 2 && box.vpRect[2] < vw * 0.88) {
+              cutsSharedContainerBox = true;
+              break;
+            }
+            // Multiple compact horizontal row containers (`h <= 140px`) spanning across `cutX`
+            // indicate a row-structured table/list (even when the table spans >= 88% of viewport width
+            // or column 0 contains only a single row-key node).
+            if (box.vpRect[3] > 0 && box.vpRect[3] <= 140) {
+              sharedCompactRowBoxes++;
+              if (sharedCompactRowBoxes >= 2) {
                 cutsSharedContainerBox = true;
                 break;
               }
@@ -867,16 +880,16 @@ function detectVerticalRailRiver(
           const railTabularCount = railSide.filter((it) => {
             const nd = world.nodes[it.id];
             return (
-              nd.atom.tag === 'TD' ||
-              nd.atom.tag === 'TH' ||
-              nd.role40 === 'TABLE_CELL' ||
-              nd.role40 === 'TABLE_HEADER' ||
+              isExplicitTableNode(nd) ||
+              Boolean(nd.atom.tableCell) ||
               nd.role40 === 'METRIC_VALUE'
             );
           }).length;
-          const railModelVotes = railSide.filter(
-            (it) => world.nodes[it.id].region8 === (side === 'left' ? 'LEFT_RAIL' : 'RIGHT_RAIL'),
-          ).length;
+          const targetRegion = side === 'left' ? 'LEFT_RAIL' : 'RIGHT_RAIL';
+          const railModelVotes = railSide.filter((it) => {
+            const nd = world.nodes[it.id];
+            return nd.region8 === targetRegion && nd.regionConf >= 0.52;
+          }).length;
 
           const clusterDistinctYs = (arr: typeof xIvs): number[] => {
             const cys = arr.map((it) => (it.y0 + it.y1) * 0.5).sort((a, b) => a - b);
@@ -884,19 +897,68 @@ function detectVerticalRailRiver(
             for (const y of cys) if (!outY.length || y - outY[outY.length - 1] > 10) outY.push(y);
             return outY;
           };
+          const clusterRows = (arr: typeof xIvs): Array<typeof xIvs> => {
+            const sorted = [...arr].sort((a, b) => (a.y0 + a.y1) * 0.5 - (b.y0 + b.y1) * 0.5);
+            const rows: Array<{ items: typeof xIvs; anchorCy: number; maxY: number }> = [];
+            for (const it of sorted) {
+              const cy = (it.y0 + it.y1) * 0.5;
+              const last = rows[rows.length - 1];
+              if (!last || (cy - last.anchorCy > 10 && it.y0 >= last.maxY - 2)) {
+                rows.push({ items: [it], anchorCy: cy, maxY: it.y1 });
+              } else {
+                last.items.push(it);
+                if (it.y1 > last.maxY) last.maxY = it.y1;
+              }
+            }
+            return rows.map((r) => r.items);
+          };
           let isRowLockedTableColumn = false;
-          if (side === 'left' && railModelVotes < railSide.length * 0.35) {
-            const railYs = clusterDistinctYs(railSide);
+          if (railModelVotes < railSide.length * 0.35) {
+            const railRows = clusterRows(railSide);
             const mainYs = clusterDistinctYs(mainSide);
-            if (railYs.length >= 4 && mainYs.length >= 4) {
-              const matchedRows = railYs.filter((ry) => mainYs.some((my) => Math.abs(my - ry) <= 5)).length;
-              if (matchedRows >= 4 && matchedRows / railYs.length >= 0.65) isRowLockedTableColumn = true;
+            const matchedRowList = railRows.filter((row) =>
+              row.some((r) => {
+                const rcy = (r.y0 + r.y1) * 0.5;
+                return mainSide.some((m) => Math.abs((m.y0 + m.y1) * 0.5 - rcy) <= 5);
+              }),
+            );
+            const matchedRows = matchedRowList.length;
+            const railMinY = Math.min(...railSide.map((it) => it.y0));
+            const continuesVetoedTable = vetoedRowLockedGaps.some(
+              (vg) =>
+                Math.min(cur.x0, vg.x1) - Math.max(maxEnd, vg.x0) >= 14 &&
+                (railMinY <= vg.maxY || (matchedRows >= 2 && matchedRows === railRows.length)),
+            );
+            if (continuesVetoedTable) {
+              isRowLockedTableColumn = true;
+            } else {
+              const minRows = railRows.length === 3 && railModelVotes === 0 ? 3 : 4;
+              if (
+                railRows.length >= minRows &&
+                mainYs.length >= minRows &&
+                matchedRows >= minRows &&
+                (minRows === 3 ? matchedRows === 3 : matchedRows / railRows.length >= 0.65)
+              ) {
+                isRowLockedTableColumn = true;
+                const matchedRowItems = matchedRowList.flatMap((row) =>
+                  row.flatMap((r) => {
+                    const rcy = (r.y0 + r.y1) * 0.5;
+                    return [r, ...mainSide.filter((m) => Math.abs((m.y0 + m.y1) * 0.5 - rcy) <= 5)];
+                  }),
+                );
+                const matchedMinY = Math.min(...matchedRowItems.map((it) => it.y0));
+                const matchedMaxY = Math.max(...matchedRowItems.map((it) => it.y1));
+                vetoedRowLockedGaps.push({ x0: maxEnd, x1: cur.x0, minY: matchedMinY, maxY: matchedMaxY });
+              }
             }
           }
           const isMainDataSplit =
             cutsSharedContainerBox ||
             isRowLockedTableColumn ||
             (railTabularCount >= railSide.length * 0.25 && railModelVotes < railSide.length * 0.15);
+          if (isMainDataSplit) {
+            vetoedRailSplits.push({ x0: maxEnd, x1: cur.x0, startY });
+          }
 
           let isCardGridColumn = false;
           if (side === 'right') {
@@ -934,16 +996,89 @@ function detectVerticalRailRiver(
   }
   if (!best) return null;
   let maxCrossingBottom = 64;
+  let maxSharedBoxBottom = 64;
+  const aboveLeftBoxes = new Map<number, number>();
+  const aboveRightBoxes = new Map<number, number>();
   for (const id of candIds) {
     const a = world.nodes[id].atom;
     if (a.zPlane !== 0) continue;
     const [x0, y0, w0, h0] = a.vpRect;
+    const b = a.boiteParente;
+    if (b >= 0) {
+      const box = world.retina.champ.boites[b];
+      if (box && box.vpRect[1] + box.vpRect[3] >= 64 && box.vpRect[1] < best.startY) {
+        if (x0 + w0 <= best.cutX + 2) aboveLeftBoxes.set(b, (aboveLeftBoxes.get(b) ?? 0) + 1);
+        else if (x0 >= best.cutX - 2) aboveRightBoxes.set(b, (aboveRightBoxes.get(b) ?? 0) + 1);
+      }
+    }
     if (y0 < 64) continue;
     if (x0 < best.cutX - 4 && x0 + w0 > best.cutX + 4 && y0 < best.startY) {
       maxCrossingBottom = Math.max(maxCrossingBottom, y0 + h0);
     }
   }
-  return { cutX: best.cutX, startY: Math.min(best.startY, maxCrossingBottom + 2) };
+  for (const [b, lCnt] of aboveLeftBoxes.entries()) {
+    const rCnt = aboveRightBoxes.get(b) ?? 0;
+    if (rCnt < 1) continue;
+    const box = world.retina.champ.boites[b];
+    if (!box) continue;
+    const isSharedRowOrCard =
+      (box.vpRect[3] > 0 && box.vpRect[3] <= 140) ||
+      (lCnt >= 2 && rCnt >= 2 && box.vpRect[2] < vw * 0.88);
+    if (isSharedRowOrCard) {
+      const boxBottom = box.vpRect[1] + box.vpRect[3];
+      maxCrossingBottom = Math.max(maxCrossingBottom, boxBottom);
+      maxSharedBoxBottom = Math.max(maxSharedBoxBottom, boxBottom);
+    }
+  }
+  for (const vg of vetoedRowLockedGaps) {
+    // Never let `startY` sit above an upper vetoed row-locked table on `best`'s rail side
+    // (whether the lower gutter overlaps `vg` or sits disjointly past both columns of the upper table).
+    const tableCapturedByRail = side === 'left' ? vg.x0 <= best.cutX : vg.x1 >= best.cutX;
+    if (!tableCapturedByRail) continue;
+    const isUpperTable =
+      vg.maxY < best.startY ||
+      candIds.filter((id) => {
+        const a = world.nodes[id].atom;
+        if (a.zPlane !== 0) return false;
+        const [x0, y0, w0, h0] = a.vpRect;
+        if (y0 < 64 || y0 + h0 > vg.minY + 4) return false;
+        return side === 'left' ? x0 + w0 <= best.cutX + 2 : x0 >= best.cutX - 2;
+      }).length < 4;
+    if (isUpperTable) {
+      maxCrossingBottom = Math.max(maxCrossingBottom, vg.maxY);
+      maxSharedBoxBottom = Math.max(maxSharedBoxBottom, vg.maxY);
+    }
+  }
+  const wasCutVetoedAbove = vetoedRailSplits.some(
+    (vs) => vs.startY < best.startY && best.cutX >= vs.x0 - 2 && best.cutX <= vs.x1 + 2,
+  );
+  if (wasCutVetoedAbove) {
+    for (const id of candIds) {
+      const a = world.nodes[id].atom;
+      if (a.zPlane !== 0) continue;
+      const [x0, y0, w0, h0] = a.vpRect;
+      if (y0 < 64 || y0 >= best.startY) continue;
+      const onRailSide = side === 'left' ? x0 + w0 <= best.cutX + 2 : x0 >= best.cutX - 2;
+      if (onRailSide) {
+        maxCrossingBottom = Math.max(maxCrossingBottom, y0 + h0);
+        maxSharedBoxBottom = Math.max(maxSharedBoxBottom, y0 + h0);
+      }
+    }
+  }
+  const loweredStartY = Math.min(best.startY, maxCrossingBottom + 2);
+  const startY = maxSharedBoxBottom > 64 ? Math.max(loweredStartY, maxSharedBoxBottom + 8) : loweredStartY;
+  if (startY > best.startY) {
+    let railRem = 0;
+    let mainRem = 0;
+    for (const id of baseNodes) {
+      const [x0, y0, w0] = world.nodes[id].atom.vpRect;
+      if (y0 < startY) continue;
+      if (side === 'left' ? x0 + w0 <= best.cutX + 2 : x0 >= best.cutX - 2) railRem++;
+      else if (side === 'left' ? x0 >= best.cutX - 2 : x0 + w0 <= best.cutX + 2) mainRem++;
+    }
+    if (railRem < 4 || mainRem < 4) return null;
+  }
+  return { cutX: best.cutX, startY };
 }
 
 /** Loi 3 : Cohérence Spatiale des Macro-Régions (Cyclade-1 `region8` + rivières verticales 2D). */
