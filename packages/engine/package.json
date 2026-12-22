@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/engine",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "license": "Apache-2.0",
   "description": "Local AI-native browser engine for TypeScript & Node.js — 28.4M CPU ONNX perception (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & .webmcp replay",
   "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",

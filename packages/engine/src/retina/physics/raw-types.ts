@@ -12,6 +12,14 @@ import type {
   TableCellGeometry,
 } from "../physics-types";
 
+export interface ClippedLinkMeta {
+  /** Tightest ancestor clipping container rect in document coordinates. */
+  clipBox: Rect;
+}
+
+/** Side-table of horizontally clipped table-cell link atoms needing live Range prefix refinement. */
+export const clippedLinkMeta = new WeakMap<AtomeVisuel, ClippedLinkMeta>();
+
 export type RawOptics = OptiqueAtome & { colorAlpha: number; fgRaw: Rgba };
 
 export interface RawNodeInfo {
@@ -58,6 +66,7 @@ export interface RawNodeInfo {
   isBreadcrumb: boolean;
   isMainContent: boolean;
   isClipped: boolean;
+  clippedLinkBox?: Rect;
   clickPoint: [number, number];
   forAttr: string;
   idAttr: string;

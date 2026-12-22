@@ -293,7 +293,7 @@ export async function verifiedPoint(
         const id=h.id?'#'+h.id:'';
         const cls=(typeof h.className==='string'&&h.className)?'.'+h.className.split(/\\s+/).filter(Boolean).slice(0,2).join('.'):'';
         const txt=(h.getAttribute&&(h.getAttribute('aria-label')||h.getAttribute('placeholder'))||h.textContent||'').replace(/\\s+/g,' ').trim().slice(0,40);
-        blocker=(h.tagName||'?').toLowerCase()+id+cls+(txt?(' « '+txt+' »'):'');
+        blocker=(h.tagName||'?').toLowerCase()+id+cls+(txt?(' "'+txt+'"'):'');
         blockerPt=[x,y];
       }
     }

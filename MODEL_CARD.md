@@ -111,7 +111,7 @@ model-index:
 
 <video controls playsinline preload="metadata" width="100%" poster="https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/01-hero-cyclade.png" src="https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/cyclade-demo-60s.mp4"></video>
 
-*[Watch the full 2m18s launch walkthrough on Hugging Face](https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/cyclade-demo.mp4)*
+*[Watch the 60s launch film](https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/cyclade-demo-60s.mp4) · [Full 2m18s walkthrough on Hugging Face](https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/cyclade-demo.mp4)*
 
 **Cyclade-1 (`v1.1`)** is a fine-tuned update to `Cyclade-1` (`28.4M` learned weights · `29.7 MiB` INT8 ONNX · **`46.5 MiB`** full runtime pack with the compacted `682 KiB` `potion101_32k` vocabulary) — a **tri-modal, spatio-temporal, and causal web perception model** designed to run **100% locally on CPU** via `onnxruntime-node` / `onnxruntime`, with zero GPU requirement and zero screenshots sent to external cloud APIs.
 

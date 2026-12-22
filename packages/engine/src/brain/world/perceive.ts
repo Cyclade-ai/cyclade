@@ -127,7 +127,8 @@ export async function perceiveCycladeWorld(
   const guardEdgeIndex = buildGuardEdgeIndex(perc, scene12);
   let occludedCount = 0;
   let loading = false;
-  let visibleDialogZ1 = modalScope.has(retina.champ);
+  const activeModalScope = modalScope.get(retina.champ);
+  let visibleDialogZ1 = Boolean(activeModalScope);
 
   // Synchroniser la valeur live JS (`el.value`) et l'audit optique CSS (`isTextHidden`) depuis `liveProbe`/`oopifProbes`
   // via l'aligneur canonique `alignProbes` (préserve l'isolation same-origin iframe + sous-iframe OOPIF).
@@ -207,6 +208,20 @@ export async function perceiveCycladeWorld(
 
   for (let i = 0; i < n; i++) {
     const atom = retina.champ.atomes[i];
+    if (activeModalScope && activeModalScope.size > 0) {
+      const inModal =
+        (!atom.frameDepth && !atom.frameSessionId && activeModalScope.has(atom.backendId)) ||
+        (atom.frameOwnerBackendId !== undefined &&
+          atom.frameOwnerBackendId > 0 &&
+          activeModalScope.has(atom.frameOwnerBackendId));
+      if (!inModal && !atom.occluded) {
+        atom.occluded = true;
+        atom.occludedRatio = 1;
+        atom.zPlane = 0;
+      } else if (inModal && atom.zPlane < 1) {
+        atom.zPlane = 1;
+      }
+    }
     if (atom.occluded) occludedCount++;
     if (atom.zPlane >= 1 && !atom.occluded && (atom.roleAttr === 'dialog' || atom.roleAttr === 'alertdialog')) {
       visibleDialogZ1 = true;

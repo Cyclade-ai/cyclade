@@ -205,24 +205,149 @@ export function readable(
   );
 }
 
+interface ResolvedTableHeaders {
+  headerRows: number;
+  leafHeads: number[][];
+  leafLabels: Array<string | undefined>;
+  groupedLabels: Array<string | undefined>;
+  multiLevel: boolean;
+}
+
 interface TableEvidence {
   tables: Set<VisibleTable>;
   words: Map<number, string>;
   controls: Map<number, string>;
+  headers: Map<VisibleTable, ResolvedTableHeaders | null>;
   seen: boolean;
   rendered: number;
 }
 
 interface CellMatch {
+  table: VisibleTable;
+  col: number;
   ids: number[];
   heads: number[][];
+  headLabels: Array<string | undefined>;
   cells: number[][];
+}
+
+function resolveTableHeaders(
+  table: VisibleTable,
+  world: CycladeWorld,
+  words: Map<number, string>,
+): ResolvedTableHeaders | null {
+  if (table.stacked || !table.header || table.grid.length < 2) return null;
+  const colCount = table.grid[0]?.length ?? 0;
+  if (colCount === 0) return null;
+  const cell = (ids: number[]) => world.nodes[ids[0]].atom.tableCell!;
+  const singleWord = (ids: number[]) => (ids.length === 1 ? words.get(ids[0]) : undefined);
+  const isHeaderCell = (ids: number[]) =>
+    ids.length > 0 && ids.every((id) => Boolean(world.nodes[id].atom.tableCell?.columnHeader));
+
+  let headerRows = 1;
+  while (
+    headerRows < table.grid.length &&
+    table.grid[headerRows].some((ids) => ids.length > 0) &&
+    table.grid[headerRows].every((ids) => ids.length === 0 || isHeaderCell(ids))
+  ) {
+    headerRows++;
+  }
+  if (headerRows >= table.grid.length) return null;
+  if (!table.grid[headerRows].some((ids) => ids.some((id) => !world.nodes[id].atom.tableCell?.columnHeader))) {
+    return null;
+  }
+
+  if (headerRows === 1) {
+    const leafHeads = table.grid[0];
+    const leafLabels = leafHeads.map(singleWord);
+    return { headerRows: 1, leafHeads, leafLabels, groupedLabels: leafLabels, multiLevel: false };
+  }
+
+  const leafRow = new Array<number>(colCount).fill(-1);
+  const leafHeads: number[][] = Array.from({ length: colCount }, () => []);
+  const leafLabels: Array<string | undefined> = new Array(colCount).fill(undefined);
+  for (let c = 0; c < colCount; c++) {
+    for (let r = headerRows - 1; r >= 0; r--) {
+      if (table.grid[r][c].length > 0) {
+        leafRow[c] = r;
+        leafHeads[c] = table.grid[r][c];
+        leafLabels[c] = singleWord(leafHeads[c]);
+        break;
+      }
+    }
+  }
+
+  const prefixes: string[][] = Array.from({ length: colCount }, () => []);
+  for (let r = 0; r < headerRows - 1; r++) {
+    const row = table.grid[r];
+    for (let i = 0; i < colCount; i++) {
+      const parentIds = row[i];
+      if (!parentIds.length) continue;
+      if (r === leafRow[i]) {
+        const p = cell(parentIds);
+        const pEnd = p.x + p.width;
+        for (let j = i + 1; j < colCount && !row[j].length; j++) {
+          if (leafRow[j] > r && leafHeads[j].length) {
+            const child = cell(leafHeads[j]);
+            if (child.x < pEnd - 2) return null;
+          }
+        }
+        continue;
+      }
+      const parentText = singleWord(parentIds);
+      if (!parentText) return null;
+      const parent = cell(parentIds);
+      const end = parent.x + parent.width;
+      let edge = parent.x;
+      let j = i;
+      let childrenCount = 0;
+      while (j < colCount && (j === i || !row[j].length)) {
+        let nextR = -1;
+        for (let rr = r + 1; rr < headerRows; rr++) {
+          if (table.grid[rr][j].length) {
+            nextR = rr;
+            break;
+          }
+        }
+        if (nextR < 0) break;
+        const childIds = table.grid[nextR][j];
+        const child = cell(childIds);
+        if (child.y <= parent.y || Math.abs(child.x - edge) > 2 || child.width <= 2) return null;
+        const childEnd = child.x + child.width;
+        if (childEnd > end + 2) return null;
+        let nextJ = j + 1;
+        while (
+          nextJ < colCount &&
+          !row[nextJ].length &&
+          !table.grid[nextR][nextJ].length &&
+          leafRow[nextJ] > nextR &&
+          leafHeads[nextJ].length &&
+          cell(leafHeads[nextJ]).x + cell(leafHeads[nextJ]).width <= childEnd + 2
+        ) {
+          nextJ++;
+        }
+        edge = childEnd;
+        childrenCount++;
+        j = nextJ;
+        if (Math.abs(edge - end) <= 2) break;
+      }
+      if (j - i < 2 || childrenCount < 2 || Math.abs(edge - end) > 2) return null;
+      for (let k = i; k < j; k++) {
+        prefixes[k].push(parentText);
+      }
+    }
+  }
+
+  const groupedLabels = leafLabels.map((lbl, c) =>
+    lbl ? (prefixes[c].length ? [...prefixes[c], lbl].join(' / ') : lbl) : undefined,
+  );
+  return { headerRows, leafHeads, leafLabels, groupedLabels, multiLevel: true };
 }
 
 function resolveCell(
   { key, row, column }: Pick<CellExpectation, 'key' | 'row' | 'column'>,
   world: CycladeWorld,
-  { tables, words }: TableEvidence,
+  { tables, words, headers }: TableEvidence,
 ): CellMatch | 'missing' | 'ambiguous' {
   if (world.retina.champ.incompleteVisibleTable) return 'ambiguous';
   const exact = (ids: number[], s: string) => ids.length === 1 && words.get(ids[0]) === clean(s);
@@ -238,15 +363,25 @@ function resolveCell(
       a.y < b.y && (a.stickyHeaderBottom === undefined || a.stickyHeaderBottom <= b.y + 1)
     );
   };
+  const keyClean = clean(key);
+  const colClean = clean(column);
   let records = 0;
   let match: CellMatch | undefined;
   for (const table of tables) {
     if (table.stacked || !table.header) continue;
-    const heads = table.grid[0];
-    const keys = heads.flatMap((ids, i) => (exact(ids, key) ? [i] : []));
-    const cols = heads.flatMap((ids, i) => (exact(ids, column) ? [i] : []));
+    let hdr = headers.get(table);
+    if (hdr === undefined) {
+      hdr = resolveTableHeaders(table, world, words);
+      headers.set(table, hdr);
+    }
+    if (!hdr) continue;
+    const heads = hdr.leafHeads;
+    const matchesHeader = (c: number, targetName: string) =>
+      heads[c].length === 1 && (hdr.leafLabels[c] === targetName || hdr.groupedLabels[c] === targetName);
+    const keys = heads.flatMap((_, i) => (matchesHeader(i, keyClean) ? [i] : []));
+    const cols = heads.flatMap((_, i) => (matchesHeader(i, colClean) ? [i] : []));
     if (!keys.length) continue;
-    for (let i = 1; i < table.grid.length; i++) {
+    for (let i = hdr.headerRows; i < table.grid.length; i++) {
       const cells = table.grid[i];
       for (const k of keys) {
         if (cells[k].length > 1 && cells[k].some(id => words.get(id) === clean(row))) return 'ambiguous';
@@ -256,6 +391,7 @@ function resolveCell(
         if (++records > 1 || keys.length !== 1 || cols.length > 1) return 'ambiguous';
         if (!cols.length) continue;
         const c = cols[0];
+        if (c === k) return 'ambiguous';
         if (!cells[c].length) continue;
         const left = cell(cells[k]),
           right = cell(cells[c]);
@@ -263,12 +399,12 @@ function resolveCell(
           !aligned(heads[k], cells[k]) ||
           !aligned(heads[c], cells[c]) ||
           Math.abs(left.y - right.y) > 2 ||
-          Math.abs(cell(heads[k]).y - cell(heads[c]).y) > 2 ||
+          (!hdr.multiLevel && Math.abs(cell(heads[k]).y - cell(heads[c]).y) > 2) ||
           Math.min(left.x + left.width, right.x + right.width) > Math.max(left.x, right.x) + 2
         ) {
           return 'ambiguous';
         }
-        match = { ids: cells[c], cells, heads };
+        match = { table, col: c, ids: cells[c], cells, heads, headLabels: hdr.groupedLabels };
       }
     }
   }
@@ -286,16 +422,16 @@ export function projectCells(
       world.blockingOverlay || !world.retina.cropBatch) return { ok: false, reason: 'blocked' };
   const frame = collect(world, masked, secrets);
   const values: string[][] = [];
-  let headings: number[][] | undefined;
+  let matchedTable: VisibleTable | undefined;
   for (const row of query.rows) {
     const line: string[] = [];
     for (const column of query.columns) {
       const match = resolveCell({ key: query.key, row, column }, world, frame);
       if (typeof match === 'string') return { ok: false, reason: match };
-      if (match.ids.length !== 1 || (headings && headings !== match.heads)) {
+      if (match.ids.length !== 1 || (matchedTable && matchedTable !== match.table)) {
         return { ok: false, reason: 'ambiguous' };
       }
-      headings = match.heads;
+      matchedTable = match.table;
       const value = frame.words.get(match.ids[0]);
       if (!value || value.length > 160 || /[\u0000-\u001f\u007f]/u.test(value)) {
         return { ok: false, reason: 'missing' };
@@ -348,7 +484,9 @@ export function resolveCellControl(
   if (matches.length !== 1) return matches.length ? 'ambiguous' : 'missing';
   if (before) {
     const state = resolveCell(before, world, frame);
-    if (state === 'ambiguous' || (state !== 'missing' && state.ids.length > 1)) return 'ambiguous';
+    if (state === 'ambiguous' || (state !== 'missing' && (state.ids.length > 1 || state.col === match.col))) {
+      return 'ambiguous';
+    }
     if (state === 'missing' || state.cells !== match.cells ||
         frame.words.get(state.ids[0]) !== clean(before.value)) return 'precondition';
   }
@@ -358,7 +496,7 @@ export function resolveCellControl(
   const word = (ids: number[]) => ids.length === 1 ? frame.words.get(ids[0]) : undefined;
   const fields = match.cells.flatMap((ids, i) => {
     if (ids === match.ids) return [];
-    const heading = word(match.heads[i]), value = word(ids);
+    const heading = match.headLabels[i] ?? word(match.heads[i]), value = word(ids);
     return heading && value ? [[heading, value]] : [];
   });
   return { node: world.nodes[matches[0]], rowText: JSON.stringify(fields) };
@@ -424,5 +562,5 @@ function collect(
     }
   }
   const tables = new Set(indexVisibleTables(ids, world, new Set()).values());
-  return { tables, words, controls, seen, rendered };
+  return { tables, words, controls, headers: new Map(), seen, rendered };
 }

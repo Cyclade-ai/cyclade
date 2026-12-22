@@ -584,8 +584,8 @@ export function compileTraceToWebMcp(
       },
       tools: [...otherTools, tool],
       compilation: {
-        compilerVersion: 'cyclade-1.0',
-        modelVersion: opts.modelVersion || 'cyclade-1',
+        compilerVersion: 'cyclade-1.2',
+        modelVersion: opts.modelVersion || 'cyclade-1.1',
         certifiedByDryRun: false,
         compiledAt: new Date().toISOString(),
       },
@@ -610,8 +610,8 @@ export function compileTraceToWebMcp(
       obstacles: { autoDismiss: true, prefer: preferredObstacleMode },
       tools: [tool],
       compilation: {
-        compilerVersion: 'cyclade-1.0',
-        modelVersion: opts.modelVersion || 'cyclade-1',
+        compilerVersion: 'cyclade-1.2',
+        modelVersion: opts.modelVersion || 'cyclade-1.1',
         certifiedByDryRun: false,
         compiledAt: new Date().toISOString(),
       },

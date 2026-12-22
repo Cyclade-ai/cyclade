@@ -103,6 +103,7 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
     hasBgImageAncestor,
     perceptualHideReason,
     clippedCellLabels,
+    clippedLinkInfo,
     subtreeText,
     parseAttrs,
     isInsideMainContent,
@@ -246,9 +247,10 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       clippedCellLabels.add(ni);
       if (tableCell && tableCell.cell === ni) tableCell.clippedText = true;
     }
+    const clippedLink = clippedLinkInfo.get(ni);
     const nameHintLimit = tag === 'IMG' ? (docRect[2] >= 48 && docRect[3] >= 48 ? 400 : 40) : 400;
     const cleanedHint = tag === 'IMG' ? sanHint.clean.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim() : sanHint.clean;
-    const nameHint = isAriaProseAbuse || clippedCellLabels.has(ni) ? '' : cleanedHint.slice(0, nameHintLimit);
+    const nameHint = isAriaProseAbuse || clippedCellLabels.has(ni) || clippedLink ? '' : cleanedHint.slice(0, nameHintLimit);
     const hrefRaw = (attrs.href || '').trim();
     let href = hrefRaw && !hrefRaw.startsWith('#') && !/^javascript:/i.test(hrefRaw) ? hrefRaw.slice(0, 300) : '';
 
@@ -439,7 +441,23 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
             (isBtnInput ? rawVal.trim() : '') ||
             extractVisiblePseudoText();
     // Si la classe CSS porte une note explicite (ex. `<p class="star-rating Four">`), ne pas la masquer par des glyphes icône PUA sans chiffre !
-    const text = clippedCellLabels.has(ni) ? '' : (cssNote && !/\d/.test(rawText)) ? cssNote : rawText;
+    let text = clippedCellLabels.has(ni) ? '' : (cssNote && !/\d/.test(rawText)) ? cssNote : rawText;
+    if (clippedLink && text) {
+      const visInter = intersectRect(clippedLink.glyphs, clippedLink.clipBox);
+      const totalW = clippedLink.glyphs[2];
+      const visW = visInter ? visInter[2] : 0;
+      if (visW < 12 || totalW <= 0) {
+        text = '';
+      } else if (visW < totalW - 1) {
+        // Conservative proportional prefix for snapshot-only mode; live Chromium capture refines
+        // this to exact painted glyphs via Range.getBoundingClientRect without leaking off-box text.
+        const ratio = Math.max(0, Math.min(1, (visW - 14) / totalW));
+        const keepChars = Math.max(1, Math.floor(text.length * ratio * 0.88));
+        if (keepChars < text.length) {
+          text = text.slice(0, keepChars).trimEnd() + '…';
+        }
+      }
+    }
 
     const checked = tag === 'INPUT' && NATIVE_CHECK_TYPES.has(inputType)
       ? (hasLiveInputChecked ? checkedSet.has(ni) : (attrs.checked !== undefined || attrs['aria-checked'] === 'true'))
@@ -725,6 +743,7 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       isBreadcrumb,
       isMainContent,
       isClipped: frameClipped,
+      ...(clippedLink ? { clippedLinkBox: clippedLink.clipBox } : {}),
       hasBackdropBlur: /\bblur\(\s*(?:[2-9]|\d{2,})(?:\.\d+)?px\s*\)/i.test(styleAt(ni, 41)) ? true : undefined,
       clickPoint,
       forAttr: attrs.for || '',

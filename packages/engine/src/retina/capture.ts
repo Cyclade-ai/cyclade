@@ -12,13 +12,14 @@ import { isDeepStrictEqual } from "node:util";
 import type { CdpSession } from "@cyclade/cdp-core";
 import { buttonGlyphs, foldVerifiedLabels, isolatedSprites, pendingShadowLabels, toolbarGlyphs } from "./control-identity";
 import { restrictModalEvidence } from "./modal-scope";
+import { applyNativeModalOcclusion, resolveClippedLinkText } from "./capture-post";
 import {
   KERNEL_COMPUTED_STYLES,
   sanitizePerceptualText,
   type ChampPhysique,
   type OopifSnapshotInput,
 } from "./physics-types";
-import { extraireChampPhysique } from "./physics";
+import { clippedLinkMeta, extraireChampPhysique } from "./physics";
 import {
   construireGrapheGestalt,
   extraireTenseursGraphe,
@@ -515,6 +516,8 @@ export async function captureForNavigation(
   // all checks complete before the optical audit (`auditFrame`).
   const pendingLabels = champ.atomes.some(a => pendingShadowLabels.has(a));
   const labels = pendingLabels && !preview ? resolveShadowLabels(cdp, champ) : undefined;
+  const pendingClippedLinks = champ.atomes.some(a => clippedLinkMeta.has(a));
+  const clippedLinks = pendingClippedLinks && !preview ? resolveClippedLinkText(cdp, champ) : undefined;
 
   // Sonde rapide (< 2 ms) des listeners React/Vue/onclick sur contrôles non-natifs dans le viewport
   // + sondes OOPIF : lancées EN PARALLÈLE avec liveProbePromise, shotPromise et resolveShadowLabels
@@ -578,10 +581,11 @@ export async function captureForNavigation(
           }),
         )
       : Promise.resolve([]);
-  const [liveProbeRaw, shotRaw, , listenerRes, oopifProbeResults] = await Promise.all([
+  const [liveProbeRaw, shotRaw, , , listenerRes, oopifProbeResults] = await Promise.all([
     liveProbePromise,
     shotPromise,
     labels,
+    clippedLinks,
     listenerPromise,
     oopifProbePromise,
   ]);
@@ -599,14 +603,16 @@ export async function captureForNavigation(
   if (prior && !verified) {
     champ = extract();
     if (champ.atomes.some(a => pendingShadowLabels.has(a))) await resolveShadowLabels(cdp, champ);
+    if (champ.atomes.some(a => clippedLinkMeta.has(a))) await resolveClippedLinkText(cdp, champ);
   }
-  const cropBatch = verified ? prior.crops : auditFrame(champ, vp, hitIds, liveProbe, shotB64);
   if (!verified && Array.isArray(vp?.modalRects) && vp.modalRects.length) {
     restrictModalEvidence(champ, snap, vp.modalRects);
+    applyNativeModalOcclusion(champ, snap, vp.modalRects);
   }
+  const cropBatch = verified ? prior.crops : auditFrame(champ, vp, hitIds, liveProbe, shotB64);
   // A flattened layout can stay identical while a component changes its
   // native associations. Do not cache those bindings on a preview ticket.
-  if (preview && !pendingLabels && eligible && ticket && viewport && shotB64 && cropBatch && liveProbe &&
+  if (preview && !pendingLabels && !pendingClippedLinks && eligible && ticket && viewport && shotB64 && cropBatch && liveProbe &&
       layoutDigest && pixelDigest && probeDigest &&
       (!divCands.length || Array.isArray(hitIds)) && (snap as { documents?: unknown[] }).documents?.length === 1) {
     previews.set(ticket, {

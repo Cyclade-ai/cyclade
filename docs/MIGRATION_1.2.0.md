@@ -20,6 +20,22 @@ All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engin
 
 ---
 
+## Patch v1.2.1
+
+All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engine`, and `@cyclade/mcp`) ship together at **`1.2.1`**. The **`Cyclade-1.1`** model weights on Hugging Face ([`Cyclade-AI/cyclade-1`](https://huggingface.co/Cyclade-AI/cyclade-1), tag `v1.1.0`) are **unchanged** — users already on `v1.2.0` do **not** need to re-pull model weights (users upgrading from `v1.0.x` or `v1.1.x` should run `npx -y @cyclade/mcp@1.2.1 pull`).
+
+### Security Hardening (2 P0 + Supply Chain)
+- **Commit Gate & `webmcp_heal` guard**: Blocks multilingual standalone destructive actions (`"Delete permanently"`, `"Supprimer définitivement"`, `"Endgültig löschen"`, `"Eliminar permanentemente"`, etc.) under `⚡COMMIT` and closes the `webmcp_heal` Commit Gate bypass.
+- **Optical Anti-IPI Layer 1B**: Tightens stealth-white PNG `alt`, low-contrast ghost text, solid light tile, and empty `contenteditable` stripping while preserving readable (`>= 4.5:1`) controls.
+- **Model supply-chain integrity**: `Cyclade1OnnxEngine.load()` enforces canonical SHA-256 verification for `potion101_vocab.json` and `potion101_32k.safetensors` fail-closed against tampered or forged local artifacts.
+
+### Stability, Browser, `.webmcp` & MCP Fixes (14 P1)
+- **CDP, tables, dialogs & mobile**: Recovers from wedged/timed-out navigations via `Page.stopLoading` + `Fetch.` `SANS_SONDE_RE` handling; standardizes English CDP/`BlockedClickError` diagnostics; improves reversible banner dismissal exemptions while keeping donate/payment actions locked; restores wide `overflow:hidden; text-overflow:ellipsis` links (e.g., GitHub commit cells) without false `⚡COMMIT` tags; adds multi-level `<thead>` support to `readCells()` and `RowChangeTarget`; fixes mobile `390x844` below-fold accounting, native `<dialog>.showModal()` occlusion (`⚡COMMIT:DIALOG` / `CommitGateError(DIALOG_ACTION)`), and failed `select()` `pendingAction` cleanup.
+- **`.webmcp` & TypeScript SDK**: Resolves `exactOptionalPropertyTypes` (`TS2375`) incompatibility on `CycladePage → WebMcpReplayPage`, enforces URL-template `inputSchema.required` fail-closed, repairs `SAME_ROW` sibling-row healing, disambiguates sibling radio groups by `name`, and reports `STEP_COMMIT` reasons.
+- **MCP, CLI & packaging**: Expands `tools/list` JSON Schemas (`<= 6000` chars, `0` `confirm_commit`) to expose `click.target` object/`target.change`, `type.fields`, `observe.read`, `until`, `network.*`, and `webmcp_*`; upgrades TOML `init --apply` for `codex-cli`/`mistral-vibe` (including CRLF/BOM), short client aliases, and `--json` error reporting; updates `goto` URL/scheme guidance, rewrites npm package `README.md` hero video links cleanly (`0` broken `user-attachments` URLs), and adds Microsoft `WebTailBench` attribution to `benchmarks/LICENSE`.
+
+---
+
 ## Upgrading from `v1.0.0` or `v1.1.0`
 
 1. **Upgrade all four packages together** (`@cyclade/shared-types@1.2.0`, `@cyclade/cdp-core@1.2.0`, `@cyclade/engine@1.2.0`, `@cyclade/mcp@1.2.0`). Keep your lockfile, client configuration, and `MODEL_MANIFEST.json` pinned.

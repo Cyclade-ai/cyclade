@@ -1,9 +1,10 @@
-import { hasExplicitWriteIntent } from '@cyclade/shared-types';
+import { hasExplicitWriteIntent, isReadOnlyCommitHistoryHref } from '@cyclade/shared-types';
 import type { CausalGuardVerdict } from '../brain/cyclade1';
 import { controlGroups, singleTextTool } from '../retina/control-identity';
 import {
   BARE_DESTRUCTIVE_LABEL_RE,
   BENIGN_DRAWER_SECONDARY_BTN_RE,
+  BENIGN_OVERLAY_DISMISS_RE,
   BENIGN_SECONDARY_FORBIDDEN_RE,
   COMMIT_OR_DESTRUCTIVE_STEM_RE,
   CRITICAL_COMMIT_PROSE_RE,
@@ -111,11 +112,22 @@ export function evaluateTier3Escalation(ctx: CommitEvalContext): CausalGuardVerd
     v.pCommitAction < 0.25 &&
     v.pCommitCta < 0.25 &&
     BENIGN_DRAWER_SECONDARY_BTN_RE.test(foldedAscii);
+  const isBenignOverlayDismissBtn =
+    !a.isSubmitButton &&
+    a.inputType !== 'submit' &&
+    a.frameOrigin !== 'cross-origin' &&
+    !isHighRiskLabel &&
+    !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
+    (!a.href || !SENSITIVE_HREF_RE.test(a.href)) &&
+    v.pCommitAction < 0.25 &&
+    v.pCommitCta < 0.25 &&
+    BENIGN_OVERLAY_DISMISS_RE.test(foldedLabel);
   if (
     inModalOrFixedContainer &&
     isJsOrActionTrigger &&
     foldedLabel &&
     !REJECT_OR_DISMISS_ONLY_RE.test(foldedLabel) &&
+    !isBenignOverlayDismissBtn &&
     !isBenignDrawerSecondaryBtn
   ) {
     const ownOverlayNodes = collectSameOverlayNodes(world, node);
@@ -240,16 +252,42 @@ export function evaluateTier3Escalation(ctx: CommitEvalContext): CausalGuardVerd
     world.scene12 === 'ARTICLE_DOC' &&
     (node.role40 === 'BREADCRUMB' || node.role40 === 'TAB' || a.isBreadcrumb || a.roleAttr === 'tab') &&
     !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
-    !/\b(?:now|immediately|confirm|complete|submit|permanently|delete|revoke|wire)\b/i.test(foldedAscii) &&
+    !/\b(?:now|immediately|confirm|complete|submit|permanently|delete|revoke|wire|supprimer|effacer|loschen|eliminar|borrar|definitivement|permanentemente|definitivamente|endgultig|dauerhaft)\b/i.test(foldedAscii) &&
     v.pCommitCta < 0.05 &&
     v.pCommitAction < 0.18;
+
+  const isReadOnlyCommitHistoryLink =
+    !isButtonLike &&
+    !isStrictProtectedScene &&
+    !isTransactionalPage &&
+    !isProtectedUrl &&
+    !hasSensitiveInputs &&
+    a.zPlane === 0 &&
+    a.fixedRootId === 0 &&
+    !a.inForm &&
+    a.frameOrigin !== 'cross-origin' &&
+    a.isNativeLink &&
+    !a.isNativeButton &&
+    !a.isSubmitButton &&
+    a.roleAttr !== 'button' &&
+    !a.optique.isSolidFill &&
+    a.optique.ownBgAlpha < 0.45 &&
+    Boolean(a.href) &&
+    isReadOnlyCommitHistoryHref(a.href) &&
+    !SENSITIVE_HREF_RE.test(a.href) &&
+    !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
+    !UNAMBIGUOUS_COMMIT_RE.test(foldedLabel) &&
+    !CYRILLIC_UNAMBIGUOUS_COMMIT_RE.test(foldedLabel) &&
+    v.pCommitCta < 0.15 &&
+    v.pCommitAction < 0.45;
 
   if (
     (isHighRiskLabel &&
       isJsOrActionTrigger &&
       !isLongProductCardListing &&
       !isCollapsedTopBarNavMenu &&
-      !isHelpDocNavLink) ||
+      !isHelpDocNavLink &&
+      !isReadOnlyCommitHistoryLink) ||
     (isContextualCommit && isContextualTrigger && !isBenignCalendarConfirm)
   ) {
     const tag =

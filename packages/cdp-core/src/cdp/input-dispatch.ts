@@ -212,7 +212,7 @@ export async function clickNode(
       }
       if (await horsDeLaPage(host, backend, sess)) throw new Error(HORS_DE_LA_PAGE);
       throw new Error(
-        "l'élément n'est plus affiché, ou reste hors de la vue même en défilant — une liste de suggestions ou un menu se REFERME entre deux programmes : rouvre-le et choisis dans le MÊME programme, ou re-cherche la cible (find), ou utilise reveal",
+        'Element is no longer visible or remains out of view even after scrolling — transient menus or dropdowns may have closed; reopen it or re-locate the target with find()',
       );
     }
     pt = await verifiedPoint(host, backend, sess, reusedObjectId);
@@ -240,8 +240,8 @@ export async function clickNode(
     }
     if (!pt.ok) {
       const msg = pt.blocker
-        ? `élément recouvert par ${pt.blocker} à son emplacement — c'est LUI qui reçoit le clic. Ferme-le (Escape), ou si c'est le vrai contrôle, cible-le.`
-        : "élément sans surface cliquable à l'écran (taille nulle ou invisible)";
+        ? `Element is occluded by ${pt.blocker} at the click point — that overlay receives clicks instead. Dismiss it (e.g., press Escape) or target the covering control directly.`
+        : 'Element has no clickable surface on screen (zero size or invisible)';
       throw new BlockedClickError(msg, pt.blocker ? (pt.blockerBackends ?? []) : []);
     }
   }
@@ -258,8 +258,8 @@ export async function clickNode(
     const current = await verifiedPoint(host, backend, sess, reusedObjectId);
     if (!current.ok) {
       const why = current.blocker
-        ? `la page a bougé pendant le clic et ${current.blocker} est passé devant la cible`
-        : "la page a bougé pendant le clic et la cible n'a plus de surface visible";
+        ? `Page shifted during click and ${current.blocker} moved in front of the target (occluded)`
+        : 'Page shifted during click and the target no longer has a visible clickable surface';
       throw new BlockedClickError(why, current.blocker ? (current.blockerBackends ?? []) : []);
     }
     if (pointDrifted({ x, y }, current)) {
@@ -271,8 +271,8 @@ export async function clickNode(
         const nextPt = await verifiedPoint(host, backend, sess, reusedObjectId);
         if (!nextPt.ok) {
           const why = nextPt.blocker
-            ? `la page a bougé pendant le clic et ${nextPt.blocker} est passé devant la cible`
-            : "la page a bougé pendant le clic et la cible n'a plus de surface visible";
+            ? `Page shifted during click and ${nextPt.blocker} moved in front of the target (occluded)`
+            : 'Page shifted during click and the target no longer has a visible clickable surface';
           throw new BlockedClickError(why, nextPt.blocker ? (nextPt.blockerBackends ?? []) : []);
         }
         stillMoving = pointDrifted({ x, y }, nextPt);
@@ -288,8 +288,8 @@ export async function clickNode(
       const confirmed = await verifiedPoint(host, backend, sess, reusedObjectId);
       if (!confirmed.ok) {
         const why = confirmed.blocker
-          ? `la page a bougé pendant le clic et ${confirmed.blocker} est passé devant la cible`
-          : "la page a bougé pendant le clic et la cible n'a plus de surface visible";
+          ? `Page shifted during click and ${confirmed.blocker} moved in front of the target (occluded)`
+          : 'Page shifted during click and the target no longer has a visible clickable surface';
         throw new BlockedClickError(why, confirmed.blocker ? (confirmed.blockerBackends ?? []) : []);
       }
       if (pointDrifted({ x, y }, confirmed)) {
@@ -305,8 +305,8 @@ export async function clickNode(
     const again = await verifiedPoint(host, backend, sess, reusedObjectId);
     if (!again.ok) {
       const why = again.blocker
-        ? `la page a bougé pendant le clic et ${again.blocker} est passé devant la cible`
-        : "la page a bougé pendant le clic et la cible n'a plus de surface visible";
+        ? `Page shifted during click and ${again.blocker} moved in front of the target (occluded)`
+        : 'Page shifted during click and the target no longer has a visible clickable surface';
       throw new BlockedClickError(why, again.blocker ? (again.blockerBackends ?? []) : []);
     }
     if (pointDrifted({ x, y }, again)) {
@@ -317,8 +317,8 @@ export async function clickNode(
         const nextPt = await verifiedPoint(host, backend, sess, reusedObjectId);
         if (!nextPt.ok) {
           const why = nextPt.blocker
-            ? `la page a bougé pendant le clic et ${nextPt.blocker} est passé devant la cible`
-            : "la page a bougé pendant le clic et la cible n'a plus de surface visible";
+            ? `Page shifted during click and ${nextPt.blocker} moved in front of the target (occluded)`
+            : 'Page shifted during click and the target no longer has a visible clickable surface';
           throw new BlockedClickError(why, nextPt.blocker ? (nextPt.blockerBackends ?? []) : []);
         }
         const stillMoving = pointDrifted({ x, y }, nextPt);
@@ -369,7 +369,7 @@ export async function typeTextNode(
   if (typeof pose === 'string') {
     if (text !== '' && pose === '') {
       throw new Error(
-        `le champ a refusé « ${text.slice(0, 30)} » : un champ temporel natif n'accepte que la forme de la norme (AAAA-MM-JJ, HH:MM, AAAA-MM-JJTHH:MM, AAAA-MM, AAAA-Wss).`,
+        `Field rejected "${text.slice(0, 30)}": native date/time inputs only accept ISO format (YYYY-MM-DD, HH:MM, YYYY-MM-DDTHH:MM, YYYY-MM, YYYY-Www).`,
       );
     }
     return;
@@ -383,7 +383,7 @@ export async function typeTextNode(
     if (!vp.ok && vp.blocker) {
       if (await isBlockedByModalDialog(host, backend, sess)) {
         throw new BlockedClickError(
-          `champ recouvert par ${vp.blocker} — impossible de focaliser sans écarter l'obstacle`,
+          `Field is occluded by ${vp.blocker} — cannot focus without dismissing the covering overlay`,
           vp.blockerBackends ?? [],
         );
       }
@@ -396,7 +396,7 @@ export async function typeTextNode(
       }
       if (!vp.ok && opts.strictOcclusion) {
         throw new BlockedClickError(
-          `champ recouvert par ${vp.blocker} — impossible de focaliser sans écarter l'obstacle`,
+          `Field is occluded by ${vp.blocker} — cannot focus without dismissing the covering overlay`,
           vp.blockerBackends ?? [],
         );
       }
@@ -563,7 +563,7 @@ export async function pressKey(host: CdpHost, key: string, sessionId?: string | 
             nativeVirtualKeyCode: single.toUpperCase().charCodeAt(0),
           }
         : null;
-    if (!base) throw new Error(`combo non supporté : ${key}`);
+    if (!base) throw new Error(`Unsupported key combo: ${key}`);
     const cmdMod = (modifiers & (2 | 4)) !== 0;
     const shift = (modifiers & 8) !== 0;
     const kl = (single ?? '').toLowerCase();
@@ -602,7 +602,7 @@ export async function pressKey(host: CdpHost, key: string, sessionId?: string | 
     return;
   }
   throw new Error(
-    `touche non supportée: ${key} (Enter, Tab, Escape, Backspace, Delete, Arrow*, Space, un caractère, ou un combo « Cmd+A »/« Ctrl+C »)`,
+    `Unsupported key: ${key} (use Enter, Tab, Escape, Backspace, Delete, Arrow*, Space, a single character, or a combo like "Cmd+A"/"Ctrl+C")`,
   );
 }
 

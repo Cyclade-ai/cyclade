@@ -33,3 +33,4 @@ export {
   relativeLuminance,
 } from "./physics/css-optics";
 export { extraireChampPhysique } from "./physics/extract";
+export { clippedLinkMeta, type ClippedLinkMeta } from "./physics/raw-types";

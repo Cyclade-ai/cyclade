@@ -185,10 +185,10 @@ export const OOPIF_PROBE_MS = 2_500;
 export const NAV_COMPLETE_GRACE_MS = 3_000;
 
 export const HORS_DE_LA_PAGE =
-  "ce contrôle est posé HORS de la page (à gauche ou au-dessus de son bord) : aucun défilement ne l'amène et personne ne peut le cliquer — ce n'est pas celui que la page montre. Celui qui fait ce travail est ailleurs";
+  'Control is positioned outside the page bounds (above or to the left) — scrolling cannot bring it into view and it cannot be clicked; target the visible control instead.';
 
 export const PANNEAU_FERME =
-  "ce contrôle est dans un PANNEAU FERMÉ, rangé hors de l'écran (un tiroir de filtres, un menu latéral) : ouvre d'abord le panneau — son bouton est dans la carte de la page (« Filtres », « Menu », « Affiner »…) —, puis reprends ce geste";
+  'Control is inside a closed offscreen panel (such as a filter drawer or sidebar menu) — open the panel first using its toggle button ("Filters", "Menu", etc.), then retry.';
 
 export class FieldFocusError extends Error {
   constructor() {

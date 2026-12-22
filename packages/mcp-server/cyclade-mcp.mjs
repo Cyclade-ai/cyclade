@@ -214,8 +214,54 @@ function validateMcpValueFlags(argv) {
 
 const projectionProperties = {
   focus: { type: 'string', maxLength: 160 },
-  max_chars: { type: 'integer', maximum: 28000 },
+  max_chars: { type: 'integer', minimum: 1200, maximum: 28000 },
 };
+const stringOrObject = { anyOf: [{ type: 'string' }, { type: 'object' }] };
+
+const FORBIDDEN_SCHEME_PREFIX_RE = /^(?:javascript|data|blob|file|about|chrome|devtools|view-source|ftp|ws|wss|mailto|tel):/i;
+
+function validateGotoUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return 'ERROR (goto): a non-empty http:// or https:// URL is required (e.g. "https://example.com").';
+  }
+  const trimmed = rawUrl.trim();
+  const display = trimmed.slice(0, 200);
+  if (!/^https?:\/\//i.test(trimmed)) {
+    const isBareHostPort =
+      !FORBIDDEN_SCHEME_PREFIX_RE.test(trimmed) &&
+      /^[a-zA-Z0-9.-]+:\d+(?:[/?#]|$)/.test(trimmed);
+    const schemeMatch = !isBareHostPort ? /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed) : null;
+    if (schemeMatch) {
+      return `ERROR (goto): forbidden protocol "${schemeMatch[1].toLowerCase()}:" — only http:// and https:// URLs are allowed.`;
+    }
+    const looksLikeHost = !/\s/.test(trimmed) && /^[a-zA-Z0-9.-]+(?::\d+)?(?:[/?#].*)?$/.test(trimmed);
+    const defaultScheme = /^(?:localhost|127\.)(?::\d+|[/?#]|$)/i.test(trimmed) ? 'http' : 'https';
+    const suggestion = looksLikeHost
+      ? ` — did you mean "${defaultScheme}://${display}"?`
+      : ' — expected a valid http:// or https:// URL.';
+    return `ERROR (goto): invalid URL "${display}" (missing protocol)${suggestion}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname) {
+      return `ERROR (goto): invalid URL "${display}" — expected a valid http:// or https:// URL with a hostname.`;
+    }
+  } catch {
+    return `ERROR (goto): invalid URL "${display}" — check URL syntax (expected a valid http:// or https:// URL).`;
+  }
+  return null;
+}
+
+function formatGotoOrSsrfGuidance(errMsg) {
+  const m = String(errMsg || '');
+  if (/invalid url/i.test(m)) {
+    return 'Provide a valid http:// or https:// URL (for example, "https://example.com").';
+  }
+  if (/forbidden protocol/i.test(m)) {
+    return 'Only http:// and https:// URLs are allowed.';
+  }
+  return formatMcpSsrfGuidance(m);
+}
 
 function projectionOptions(args) {
   if (args.focus !== undefined && (typeof args.focus !== 'string' || !args.focus.trim() || args.focus.length > 160)) {
@@ -230,28 +276,29 @@ function projectionOptions(args) {
 export const TOOLS = [
   {
     name: 'observe',
-    description: 'Read 1D view.',
-    inputSchema: { type: 'object', properties: { ...projectionProperties } },
+    description: 'Read 1D view (or read table cells).',
+    inputSchema: { type: 'object', properties: { ...projectionProperties, read: { type: 'object' } } },
   },
   {
     name: 'goto',
     description: 'Open URL.',
-    inputSchema: { type: 'object', properties: { url: { type: 'string' }, ...projectionProperties }, required: ['url'] },
+    inputSchema: { type: 'object', properties: { url: { type: 'string' }, ...projectionProperties, read: { type: 'object' } }, required: ['url'] },
   },
   {
     name: 'click',
     description: 'Click @id/label (or target.change).',
-    inputSchema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] },
+    inputSchema: { type: 'object', properties: { target: stringOrObject }, required: ['target'] },
   },
   {
     name: 'type',
-    description: 'Type into field (target+text; open/settle_ms only with fields).',
+    description: 'Type into field (target+text; fields with optional open/settle_ms).',
     inputSchema: {
       type: 'object',
       properties: {
         target: { type: 'string' },
         text: { type: 'string' },
         submit: { type: 'boolean' },
+        fields: { type: 'array', items: { type: 'object' } },
         open: { type: 'string' },
         settle_ms: { type: 'integer', maximum: 2000 },
       },
@@ -318,7 +365,7 @@ export const TOOLS = [
   },
   {
     name: 'wait',
-    description: 'Wait ms.',
+    description: 'Wait ms or until.',
     inputSchema: { type: 'object', properties: { ms: { type: 'number' } } },
   },
   {
@@ -334,7 +381,12 @@ export const TOOLS = [
     description: 'Network JSON.',
     inputSchema: {
       type: 'object',
-      properties: { limit: { type: 'number' }, url_contains: { type: 'string' } },
+      properties: {
+        limit: { type: 'number' },
+        url_contains: { type: 'string' },
+        errors_only: { type: 'boolean' },
+        max_body_chars: { type: 'integer' },
+      },
     },
   },
   {
@@ -342,15 +394,15 @@ export const TOOLS = [
     description: 'List skills.',
     inputSchema: {
       type: 'object',
-      properties: { origin: { type: 'string' }, query: { type: 'string' } },
+      properties: { origin: { type: 'string' }, query: { type: 'string' }, limit: { type: 'integer' } },
     },
   },
   {
     name: 'webmcp_inspect',
-    description: 'Inspect skill.',
+    description: 'Inspect skill or trace.',
     inputSchema: {
       type: 'object',
-      properties: { tool: { type: 'string' }, trace: { type: 'boolean' } },
+      properties: { tool: { type: 'string' }, trace: { type: 'boolean' }, clear_trace: { type: 'boolean' } },
     },
   },
   {
@@ -358,7 +410,12 @@ export const TOOLS = [
     description: 'Run skill.',
     inputSchema: {
       type: 'object',
-      properties: { tool: { type: 'string' }, input: { type: 'object' } },
+      properties: {
+        tool: { type: 'string' },
+        input: { type: 'object' },
+        min_score: { type: 'number' },
+        min_margin: { type: 'number' },
+      },
       required: ['tool'],
     },
   },
@@ -370,8 +427,12 @@ export const TOOLS = [
       properties: {
         name: { type: 'string' },
         description: { type: 'string' },
+        title: { type: 'string' },
         site_id: { type: 'string' },
+        sample_inputs: { type: 'object' },
+        output_keys: { type: 'array', items: { type: 'string' } },
         extract_roles: { type: 'object' },
+        extract_filters: { type: 'object' },
         save: { type: 'boolean' },
       },
       required: ['name', 'description'],
@@ -387,6 +448,11 @@ export const TOOLS = [
         patch_key: { type: 'string' },
         handle: { type: 'string' },
         label: { type: 'string' },
+        aliases: { type: 'array', items: { type: 'string' } },
+        role40: { type: 'string' },
+        roleGroup: { type: 'string' },
+        zoneHint: { type: 'string' },
+        section: { type: 'string' },
         clear: { type: 'boolean' },
       },
       required: ['site_id'],
@@ -398,6 +464,7 @@ const focusActions = new Set(['click', 'type', 'select', 'toggle', 'press']);
 const textWaitTools = new Set(['goto', ...focusActions, 'wait']);
 for (const tool of TOOLS) {
   if (focusActions.has(tool.name)) tool.inputSchema.properties.focus = { type: 'string' };
+  if (textWaitTools.has(tool.name)) tool.inputSchema.properties.until = stringOrObject;
 }
 
 // Keep the receipt on a separate output path. Never append a view, a label,
@@ -1660,16 +1727,39 @@ export function createCycladeMcpController(options = {}) {
                 };
               }
             }
+            const isSameRow = original?.relativeTo?.relation === 'SAME_ROW';
             if (typeof buildSemanticAnchorFromNode === 'function') {
               patchAnchor = { ...buildSemanticAnchorFromNode(page.world, selected, { taintedValues: page.getTaintedSecrets() }) };
-              // Always refresh role40 from the live Cyclade-1 node (not DOM-coerced fallback) so
-              // resolveSemanticAnchor matches the live target's role40 cleanly at replay time!
-              if (targetNode.role40) patchAnchor.role40 = targetNode.role40;
+              if (isSameRow) {
+                // SAME_ROW identifies the target row and control by header/key + label + roleHint.
+                // Avoid over-fitting a single row instance's role40, causalEffect, or sibling ordinals
+                // (identical controls across sibling rows can vary between ACTION_BUTTON / INLINE_LINK
+                // or NO_EFFECT / NAVIGATE) and clear stale original fields so they cannot leak on merge.
+                patchAnchor.role40 = '';
+                if (original?.roleGroup) patchAnchor.roleGroup = '';
+                if (!patchAnchor.roleHint && targetNode.role40) {
+                  if (/(?:_INPUT|SELECT_DROPDOWN|COMBOBOX_ASYNC|CHECKBOX_SWITCH|RADIO_OPTION|RANGE_SLIDER|STEPPER_CONTROL|FILE_UPLOAD)$/.test(targetNode.role40)) {
+                    patchAnchor.roleGroup = 'FORM_FIELD';
+                  } else if (/^(?:ACTION_BUTTON|INLINE_LINK|ICON_BUTTON|DISCLOSURE_TOGGLE|TAB|PRIMARY_CTA|NAV_LINK|CARD_LINK)$/.test(targetNode.role40)) {
+                    patchAnchor.roleGroup = 'SECONDARY_ACTION';
+                  }
+                }
+                patchAnchor.causalEffect = '';
+                delete patchAnchor.siblingIndex;
+                delete patchAnchor.siblingCount;
+              } else {
+                // Always refresh role40 from the live Cyclade-1 node (not DOM-coerced fallback) so
+                // resolveSemanticAnchor matches the live target's role40 cleanly at replay time!
+                if (targetNode.role40) patchAnchor.role40 = targetNode.role40;
+                // Clear stale causalEffect inherited from `original` when the healed live node has NO_EFFECT.
+                if (!patchAnchor.causalEffect && original?.causalEffect) patchAnchor.causalEffect = '';
+              }
             } else {
               patchAnchor = {
                 label: targetNode.atom?.texte?.trim() || targetNode.atom?.placeholder?.trim() || '',
-                role40: targetNode.role40,
+                ...(isSameRow ? { role40: '' } : targetNode.role40 ? { role40: targetNode.role40 } : {}),
               };
+              if (isSameRow || original?.causalEffect) patchAnchor.causalEffect = '';
             }
           }
 
@@ -1888,6 +1978,17 @@ export function createCycladeMcpController(options = {}) {
       let pg = null;
       try {
         const projection = name === 'goto' || name === 'observe' ? projectionOptions(args) : undefined;
+        if (name === 'goto' && !receipt) {
+          const urlErr = validateGotoUrl(args.url);
+          if (urlErr) {
+            const curTainted = typeof page?.getTaintedSecrets === 'function' ? page.getTaintedSecrets() : undefined;
+            const safeErr =
+              curTainted && curTainted.size > 0 && typeof redactTaintedText === 'function'
+                ? redactTaintedText(urlErr, curTainted)
+                : urlErr;
+            return { isError: true, content: [{ type: 'text', text: safeErr }] };
+          }
+        }
         pg = await ensurePage();
         if (cancelled()) return cancellation();
         if (!['observe', 'console', 'network'].includes(name)) pendingRepair = null;
@@ -1907,7 +2008,7 @@ export function createCycladeMcpController(options = {}) {
         } else if (name === 'observe') {
           res = await pg.observe(projection);
         } else if (name === 'goto') {
-          res = await pg.goto(String(args.url || ''), projection);
+          res = await pg.goto(String(args.url || '').trim(), projection);
         } else if (name === 'click') {
           const hadFullView = Boolean(pg?.world && prevDeliveredFullViewWorld === pg.world);
           const beforeViewText = pg?.view1d?.text || '';
@@ -2246,7 +2347,8 @@ export function createCycladeMcpController(options = {}) {
             await pg.cdp.ensureRuntime();
             await new Promise((r) => setTimeout(r, 35));
           }
-          const wantLevel = typeof args.level === 'string' && args.level.trim() ? args.level.trim().toLowerCase() : '';
+          const rawLevel = typeof args.level === 'string' && args.level.trim() ? args.level.trim().toLowerCase() : '';
+          const wantLevel = rawLevel === 'all' ? '' : rawLevel === 'warning' ? 'warn' : rawLevel;
           const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.min(200, Math.max(1, Math.round(args.limit))) : 50;
           let entries = pg.console();
           if (wantLevel) {
@@ -2643,7 +2745,7 @@ export function createCycladeMcpController(options = {}) {
             isError: true,
             content: [{
               type: 'text',
-              text: scrubErr(`ERROR (${name}): ${err.message}. ${formatMcpSsrfGuidance(err.message)}`),
+              text: scrubErr(`ERROR (${name}): ${err.message}. ${formatGotoOrSsrfGuidance(err.message)}`),
             }],
           };
         }
@@ -2967,7 +3069,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
                 capabilities: { tools: { listChanged: true } },
                 serverInfo: {
                   name: 'cyclade-browser',
-                  version: JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '1.2.0',
+                  version: JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '1.2.1',
                 },
                 instructions: MCP_SERVER_INSTRUCTIONS,
               },

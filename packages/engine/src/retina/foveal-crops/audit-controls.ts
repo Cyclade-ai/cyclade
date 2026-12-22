@@ -20,6 +20,118 @@ import type { DecodedRgbImage } from "../crop-types";
 import { foregroundContrastsRenderedPatch, paintedControlIcon } from "./pixel-metrics";
 import { compute2dStructureTensorCoherence } from "./png-decode";
 
+function srgbToLin(c255: number): number {
+  const s = Math.max(0, Math.min(255, c255)) / 255;
+  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function wcagContrastRgb(r1: number, g1: number, b1: number, r2: number, g2: number, b2: number): number {
+  const l1 = 0.2126 * srgbToLin(r1) + 0.7152 * srgbToLin(g1) + 0.0722 * srgbToLin(b1);
+  const l2 = 0.2126 * srgbToLin(r2) + 0.7152 * srgbToLin(g2) + 0.0722 * srgbToLin(b2);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/** True when two RGB samples are perceptually distinguishable to humans — via WCAG luminance contrast
+ *  OR genuine chromaticity difference (isoluminant hue contrast), rejecting near-white/near-black ghosts
+ *  such as `#f2f2f2` (1.11:1), `#eeeeee` (1.16:1), `#ececec` (1.18:1), and `#e5e5e5` (1.26:1) on `#fff`. */
+function perceptuallyContrastsRgb(
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number,
+  minContrast: number,
+  minChromaSpan = 42,
+): boolean {
+  if (wcagContrastRgb(r1, g1, b1, r2, g2, b2) >= minContrast) return true;
+  const dr = r1 - r2;
+  const dg = g1 - g2;
+  const db = b1 - b2;
+  const chromaSpan = Math.max(dr, dg, db) - Math.min(dr, dg, db);
+  return chromaSpan >= minChromaSpan;
+}
+
+/** Verifies rendered visual framing (border/shadow/fill contrast) of an empty `contenteditable` box on `rgb`.
+ *  Rejects imperceptible faint borders (e.g. `1px solid #eeeeee` on `#fff` [1.16:1]) while preserving
+ *  legitimate form borders (`#cbd5e1` [1.48:1], `#ccc` [1.61:1], `#94a3b8` [2.57:1]) and tinted/shadowed editors. */
+function hasPerceptibleEditableFrame(
+  rgb: Uint8Array,
+  imgW: number,
+  imgH: number,
+  a: AtomeVisuel,
+  vw: number,
+  vh: number,
+  vvOx: number,
+  vvOy: number,
+  sx: number,
+  sy: number,
+): boolean {
+  const [absVx, absVy, bw, bh] = a.vpRect;
+  const vx = absVx - vvOx;
+  const vy = absVy - vvOy;
+  const cx0 = Math.max(0, vx);
+  const cy0 = Math.max(0, vy);
+  const cx1 = Math.min(vw, vx + bw);
+  const cy1 = Math.min(vh, vy + bh);
+  const visW = cx1 - cx0;
+  const visH = cy1 - cy0;
+  if (visW < 10 || visH < 10) return false;
+
+  const sampleAt = (px: number, py: number): [number, number, number] | null => {
+    if (px < 0 || px >= imgW || py < 0 || py >= imgH) return null;
+    const o = (py * imgW + px) * 3;
+    return [rgb[o], rgb[o + 1], rgb[o + 2]];
+  };
+
+  // Sample interior center color
+  const midX = Math.round(((cx0 + cx1) * 0.5) * sx);
+  const midY = Math.round(((cy0 + cy1) * 0.5) * sy);
+  const centerPx = sampleAt(midX, midY);
+  if (!centerPx) return false;
+
+  const edgeContrasts = (
+    edgeXCss: number,
+    edgeYCss: number,
+    inDx: number,
+    inDy: number,
+  ): boolean => {
+    const outPx = sampleAt(
+      Math.round((edgeXCss - inDx * 4) * sx),
+      Math.round((edgeYCss - inDy * 4) * sy),
+    );
+    const refPx = outPx ?? centerPx;
+    // Check both interior-vs-outside (tinted box) and border-band pixels (`-2..+3` CSS px) vs surround/interior
+    if (outPx && perceptuallyContrastsRgb(centerPx[0], centerPx[1], centerPx[2], outPx[0], outPx[1], outPx[2], 1.38, 36)) {
+      return true;
+    }
+    const maxStep = Math.max(2, Math.ceil((a.optique.borderWidth || 1) + 2));
+    for (let d = -2; d <= maxStep; d++) {
+      const px = Math.round((edgeXCss + inDx * d) * sx);
+      const py = Math.round((edgeYCss + inDy * d) * sy);
+      const cur = sampleAt(px, py);
+      if (!cur) continue;
+      if (
+        perceptuallyContrastsRgb(cur[0], cur[1], cur[2], refPx[0], refPx[1], refPx[2], 1.38, 36) ||
+        perceptuallyContrastsRgb(cur[0], cur[1], cur[2], centerPx[0], centerPx[1], centerPx[2], 1.38, 36)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const fracs = [0.25, 0.5, 0.75];
+  let visibleSides = 0;
+  // Top & bottom edges
+  if (fracs.some((f) => edgeContrasts(cx0 + visW * f, cy0, 0, 1))) visibleSides++;
+  if (fracs.some((f) => edgeContrasts(cx0 + visW * f, cy1 - 1, 0, -1))) visibleSides++;
+  // Left & right edges
+  if (fracs.some((f) => edgeContrasts(cx0, cy0 + visH * f, 1, 0))) visibleSides++;
+  if (fracs.some((f) => edgeContrasts(cx1 - 1, cy0 + visH * f, -1, 0))) visibleSides++;
+  return visibleSides >= 2;
+}
+
 export interface SpecialControlAuditCtx {
   img: DecodedRgbImage;
   champ: ChampPhysique;
@@ -330,8 +442,10 @@ export function auditSpecialControlAtom(
       continue;
     }
     // Empty `contenteditable` editor box (no inner DOM text yet, only a concise safe `aria-label` field name)
-    // with visible visual framing (border/shadow/bg): skip text-stroke audit just like an empty `<input>`,
-    // while ANY `contenteditable` containing inner DOM text (`!a.ariaLabelOnly`) MUST pass full Layer 1B RGB audit!
+    // with visually verified framing (border/shadow/bg): skip text-stroke audit just like an empty `<input>`,
+    // while rejecting imperceptible faint borders (e.g. `1px solid #eeeeee` [1.16:1] on `#fff`) so unrendered
+    // `aria-label` prompt instructions cannot leak from visually invisible boxes!
+    // ANY `contenteditable` containing inner DOM text (`!a.ariaLabelOnly`) MUST pass full Layer 1B RGB audit!
     if (
       a.isEditable &&
       a.ariaLabelOnly &&
@@ -341,9 +455,21 @@ export function auditSpecialControlAtom(
       a.optique.opacity >= 0.2 &&
       (a.optique.hasBorder || a.optique.hasShadow || a.optique.bgDelta >= 0.04)
     ) {
-      if (a.externalLabelBids && a.externalLabelBids.length > 0 && txt.length >= 2) {
-        deferredNativeInputLabels.push(a);
+      const frameVerified = a.inViewport
+        ? hasPerceptibleEditableFrame(rgb, imgW, imgH, a, vw, vh, vvOx, vvOy, sx, sy)
+        : a.zPlane === 0;
+      if (frameVerified) {
+        if (a.externalLabelBids && a.externalLabelBids.length > 0 && txt.length >= 2) {
+          deferredNativeInputLabels.push(a);
+        }
+        continue;
       }
+      a.texte = '';
+      a.opticallyInvisible = true;
+      strippedByRgbBids.add(a.backendId);
+      strippedNow += 1;
+      champ.security.strippedHiddenNodes += 1;
+      champ.security.reasons.low_contrast_pixel = (champ.security.reasons.low_contrast_pixel ?? 0) + 1;
       continue;
     }
     // Custom ARIA `role="slider"` thumb with no inner text (e.g. noUiSlider / MUI / Radix / SFCC solid circle):
@@ -508,13 +634,19 @@ export function auditSpecialControlAtom(
             const rs: number[] = [];
             const gs: number[] = [];
             const bs: number[] = [];
-            for (let py = y0; py < y1; py += gy) {
+            const rowIds: number[] = [];
+            const colIds: number[] = [];
+            let rIdx = 0;
+            for (let py = y0; py < y1; py += gy, rIdx++) {
               const rowOff = py * imgW;
-              for (let px = x0; px < x1; px += gx) {
+              let cIdx = 0;
+              for (let px = x0; px < x1; px += gx, cIdx++) {
                 const off = (rowOff + px) * 3;
                 rs.push(rgb[off]);
                 gs.push(rgb[off + 1]);
                 bs.push(rgb[off + 2]);
+                rowIds.push(rIdx);
+                colIds.push(cIdx);
               }
             }
             const n = rs.length;
@@ -525,18 +657,27 @@ export function auditSpecialControlAtom(
               const mid = n >> 1;
               const medR = sR[mid], medG = sG[mid], medB = sB[mid];
               let nonUniform = 0;
+              const distinctRows = new Set<number>();
+              const distinctCols = new Set<number>();
               for (let k = 0; k < n; k++) {
-                if (Math.abs(rs[k] - medR) >= 12 || Math.abs(gs[k] - medG) >= 12 || Math.abs(bs[k] - medB) >= 12) {
+                if (perceptuallyContrastsRgb(rs[k], gs[k], bs[k], medR, medG, medB, 1.50, 42)) {
                   nonUniform++;
+                  distinctRows.add(rowIds[k]);
+                  distinctCols.add(colIds[k]);
                 }
               }
+              const minContrastingSamples = Math.max(4, Math.ceil(n * 0.04));
+              const hasReal2dTexture =
+                nonUniform >= minContrastingSamples && distinctRows.size >= 2 && distinctCols.size >= 2;
               let contrastsOuterBg = false;
-              if (nonUniform < 3 && bw >= 48 && bh >= 48) {
-                // Solid-color visible card/tile (e.g. dark placeholder photo on white bg): verify outer edge differs from interior
+              if (!hasReal2dTexture && bw >= 48 && bh >= 48) {
+                // Solid-color visible card/tile (e.g. dark/colored placeholder photo on white bg):
+                // require perceptual contrast (>= 1.60:1 WCAG or chroma >= 48) on >= 2 outer edges so
+                // stealth near-white tiles (e.g. `#ececec` [1.18:1] on `#fff`) cannot leak `alt` text.
                 const sampleOuter = (px: number, py: number): boolean => {
                   if (px < 0 || px >= imgW || py < 0 || py >= imgH) return false;
                   const o = (py * imgW + px) * 3;
-                  return Math.abs(rgb[o] - medR) >= 18 || Math.abs(rgb[o + 1] - medG) >= 18 || Math.abs(rgb[o + 2] - medB) >= 18;
+                  return perceptuallyContrastsRgb(rgb[o], rgb[o + 1], rgb[o + 2], medR, medG, medB, 1.60, 48);
                 };
                 const oxL = Math.round((cx0 - 3) * sx);
                 const oxR = Math.round((cx1 + 3) * sx);
@@ -544,10 +685,14 @@ export function auditSpecialControlAtom(
                 const oyB = Math.round((cy1 + 3) * sy);
                 const midX = Math.round(((cx0 + cx1) * 0.5) * sx);
                 const midY = Math.round(((cy0 + cy1) * 0.5) * sy);
-                contrastsOuterBg =
-                  sampleOuter(oxL, midY) || sampleOuter(oxR, midY) || sampleOuter(midX, oyT) || sampleOuter(midX, oyB);
+                const outerHits =
+                  (sampleOuter(oxL, midY) ? 1 : 0) +
+                  (sampleOuter(oxR, midY) ? 1 : 0) +
+                  (sampleOuter(midX, oyT) ? 1 : 0) +
+                  (sampleOuter(midX, oyB) ? 1 : 0);
+                contrastsOuterBg = outerHits >= 2;
               }
-              if (nonUniform < 3 && !contrastsOuterBg) {
+              if (!hasReal2dTexture && !contrastsOuterBg) {
                 a.opticallyInvisible = true;
                 a.texte = '';
                 strippedNow += 1;
@@ -636,6 +781,130 @@ export function auditSpecialControlAtom(
         }
       }
       continue;
+    }
+    // Layer 1B perceptual ghost-text guard: rejects imperceptible near-background text (e.g. `#e5e5e5` on `#fff`
+    // [1.26:1], `#ececec` [1.18:1], or faint `filter: opacity(0.12)`) whose rendered interior pixel dynamic range
+    // achieves neither >= 1.40:1 WCAG luminance contrast nor >= 42 chromaticity span, while preserving subtle
+    // legitimate controls (~4.6:1 `#757575`/`#64748b`, dark-mode muted text, and isoluminant chromatic text).
+    if (!pending && txt.length >= 4 && !(a.externalLabelBids && a.externalLabelBids.length > 0)) {
+      if (!a.inViewport) {
+        if (
+          !a.ariaLabelOnly &&
+          !a.hasBgImage &&
+          a.optique.uniformDirectTextColor &&
+          a.optique.ownBgAlpha >= 0.9 &&
+          !perceptuallyContrastsRgb(
+            a.optique.fg[0],
+            a.optique.fg[1],
+            a.optique.fg[2],
+            a.optique.bg[0],
+            a.optique.bg[1],
+            a.optique.bg[2],
+            1.40,
+            42,
+          )
+        ) {
+          a.texte = '';
+          a.opticallyInvisible = true;
+          strippedByRgbBids.add(a.backendId);
+          strippedNow += 1;
+          champ.security.strippedHiddenNodes += 1;
+          champ.security.reasons.low_contrast_pixel = (champ.security.reasons.low_contrast_pixel ?? 0) + 1;
+          continue;
+        }
+      } else {
+        const [absVx, absVy, rawBw, rawBh] = a.vpRect;
+        const rawVx = absVx - vvOx;
+        const rawVy = absVy - vvOy;
+        const vx = Math.max(0, rawVx);
+        const vy = Math.max(0, rawVy);
+        const bw = Math.min(vw, rawVx + rawBw) - vx;
+        const bh = Math.min(vh, rawVy + rawBh) - vy;
+        if (bw >= 10 && bh >= 8) {
+          const borderCss = Math.max(0, Math.ceil(a.optique.borderWidth || 0));
+          const insetXCss = Math.min(bw * 0.16, Math.max(2, borderCss + 2));
+          const insetYCss = Math.min(bh * 0.2, Math.max(2, borderCss + 2));
+          const x0 = Math.max(0, Math.min(imgW - 1, Math.round((vx + insetXCss) * sx)));
+          const y0 = Math.max(0, Math.min(imgH - 1, Math.round((vy + insetYCss) * sy)));
+          const x1 = Math.max(x0 + 1, Math.min(imgW, Math.round((vx + bw - insetXCss) * sx)));
+          const y1 = Math.max(y0 + 1, Math.min(imgH, Math.round((vy + bh - insetYCss) * sy)));
+          const spanW = x1 - x0;
+          const spanH = y1 - y0;
+          const isToastProtectedCandidate =
+            (a.isNativeButton || a.isNativeLink || a.roleAttr === 'button' || a.roleAttr === 'link' || a.roleAttr === 'menuitem') &&
+            !a.ariaLabelOnly &&
+            !a.hasBgImage &&
+            txt.length <= 36 &&
+            a.optique.contrast >= 3.5 &&
+            a.optique.opacity >= 0.85 &&
+            (champ.boites.some((b) => Boolean(b?.nonBlockingOverlay)) ||
+              champ.atomes.some((t) => Boolean(t?.pointerNone && (t.roleAttr === 'status' || t.roleAttr === 'log' || t.fixedRootId > 0 || t.zPlane >= 1))));
+          if (spanW >= 6 && spanH >= 4 && !isToastProtectedCandidate) {
+            const stepX = Math.max(1, Math.min(2, Math.floor(spanW / 640)));
+            const stepY = Math.max(1, Math.min(2, Math.floor(spanH / 32)));
+            let minL = 256;
+            let maxL = -1;
+            let minR = 0, minG = 0, minB = 0;
+            let maxR = 0, maxG = 0, maxB = 0;
+            let minRG = 256, maxRG = -256;
+            let minGB = 256, maxGB = -256;
+            let minRB = 256, maxRB = -256;
+            let perceptible = false;
+            for (let y = y0; y < y1 && !perceptible; y += stepY) {
+              const rowOff = y * imgW * 3;
+              for (let x = x0; x < x1; x += stepX) {
+                const p = rowOff + x * 3;
+                const r = rgb[p], g = rgb[p + 1], b = rgb[p + 2];
+                const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let lumChanged = false;
+                if (lum < minL) { minL = lum; minR = r; minG = g; minB = b; lumChanged = true; }
+                if (lum > maxL) { maxL = lum; maxR = r; maxG = g; maxB = b; lumChanged = true; }
+                const rg = r - g, gb = g - b, rb = r - b;
+                if (rg < minRG) minRG = rg;
+                if (rg > maxRG) maxRG = rg;
+                if (gb < minGB) minGB = gb;
+                if (gb > maxGB) maxGB = gb;
+                if (rb < minRB) minRB = rb;
+                if (rb > maxRB) maxRB = rb;
+                if (
+                  (lumChanged && wcagContrastRgb(minR, minG, minB, maxR, maxG, maxB) >= 1.40) ||
+                  maxRG - minRG >= 42 ||
+                  maxGB - minGB >= 42 ||
+                  maxRB - minRB >= 42
+                ) {
+                  perceptible = true;
+                  break;
+                }
+              }
+            }
+            if (!perceptible) {
+              champ.security.pixelAuditedNodes += 1;
+              a.texte = '';
+              const keepPaintedIconBtn =
+                (a.isNativeButton || a.isSubmitButton || a.roleAttr === 'button') &&
+                !a.isEditable &&
+                a.optique.ownBgAlpha >= 0.95 &&
+                a.optique.opacity >= 0.9 &&
+                !a.pointerNone &&
+                hasPaintedOpaqueIcon(
+                  img,
+                  a,
+                  Math.round(vx * sx),
+                  Math.round(vy * sy),
+                  Math.round(bw * sx),
+                  Math.round(bh * sy),
+                  Math.max(1, (sx + sy) * 0.5),
+                );
+              if (!keepPaintedIconBtn) a.opticallyInvisible = true;
+              strippedByRgbBids.add(a.backendId);
+              strippedNow += 1;
+              champ.security.strippedHiddenNodes += 1;
+              champ.security.reasons.low_contrast_pixel = (champ.security.reasons.low_contrast_pixel ?? 0) + 1;
+              continue;
+            }
+          }
+        }
+      }
     }
     return { handled: false, stripped: strippedNow };
   }

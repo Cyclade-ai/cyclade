@@ -26,6 +26,17 @@ import { UNIVERSAL_ICON_CONCEPTS } from "./icon-concepts";
 import { cosineVec } from "./similarity-guard";
 import { Potion101JsTokenizer } from "./tokenizer";
 
+/** Canonical SHA-256 digest of the official Cyclade-1.1 Potion-101 vocabulary (`potion101_32k/potion101_vocab.json`). */
+export const CANONICAL_POTION101_VOCAB_SHA256 =
+  '9e7090e382a75f85f7788f7644554924c31c234b387352be83439af935ac3a1c';
+
+/** Canonical SHA-256 digest of the official Cyclade-1.1 Potion-101 FP16 embeddings (`potion101_32k/potion101_32k.safetensors`). */
+export const CANONICAL_POTION101_SAFETENSORS_SHA256 =
+  '59fe93c95a884a614c5213b97878f83161ab34df80c76f62d88b2b3ac0234a78';
+
+const LEGACY_V10_POTION101_VOCAB_SHA256 =
+  'b65499374fc238d49ab50e8bf57441c40a4aa81a3519592983eb7d0e49901c61';
+
 let cachedOrt: typeof OrtTypes | null = null;
 // On Apple Silicon with SME, a V8 sample interrupting a streaming ONNX
 // kernel can terminate the process with SIGILL before JS can catch it.
@@ -369,6 +380,10 @@ export class Cyclade1OnnxEngine {
     expectedSha256?: string;
     /** Optional explicit SHA-256 hex digest for a custom sibling `icon_prototypes.json`. */
     expectedIconPrototypesSha256?: string;
+    /** Optional explicit SHA-256 hex digest for a custom `potion101_vocab.json`. */
+    expectedVocabSha256?: string;
+    /** Optional explicit SHA-256 hex digest for a custom `potion101_32k.safetensors`. */
+    expectedSafetensorsSha256?: string;
     /** Optional ONNX Runtime session overrides (e.g. `enableCpuMemArena`, `enableMemPattern`). */
     onnxSessionOptions?: CycladeOnnxSessionOptions;
   } = {}): Promise<Cyclade1OnnxEngine> {
@@ -380,22 +395,24 @@ export class Cyclade1OnnxEngine {
       );
     }
     let canonicalModel = false;
+    let explicitOnnxSha = '';
     let manifestVocabSha: string | null = null;
     let manifestVocabName: string | null = null;
+    let manifestSafetensorsSha: string | null = null;
     let manifestIconSha: string | null = null;
     const modelDir = path.dirname(resolvedModelPath);
     const baseName = path.basename(resolvedModelPath);
     if (safeOpts.verifyIntegrity !== false) {
       const actualSha = sha256File(resolvedModelPath);
       canonicalModel = actualSha === CANONICAL_CYCLADE1_ONNX_SHA256;
-      const explicitSha = (safeOpts.expectedSha256 || process.env.CYCLADE1_ONNX_SHA256 || '').trim().toLowerCase();
-      if (explicitSha) {
-        if (!/^[a-f0-9]{64}$/.test(explicitSha)) {
-          throw new Error(`Cyclade-1 ONNX integrity check failed: invalid expectedSha256 "${explicitSha}" (must be 64 hex chars).`);
+      explicitOnnxSha = (safeOpts.expectedSha256 || process.env.CYCLADE1_ONNX_SHA256 || '').trim().toLowerCase();
+      if (explicitOnnxSha) {
+        if (!/^[a-f0-9]{64}$/.test(explicitOnnxSha)) {
+          throw new Error(`Cyclade-1 ONNX integrity check failed: invalid expectedSha256 "${explicitOnnxSha}" (must be 64 hex chars).`);
         }
-        if (actualSha !== explicitSha) {
+        if (actualSha !== explicitOnnxSha) {
           throw new Error(
-            `Cyclade-1 ONNX integrity mismatch for "${resolvedModelPath}" (expected sha256=${explicitSha}, actual=${actualSha}). Run \`npx -y @cyclade/mcp pull\` to download and verify the latest model bundle.`,
+            `Cyclade-1 ONNX integrity mismatch for "${resolvedModelPath}" (expected sha256=${explicitOnnxSha}, actual=${actualSha}). Run \`npx -y @cyclade/mcp pull\` to download and verify the latest model bundle.`,
           );
         }
       } else {
@@ -431,9 +448,25 @@ export class Cyclade1OnnxEngine {
             ? manifest.files.find((f) => f?.path === 'potion101_32k/potion101_vocab.json')
             : undefined;
           const vocabEntry = vocabEntry32 ?? vocabEntryLegacy;
-          if (vocabEntry?.sha256 && /^[a-f0-9]{64}$/i.test(vocabEntry.sha256)) {
+          if (vocabEntry) {
+            if (!vocabEntry.sha256 || !/^[a-f0-9]{64}$/i.test(vocabEntry.sha256)) {
+              throw new Error(
+                `Cyclade-1 Potion-101 vocabulary integrity check failed: manifest.json at "${manifestPath}" has an invalid sha256 entry for "${vocabEntry.path}". Run \`npx -y @cyclade/mcp pull\` to refresh the model bundle.`,
+              );
+            }
             manifestVocabSha = vocabEntry.sha256.toLowerCase();
             manifestVocabName = path.basename(vocabEntry.path!);
+          }
+          const safetensorsEntry = Array.isArray(manifest?.files)
+            ? manifest.files.find((f) => f?.path === 'potion101_32k/potion101_32k.safetensors')
+            : undefined;
+          if (safetensorsEntry) {
+            if (!safetensorsEntry.sha256 || !/^[a-f0-9]{64}$/i.test(safetensorsEntry.sha256)) {
+              throw new Error(
+                `Cyclade-1 Potion-101 safetensors integrity check failed: manifest.json at "${manifestPath}" has an invalid sha256 entry for "potion101_32k/potion101_32k.safetensors". Run \`npx -y @cyclade/mcp pull\` to refresh the model bundle.`,
+              );
+            }
+            manifestSafetensorsSha = safetensorsEntry.sha256.toLowerCase();
           }
           const iconEntry = Array.isArray(manifest?.files)
             ? manifest.files.find((f) => f?.path === 'icon_prototypes.json')
@@ -468,23 +501,141 @@ export class Cyclade1OnnxEngine {
       throw new Error(`Configured potionPackDir="${safeOpts.potionPackDir}" does not exist.`);
     }
     const resolvedPotionDir = safeOpts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;
-    // Pin the exact vocabulary filename verified against manifest.json so an unpinned sibling file can never bypass SHA-256 checks!
+    // Pin and fail-closed verify BOTH `potion101_vocab.json` AND `potion101_32k.safetensors` against
+    // canonical SHA-256 digests (and manifest.json / explicit overrides), even if manifest.json is missing or forged!
     let selectedVocabFileName: string | undefined;
-    if (safeOpts.verifyIntegrity !== false && manifestVocabSha && manifestVocabName && resolvedPotionDir) {
-      const siblingVocabDir = path.resolve(modelDir, 'potion101_32k');
-      if (path.resolve(resolvedPotionDir) === siblingVocabDir) {
-        selectedVocabFileName = manifestVocabName;
-        const vocabFile = path.join(path.resolve(resolvedPotionDir), manifestVocabName);
-        if (!fs.existsSync(vocabFile)) {
+    if (safeOpts.verifyIntegrity !== false) {
+      const explicitVocabSha = (
+        safeOpts.expectedVocabSha256 ||
+        process.env.CYCLADE1_POTION_VOCAB_SHA256 ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      if (explicitVocabSha && !/^[a-f0-9]{64}$/.test(explicitVocabSha)) {
+        throw new Error(
+          `Cyclade-1 Potion-101 vocabulary integrity check failed: invalid expectedVocabSha256 "${explicitVocabSha}" (must be 64 hex chars).`,
+        );
+      }
+      const explicitSafetensorsSha = (
+        safeOpts.expectedSafetensorsSha256 ||
+        process.env.CYCLADE1_POTION_SAFETENSORS_SHA256 ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      if (explicitSafetensorsSha && !/^[a-f0-9]{64}$/.test(explicitSafetensorsSha)) {
+        throw new Error(
+          `Cyclade-1 Potion-101 safetensors integrity check failed: invalid expectedSafetensorsSha256 "${explicitSafetensorsSha}" (must be 64 hex chars).`,
+        );
+      }
+      const isCanonicalBundle = canonicalModel || (baseName === 'cyclade-1-int8.onnx' && !explicitOnnxSha);
+      if (resolvedPotionDir) {
+        const absPotionDir = path.resolve(resolvedPotionDir);
+        const siblingVocabDir = path.resolve(modelDir, 'potion101_32k');
+        const isSiblingPotionDir = absPotionDir === siblingVocabDir;
+        const vocab32Path = path.join(absPotionDir, 'potion101_vocab_32k.json');
+        const vocabCompactPath = path.join(absPotionDir, 'potion101_vocab.json');
+        const legacyTokPath = path.join(absPotionDir, 'tokenizer.json');
+        const legacyRemapPath = path.join(absPotionDir, 'potion101_32k_remap.json');
+
+        if (manifestVocabName && isSiblingPotionDir) {
+          selectedVocabFileName = manifestVocabName;
+        } else if (fs.existsSync(vocab32Path)) {
+          selectedVocabFileName = 'potion101_vocab_32k.json';
+        } else if (fs.existsSync(vocabCompactPath)) {
+          selectedVocabFileName = 'potion101_vocab.json';
+        }
+
+        if (selectedVocabFileName) {
+          const vocabFile = path.join(absPotionDir, selectedVocabFileName);
+          if (!fs.existsSync(vocabFile)) {
+            throw new Error(
+              `Cyclade-1 Potion-101 vocabulary missing: expected "${vocabFile}". Run \`npx -y @cyclade/mcp pull\` to download and verify the model bundle.`,
+            );
+          }
+          const actualVocabSha = sha256File(vocabFile);
+          if (explicitVocabSha) {
+            if (actualVocabSha !== explicitVocabSha) {
+              throw new Error(
+                `Cyclade-1 Potion-101 vocabulary integrity mismatch for "${vocabFile}" (expected sha256=${explicitVocabSha}, actual=${actualVocabSha}). Run \`npx -y @cyclade/mcp pull\` or pass expectedVocabSha256.`,
+              );
+            }
+          } else {
+            if (manifestVocabSha && isSiblingPotionDir && actualVocabSha !== manifestVocabSha) {
+              throw new Error(
+                `Cyclade-1 Potion-101 vocabulary integrity mismatch for "${vocabFile}" (expected manifest sha256=${manifestVocabSha}, actual=${actualVocabSha}). Run \`npx -y @cyclade/mcp pull\` to update the vocabulary pack.`,
+              );
+            }
+            if (isCanonicalBundle) {
+              if (actualVocabSha !== CANONICAL_POTION101_VOCAB_SHA256) {
+                const legacyVocabHint =
+                  actualVocabSha === LEGACY_V10_POTION101_VOCAB_SHA256
+                    ? ' Cached Cyclade-1 v1.0.0 vocabulary detected; run `npx -y @cyclade/mcp pull` to upgrade to Cyclade-1.1.'
+                    : ' Run `npx -y @cyclade/mcp pull` to refresh the vocabulary pack, or pass expectedVocabSha256.';
+                throw new Error(
+                  `Cyclade-1 Potion-101 vocabulary integrity mismatch for "${vocabFile}" (expected canonical sha256=${CANONICAL_POTION101_VOCAB_SHA256}, actual=${actualVocabSha}).${legacyVocabHint}`,
+                );
+              }
+            } else if (!(manifestVocabSha && isSiblingPotionDir) && actualVocabSha !== CANONICAL_POTION101_VOCAB_SHA256) {
+              throw new Error(
+                `Cyclade-1 Potion-101 vocabulary integrity check failed: missing manifest.json entry and expectedVocabSha256 for non-canonical vocabulary "${vocabFile}". Pass expectedVocabSha256 or verifyIntegrity: false.`,
+              );
+            }
+          }
+        } else if (explicitVocabSha) {
           throw new Error(
-            `Cyclade-1 Potion-101 vocabulary missing: expected "${vocabFile}" pinned by manifest.json. Run \`npx -y @cyclade/mcp pull\` to download and verify the model bundle.`,
+            `Cyclade-1 Potion-101 vocabulary missing in "${absPotionDir}" (pinned by expectedVocabSha256).`,
+          );
+        } else if (fs.existsSync(legacyTokPath) && fs.existsSync(legacyRemapPath)) {
+          throw new Error(
+            `Cyclade-1 Potion-101 vocabulary integrity check failed: unpinned legacy tokenizer.json fallback in "${absPotionDir}". Run \`npx -y @cyclade/mcp pull\` to install verified potion101_vocab.json.`,
           );
         }
-        const actualVocabSha = sha256File(vocabFile);
-        if (actualVocabSha !== manifestVocabSha) {
-          throw new Error(
-            `Cyclade-1 Potion-101 vocabulary integrity mismatch for "${vocabFile}" (expected sha256=${manifestVocabSha}, actual=${actualVocabSha}). Run \`npx -y @cyclade/mcp pull\` to update the vocabulary pack.`,
-          );
+
+        const stFile = path.join(absPotionDir, 'potion101_32k.safetensors');
+        if (!fs.existsSync(stFile)) {
+          if (explicitSafetensorsSha) {
+            throw new Error(
+              `Cyclade-1 Potion-101 safetensors missing: expected "${stFile}" pinned by expectedSafetensorsSha256.`,
+            );
+          }
+        } else {
+          const actualStSha = sha256File(stFile);
+          if (explicitSafetensorsSha) {
+            if (actualStSha !== explicitSafetensorsSha) {
+              throw new Error(
+                `Cyclade-1 Potion-101 safetensors integrity mismatch for "${stFile}" (expected sha256=${explicitSafetensorsSha}, actual=${actualStSha}). Run \`npx -y @cyclade/mcp pull\` or pass expectedSafetensorsSha256.`,
+              );
+            }
+          } else {
+            if (manifestSafetensorsSha && isSiblingPotionDir && actualStSha !== manifestSafetensorsSha) {
+              throw new Error(
+                `Cyclade-1 Potion-101 safetensors integrity mismatch for "${stFile}" (expected manifest sha256=${manifestSafetensorsSha}, actual=${actualStSha}). Run \`npx -y @cyclade/mcp pull\` to refresh the model bundle.`,
+              );
+            }
+            if (isCanonicalBundle) {
+              if (actualStSha !== CANONICAL_POTION101_SAFETENSORS_SHA256) {
+                throw new Error(
+                  `Cyclade-1 Potion-101 safetensors integrity mismatch for "${stFile}" (expected canonical sha256=${CANONICAL_POTION101_SAFETENSORS_SHA256}, actual=${actualStSha}). Run \`npx -y @cyclade/mcp pull\` to refresh the model bundle, or pass expectedSafetensorsSha256.`,
+                );
+              }
+            } else if (
+              !(manifestSafetensorsSha && isSiblingPotionDir) &&
+              actualStSha !== CANONICAL_POTION101_SAFETENSORS_SHA256
+            ) {
+              throw new Error(
+                `Cyclade-1 Potion-101 safetensors integrity check failed: missing manifest.json entry and expectedSafetensorsSha256 for non-canonical "${stFile}". Pass expectedSafetensorsSha256 or verifyIntegrity: false.`,
+              );
+            }
+          }
+        }
+      } else {
+        if (explicitVocabSha) {
+          throw new Error('Cyclade-1 Potion-101 vocabulary missing: expectedVocabSha256 was set but no potionPackDir was resolved.');
+        }
+        if (explicitSafetensorsSha) {
+          throw new Error('Cyclade-1 Potion-101 safetensors missing: expectedSafetensorsSha256 was set but no potionPackDir was resolved.');
         }
       }
     }

@@ -92,6 +92,7 @@ export async function executeNavigateTo(
   try {
     navRes = (await host.cdp.send('Page.navigate', { url }, navTimeout)) as { errorText?: string } | null;
   } catch (err) {
+    await host.cdp.send('Page.stopLoading', {}, 2_000).catch(() => {});
     await host.consumeBlockedSsrf('goto', t0);
     host.notifyDone('goto', t0, false, url);
     throw new NavigationError(url, err instanceof Error ? err.message : String(err));
@@ -366,6 +367,7 @@ export async function executeReload(host: PageRuntimeHost): Promise<PageActionOu
   try {
     await host.cdp.send('Page.reload', {});
   } catch (err) {
+    await host.cdp.send('Page.stopLoading', {}, 2_000).catch(() => {});
     host.notifyDone('reload', t0, false);
     throw new NavigationError(prevUrl, err instanceof Error ? err.message : String(err));
   }
@@ -373,6 +375,7 @@ export async function executeReload(host: PageRuntimeHost): Promise<PageActionOu
   await host.sleepAbortable(4_000, { epoch: previousDocument, hardOnly: true });
   await host.consumeBlockedSsrf('reload', t0);
   if (host.cdp.hardNavEpoch === previousDocument) {
+    await host.cdp.send('Page.stopLoading', {}, 2_000).catch(() => {});
     host.notifyDone('reload', t0, false);
     throw new NavigationError(prevUrl, 'Reload did not replace the previous document in time.');
   }

@@ -19,7 +19,7 @@ import * as path from 'node:path';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { detectInstalledAiClients, configureAiClient } from './auto-config.mjs';
+import { detectInstalledAiClients, configureAiClient, resolveAiClientId } from './auto-config.mjs';
 import { pullCycladeModels, verifyLocalModels, buildModelManifest, sha256File } from './model-pull.mjs';
 import { openPeekSession, openNativeLoginWindow, killAllPeekSessionsSync } from './peek-window.mjs';
 import {
@@ -38,9 +38,9 @@ const CLI_PATH = fileURLToPath(import.meta.url);
 const CLI_CMD = /[\\/]_npx[\\/]/.test(CLI_PATH) ? 'npx @cyclade/mcp' : 'cyclade';
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version || '1.2.0';
+    return JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version || '1.2.1';
   } catch {
-    return '1.2.0';
+    return '1.2.1';
   }
 })();
 
@@ -341,7 +341,8 @@ Existing guides are preserved. MCP configuration and .webmcp workflows are uncha
 Detect installed AI clients (9 supported) and preview or write the Cyclade MCP server config.
   --apply                        Write configuration changes (creates timestamped .bak backups)
   --client <id>                  Target a single client safely (claude-desktop, claude-code, antigravity,
-                                 gemini-cli, cursor, windsurf, vscode-copilot, codex-cli, mistral-vibe)
+                                 gemini (gemini-cli), cursor, windsurf, vscode (vscode-copilot),
+                                 codex (codex-cli), vibe (mistral-vibe))
   --all                          Include clients not currently detected on this machine
   --home <dir>                   Override home directory for client config detection
   --locale <tag>                 Pass --locale <tag> (e.g. fr-FR, en-US) into the MCP server config
@@ -598,7 +599,8 @@ if (cmd === 'mcp' || cmd === 'serve') {
   );
   const apply = argv.includes('--apply');
   const includeAll = argv.includes('--all');
-  const targetClient = flag('--client', '').trim().toLowerCase();
+  const rawTargetClient = flag('--client', '').trim();
+  const targetClient = resolveAiClientId(rawTargetClient);
   const homeDir = flag('--home', '') || undefined;
 
   const mcpArgs = [];
@@ -617,9 +619,14 @@ if (cmd === 'mcp' || cmd === 'serve') {
   if (argv.includes('--ignore-https-errors')) mcpArgs.push('--ignore-https-errors');
 
   const detected = detectInstalledAiClients(homeDir ? { homeDir } : undefined);
-  if (targetClient && !detected.some((c) => c.id.toLowerCase() === targetClient)) {
+  if (rawTargetClient && !detected.some((c) => c.id.toLowerCase() === targetClient)) {
     const validIds = detected.map((c) => c.id).join(', ');
-    console.error(`ERROR (init): unknown client "${targetClient}". Valid clients: ${validIds}`);
+    const errMsg = `unknown client "${rawTargetClient}". Valid clients: ${validIds} (aliases: codex, gemini, vscode, vibe)`;
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: errMsg, validClients: detected.map((c) => c.id) }, null, 2));
+    } else {
+      console.error(`ERROR (init): ${errMsg}`);
+    }
     process.exit(1);
   }
   const selected = detected.filter((c) => {
@@ -747,6 +754,15 @@ if (cmd === 'mcp' || cmd === 'serve') {
         for (const f of res.files) {
           const state = !f.present ? (f.required ? 'MISSING' : 'optional-absent') : f.mismatch ? 'SHA256-MISMATCH' : f.verified ? 'VERIFIED' : 'UNVERIFIED';
           console.log(`  [${state}] ${f.relPath}${f.sha256 ? ` (sha256=${f.sha256.slice(0, 16)}...)` : ''}`);
+        }
+        const hasLegacyV10 = res.files.some(
+          (f) =>
+            f.mismatch &&
+            (f.sha256 === '4ff6de12d5b53e71b10ce0bd815f3c3fe484b4f1f8100d16dbbd419bf74dbc5b' ||
+              f.sha256 === 'a81be86a7959d9b6c58b034f5c93ce8805e52585fe32828a3f1d559a607bed64'),
+        );
+        if (hasLegacyV10) {
+          console.log(`\nHint: Cached Cyclade-1 v1.0.0 weights detected; run "${CLI_CMD} pull" to upgrade to Cyclade-1.1.`);
         }
       }
       process.exit(res.ok ? 0 : 1);
@@ -1745,7 +1761,12 @@ if (cmd === 'mcp' || cmd === 'serve') {
       if (res.status === 'needs_heal') {
         const pk = res.healRequest?.patchKey || '';
         const top = res.healRequest?.topCandidates?.[0];
-        console.error(`[cyclade run] needs_heal${pk ? ` (${pk})` : ''}${top ? ` — top candidate ${top.handle} "${top.text || top.label}" score=${top.score}` : ''}. Heal via MCP webmcp_heal, saveAnchorPatch, or retry with --min-score.`);
+        const cause = res.healRequest?.cause;
+        if (cause === 'row_missing' || cause === 'row_ambiguous') {
+          console.error(`[cyclade run] needs_heal${pk ? ` (${pk})` : ''} (${cause}) — check the input and visible rows; require one exact row reference (do not lower thresholds or patch another row).`);
+        } else {
+          console.error(`[cyclade run] needs_heal${pk ? ` (${pk})` : ''}${top ? ` — top candidate ${top.handle} "${top.text || top.label}" score=${top.score}` : ''}. Heal via MCP webmcp_heal, saveAnchorPatch, or retry with --min-score.`);
+        }
       } else if (res.status === 'commit_gate_blocked' || res.status === 'commit_gate') {
         if (doc.kind === 'flow' && doc.permissions?.allowCommit === false) {
           console.error('[cyclade run] Blocked by flow policy (permissions.allowCommit === false forbids irreversible actions even with --allow-commit).');

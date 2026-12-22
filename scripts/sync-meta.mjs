@@ -15,12 +15,18 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GITHUB_BLOB = 'https://github.com/Cyclade-ai/cyclade/blob/main/';
 const GITHUB_RAW = 'https://raw.githubusercontent.com/Cyclade-ai/cyclade/main/';
+const NPM_HERO_VIDEO_LINK =
+  '[![Watch Cyclade launch film](https://raw.githubusercontent.com/Cyclade-ai/cyclade/main/docs/assets/01-hero-cyclade.png)](https://huggingface.co/Cyclade-AI/cyclade-1/resolve/main/assets/cyclade-demo-60s.mp4)';
 
-const rawReadme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-
-function rewriteRelativeLinksForNpm(md) {
+export function rewriteRelativeLinksForNpm(md) {
+  // Rewrite bare GitHub-only user-attachments video lines (which return 404 on npmjs.com)
+  // into a clickable hero-image link to the working Hugging Face launch video.
+  let out = md.replace(
+    /^[ \t]*https:\/\/github\.com\/user-attachments\/assets\/[^\s)]+[ \t]*$/gm,
+    NPM_HERO_VIDEO_LINK,
+  );
   // Rewrite EVERY markdown link/image/badge target `](./path)` to raw (for images) or GitHub blob URL
-  let out = md.replace(/\]\(\.\/([^)\s]+)\)/g, (_m, rel) => {
+  out = out.replace(/\]\(\.\/([^)\s]+)\)/g, (_m, rel) => {
     const base = /\.(?:png|jpe?g|webp|gif|svg)$/i.test(rel) ? GITHUB_RAW : GITHUB_BLOB;
     return `](${base}${rel})`;
   });
@@ -31,8 +37,6 @@ function rewriteRelativeLinksForNpm(md) {
   });
   return out;
 }
-
-const npmReadmeBody = rewriteRelativeLinksForNpm(rawReadme);
 
 const PACKAGES = [
   {
@@ -57,14 +61,32 @@ const PACKAGES = [
   },
 ];
 
-for (const pkg of PACKAGES) {
-  const dst = path.join(ROOT, 'packages', pkg.dir);
-  fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(dst, 'LICENSE'));
-  fs.copyFileSync(path.join(ROOT, 'NOTICE'), path.join(dst, 'NOTICE'));
-  fs.writeFileSync(path.join(dst, 'README.md'), pkg.banner + npmReadmeBody, 'utf8');
+export function syncMeta(rootDir = ROOT) {
+  const rawReadme = fs.readFileSync(path.join(rootDir, 'README.md'), 'utf8');
+  const npmReadmeBody = rewriteRelativeLinksForNpm(rawReadme);
+
+  for (const pkg of PACKAGES) {
+    const dst = path.join(rootDir, 'packages', pkg.dir);
+    fs.copyFileSync(path.join(rootDir, 'LICENSE'), path.join(dst, 'LICENSE'));
+    fs.copyFileSync(path.join(rootDir, 'NOTICE'), path.join(dst, 'NOTICE'));
+    fs.writeFileSync(path.join(dst, 'README.md'), pkg.banner + npmReadmeBody, 'utf8');
+  }
+
+  fs.copyFileSync(
+    path.join(rootDir, 'MODEL_MANIFEST.json'),
+    path.join(rootDir, 'packages', 'mcp-server', 'MODEL_MANIFEST.json'),
+  );
 }
 
-fs.copyFileSync(
-  path.join(ROOT, 'MODEL_MANIFEST.json'),
-  path.join(ROOT, 'packages', 'mcp-server', 'MODEL_MANIFEST.json'),
-);
+function isMainEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+}
+
+if (isMainEntry()) {
+  syncMeta();
+}

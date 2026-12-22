@@ -5,6 +5,7 @@ import {
   tileChecks,
   toolbarGlyphs,
 } from "../../retina/control-identity";
+import { modalScope } from "../../retina/modal-scope";
 import { sanitizePerceptualText, type AtomeVisuel } from "../../retina/physics-types";
 import type { RetinaFrame } from "../../retina/capture-probes";
 import type { LiveDomPageProbeLite } from "../../retina/live-probe";
@@ -318,7 +319,7 @@ export function buildWorldEdgesAndLabels(params: {
     }
   }
 
-  const hasScrim = retina.champ.scrim !== null;
+  const hasScrim = retina.champ.scrim !== null || modalScope.has(retina.champ);
   const vpArea = Math.max(1, (retina.viewport.width || 1280) * (retina.viewport.height || 800));
   const z1BoxIds = new Set<number>();
   const z1OverlayBoxes: Array<readonly [number, number, number, number]> = [];

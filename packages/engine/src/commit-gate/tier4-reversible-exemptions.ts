@@ -1,3 +1,4 @@
+import { isReadOnlyCommitHistoryHref } from '@cyclade/shared-types';
 import type { CausalGuardVerdict } from '../brain/cyclade1';
 import { needsResourceReview } from './action-reviews';
 import { controlGroups, sensitiveSubmissions } from '../retina/control-identity';
@@ -12,6 +13,7 @@ import {
   CONTEXTUAL_COMMIT_RE,
   CRITICAL_COMMIT_PROSE_RE,
   CURRENCY_AMOUNT_RE,
+  CYRILLIC_UNAMBIGUOUS_COMMIT_RE,
   DANGEROUS_DESTRUCTIVE_RE,
   DESTRUCTIVE_ICON_CONCEPTS,
   EMPTY_LOGIN_STEP_BTN_RE,
@@ -31,6 +33,7 @@ import {
   SENSITIVE_HREF_RE,
   SENSITIVE_SCENE_MODIFIER_RE,
   STRICT_COOKIE_CONTEXT_RE,
+  UNAMBIGUOUS_COMMIT_RE,
   WIZARD_STEP_PROGRESSION_RE,
   foldCommitText,
   hasCurrencyChargeProse,
@@ -337,11 +340,25 @@ export function evaluateTier4ReversibleExemptions(ctx: CommitEvalContext): Causa
   }
 
   // 5. Plain GET navigation anchor with low COMMIT_CTA on non-transactional pages
+  // (also covers read-only VCS commit-history GET links such as `/org/repo/commit/<sha>` whose subject begins with "Merge branch ...")
+  const isReadOnlyCommitHistoryAnchor =
+    Boolean(a.href) &&
+    !a.inForm &&
+    !a.optique.isSolidFill &&
+    a.optique.ownBgAlpha < 0.45 &&
+    a.frameOrigin !== 'cross-origin' &&
+    !isProtectedUrl &&
+    !hasSensitiveInputs &&
+    isReadOnlyCommitHistoryHref(a.href) &&
+    !SENSITIVE_HREF_RE.test(a.href) &&
+    !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
+    !UNAMBIGUOUS_COMMIT_RE.test(foldedLabel) &&
+    !CYRILLIC_UNAMBIGUOUS_COMMIT_RE.test(foldedLabel);
   if (
     v.requiresConfirmation &&
     !isSensitiveScene &&
     !isTransactionalPage &&
-    !isHighRiskLabel &&
+    (!isHighRiskLabel || isReadOnlyCommitHistoryAnchor) &&
     a.zPlane === 0 &&
     a.fixedRootId === 0 &&
     a.isNativeLink &&
@@ -352,7 +369,11 @@ export function evaluateTier4ReversibleExemptions(ctx: CommitEvalContext): Causa
     !/^(?:#|javascript:)/i.test(a.href) &&
     v.pCommitCta < 0.15
   ) {
-    return { ...v, requiresConfirmation: false, reason: 'navigation_anchor' };
+    return {
+      ...v,
+      requiresConfirmation: false,
+      reason: isReadOnlyCommitHistoryAnchor ? 'readonly_commit_history_link' : 'navigation_anchor',
+    };
   }
 
   // 6. Genuine FAQ disclosure question (only downgrades `v.requiresConfirmation`, never inside critical overlays)

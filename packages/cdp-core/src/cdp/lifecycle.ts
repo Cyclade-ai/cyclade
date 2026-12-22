@@ -11,7 +11,7 @@ import {
 } from './types';
 
 export const SANS_SONDE_RE =
-  /^(Page\.(navigate|reload|stopLoading|bringToFront|handleJavaScriptDialog|close)|Target\.|Browser\.)/;
+  /^(Page\.(navigate|reload|stopLoading|bringToFront|handleJavaScriptDialog|close)|Fetch\.|Target\.|Browser\.)/;
 
 export function compileRouteMatcher(matcher: RouteMatcher): (url: string, method: string) => boolean {
   if (typeof matcher === 'function') return matcher;

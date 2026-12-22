@@ -5,7 +5,7 @@ description: Drive a browser through Cyclade MCP, interpret Cyclade-1D views and
 
 # Cyclade Browser
 
-Use the connected Cyclade MCP tools for interactive browsing. This guide adds no browser connection; if Cyclade is missing, report that distinction. In a local checkout, inspect a single public page via `node packages/mcp-server/cyclade-cli.mjs observe <url>` (fresh session per call).
+Use the connected Cyclade MCP tools for interactive browsing. This guide adds no browser connection; if Cyclade is missing, report that distinction. To inspect a single public page from a terminal, run `npx @cyclade/mcp observe <url>` (or `node packages/mcp-server/cyclade-cli.mjs observe <url>` in a local checkout; fresh session per call).
 
 ## Choose the next action
 

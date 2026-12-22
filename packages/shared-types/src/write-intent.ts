@@ -8,15 +8,15 @@ const COMMANDS: ReadonlyArray<readonly [RegExp, RegExp]> = [
   // Identity, access, deletion and service administration.
   [
     /^(?:delete|remove|revoke|disable|deactivate|block|suspend|grant|reset|terminate|destroy|shut down)\b/,
-    /\b(?:accounts?|users?|members?|roles?|permissions?|access|passwords?|keys?|tokens?|credentials?|projects?|branches|branch|repositories|repository|workspaces?|databases?|servers?|instances?|resources?|environments?|records?|files?|data)\b/,
+    /\b(?:accounts?|users?|members?|roles?|permissions?|access|passwords?|keys?|tokens?|credentials?|secrets?|projects?|branches|branch|repositories|repository|workspaces?|databases?|servers?|instances?|resources?|environments?|records?|files?|data|tickets?|issues?|tasks?|items?|orders?|webhooks?|invoices?|customers?|entr(?:y|ies)|rows?)\b/,
   ],
   [
     /^(?:supprimer|retirer|revoquer|desactiver|bloquer|suspendre|accorder|reinitialiser|detruire|arreter)\b/,
-    /\b(?:comptes?|utilisateurs?|membres?|roles?|droits?|acces|mot de passe|cles?|jetons?|projets?|branches?|depots?|espaces?|bases?|serveurs?|instances?|ressources?|fichiers?|donnees)\b/,
+    /\b(?:comptes?|utilisateurs?|membres?|roles?|droits?|acces|mot de passe|cles?|jetons?|secrets?|projets?|branches?|depots?|espaces?|bases?|serveurs?|instances?|ressources?|fichiers?|donnees|tickets?|taches?|commandes?|factures?|clients?|webhooks?|entrees?|lignes?)\b/,
   ],
   [
     /^(?:eliminar|borrar|bloquear|desactivar|excluir|apagar|desativar|elimina|blocca|disattiva)\b/,
-    /\b(?:cuentas?|contas?|usuarios?|utenti|utente|proyectos?|projetos?|progetto|datos|dados|dati|account|accesso|acceso|acesso)\b/,
+    /\b(?:cuentas?|contas?|usuarios?|utenti|utente|proyectos?|projetos?|progetto|datos|dados|dati|account|accesso|acceso|acesso|tickets?|tareas?|pedidos?|facturas?|faturas?|clientes?|claves?|tokens?|secretos?|webhooks?|filas?)\b/,
   ],
   [
     /^(?:usun|skasuj|zablokuj|wylacz|dezaktywuj|odbierz|przyznaj)\b/,
@@ -114,6 +114,36 @@ const NATIVE_ACTIONS = [
   /^(?:खाता|खाते|फ़ाइल|फाइल|डेटा|सदस्य|उपयोगकर्ता) (?:हटाएँ|हटाएं|हटाना|मिटाएँ|मिटाएं|बंद करें)$/u,
   /^(?:(?:बिल|राशि|शुल्क) का )?भुगतान (?:करें|करना)$/u,
 ];
+
+const READONLY_COMMIT_HISTORY_PATH_RE =
+  /(?:^|\/)(?:-\/)?(?:commits?\/[0-9a-f]{7,64}|compare\/[0-9a-f]{7,64}\.{2,3}[0-9a-f]{7,64})(?:\/|$)/i;
+const UNSAFE_COMMIT_QUERY_RE =
+  /(?:^|[?&])(?:action|method|_method|delete|remove|merge|revert|confirm|submit|pay|checkout|transfer|revoke|token|csrf|state)=/i;
+
+/**
+ * True when `href` is a safe read-only GET link pointing to a VCS commit/diff view
+ * (e.g. `/torvalds/linux/commit/64d0b2eb...`, `/-/commit/<sha>`, `/commits/<sha>`).
+ * Rejects non-HTTP(S) schemes, protocol-relative/fragment/JS links, and write/action query parameters.
+ */
+export function isReadOnlyCommitHistoryHref(href: string): boolean {
+  const raw = String(href || '').trim();
+  if (!raw || raw.startsWith('//') || /^(?:#|(?:javascript|data|blob|vbscript|mailto|tel|file):)/i.test(raw)) {
+    return false;
+  }
+  let pathname = '';
+  let search = '';
+  try {
+    const parsed = /^https?:\/\//i.test(raw) ? new URL(raw) : new URL(raw, 'https://commit.invalid');
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    pathname = parsed.pathname;
+    search = parsed.search;
+  } catch {
+    return false;
+  }
+  if (!READONLY_COMMIT_HISTORY_PATH_RE.test(pathname)) return false;
+  if (search && UNSAFE_COMMIT_QUERY_RE.test(search)) return false;
+  return true;
+}
 
 export function hasExplicitWriteIntent(label: string): boolean {
   const raw = label.slice(0, 256);

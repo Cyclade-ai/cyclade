@@ -489,7 +489,7 @@ export class CdpSession {
     return new Promise<DownloadRecord>((resolve, reject) => {
       const timer = setTimeout(() => {
         unsub();
-        reject(new Error(`waitForDownload : aucun téléchargement terminé sous ${timeoutMs} ms`));
+        reject(new Error(`waitForDownload: no download completed within ${timeoutMs}ms`));
       }, timeoutMs);
       timer.unref?.();
       const unsub = this.on('download', (dl) => {
@@ -658,7 +658,7 @@ export class CdpSession {
   }
 
   private async reattach(): Promise<void> {
-    if (this.gone) throw new Error('onglet fermé');
+    if (this.gone) throw new Error('Tab closed');
     this.clearAllIsolatedWorlds();
     this.transport.attach('1.3');
     this.detached = false;
@@ -706,7 +706,7 @@ export class CdpSession {
         ? [
             new Promise<never>((_, rej) => {
               lacher = () =>
-                rej(new Error(`CDP ${label} : délai dépassé — la page a changé de processus pendant la commande (page figée ?)`));
+                rej(new Error(`CDP ${label} timed out — the page changed process during the command (unresponsive page?)`));
               this.enVol.add(lacher);
             }),
           ]
@@ -735,7 +735,7 @@ export class CdpSession {
       try {
         await this.reattaching;
       } catch {
-        throw new Error('moteur CDP détaché (DevTools ouverts sur la page testée ?) — ré-attache impossible');
+        throw new Error('CDP session detached (is DevTools open on the target page?) — unable to reattach');
       }
     }
     const libre = SANS_SONDE_RE.test(method);
@@ -749,8 +749,8 @@ export class CdpSession {
       }
       throw new Error(
         vide
-          ? `CDP ${method} : l'onglet est VIDE — aucune page n'y est chargée : ouvre-en une (page.goto(url), page.search('…'), page.research('…'))`
-          : `CDP ${method} : la page ne répond pas — pas encore chargée, ou figée (page figée ?)`,
+          ? `CDP ${method}: tab is empty — no page is loaded; navigate to a URL first (page.goto(url))`
+          : `CDP ${method}: page is unresponsive — still loading or frozen`,
       );
     }
     const p = this.cdpRace(this.transport.sendCommand(method, params), method, timeoutMs, true);
@@ -759,12 +759,12 @@ export class CdpSession {
         if (!libre) this.vivante = true;
       },
       (e) => {
-        if (/(?:timed out after \d+s|délai (?:de \d+ s )?dépassé)/i.test(String((e as Error)?.message ?? e))) {
+        if (/(?:timed out|délai (?:de \d+ s )?dépassé)/i.test(String((e as Error)?.message ?? e))) {
           this.vivante = false;
         }
       },
     );
-    if (/^Page\.(navigate|reload)$/.test(method)) this.muetteDepuis = 0;
+    if (/^Page\.(navigate|reload|stopLoading)$/.test(method)) this.muetteDepuis = 0;
     return p;
   };
 

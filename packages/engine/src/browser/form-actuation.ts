@@ -552,6 +552,7 @@ export async function executeSelect(
     await verifyNativeSubmission(host.cdp, node, 'edit');
     host.checkAborted();
   });
+  if (!res.ok) host.pendingAction = null;
   await settleAfterAction(host.cdp, {
     mode: 'action',
     predictedCausal: node.causal8,

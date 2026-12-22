@@ -36,6 +36,19 @@ import {
 import { linkedRecordTitle, locateRow } from './row-anchor';
 import type { SemanticAnchor } from './schema-types';
 
+/** Clickable non-commit row action roles that Cyclade-1 may interchange across identical table rows (e.g. `<a href>` styled as a button). */
+const ROW_CLICK_ACTION_ROLES: ReadonlySet<string> = new Set([
+  'ACTION_BUTTON',
+  'PRIMARY_CTA',
+  'INLINE_LINK',
+  'NAV_LINK',
+  'CARD_LINK',
+  'ICON_BUTTON',
+  'DISCLOSURE_TOGGLE',
+  'FILTER_OPTION',
+  'FILTER_GROUP',
+]);
+
 export function resolveSemanticAnchor(
   anchor: SemanticAnchor,
   world: CycladeWorld,
@@ -170,6 +183,7 @@ export function resolveSemanticAnchor(
     const idx = exact[0].idx;
     matchesRelative = (i) => i === idx;
   }
+  const rowExactMatched = Boolean(row);
   const wantedChoice = choiceHint(anchor);
   let verifiedTitle: string | undefined;
   if (anchor.stableAttrHint?.startsWith('row-check=')) {
@@ -216,6 +230,13 @@ export function resolveSemanticAnchor(
   }
 
   const siblingOrdinals = computeSiblingOrdinals(world);
+  const domNameCounts = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    const a = nodes[i].atom;
+    if (!a || a.occluded || a.opticallyInvisible || a.tag.startsWith('::')) continue;
+    const dn = a.domName?.trim().toLowerCase();
+    if (dn) domNameCounts.set(dn, (domNameCounts.get(dn) ?? 0) + 1);
+  }
   const hasAnchorVec = Boolean(anchor.anchor128 && anchor.anchor128.length === 128);
   const queryVec = hasAnchorVec ? Float32Array.from(anchor.anchor128!) : null;
   const labelTerms = [anchor.label, ...(anchor.aliases ?? [])].filter((s) => Boolean(s && s.trim()));
@@ -315,6 +336,26 @@ export function resolveSemanticAnchor(
       !linkedLabels.get(i)?.length
         ? source.placeholder
         : '';
+    const cleanDomName = a.domName?.trim() || '';
+    const isCheckOrRadio =
+      a.isNativeCheckRadio ||
+      /^(?:radio|checkbox)$/i.test(a.inputType || '') ||
+      /^(?:radio|checkbox|switch)$/i.test(a.roleAttr || '');
+    const hasExplicitVisibleLabel = Boolean(
+      verifiedTitle ||
+        a.texte.trim() ||
+        (linkedLabels.get(i)?.length ?? 0) > 0 ||
+        (worldLbl && worldLbl.trim() && worldLbl.trim() !== (a.placeholder || '').trim()),
+    );
+    const isSharedDomName = Boolean(cleanDomName && (domNameCounts.get(cleanDomName.toLowerCase()) ?? 0) >= 2);
+    // Sibling radios/checkboxes (and controls with explicit visible labels or shared HTML names) share `name="..."`
+    // as a group identifier, NOT as a per-control label; keep `domName` only as a fallback for truly unlabeled inputs.
+    const includeDomName = Boolean(
+      cleanDomName &&
+        !isCheckOrRadio &&
+        !hasExplicitVisibleLabel &&
+        !(isSharedDomName && (a.placeholder?.trim() || a.ariaValuetext?.trim())),
+    );
     const nodeTexts = [
       worldLbl,
       verifiedTitle,
@@ -322,7 +363,7 @@ export function resolveSemanticAnchor(
       a.texte,
       a.placeholder,
       a.ariaValuetext,
-      a.domName,
+      includeDomName ? cleanDomName : '',
       ...(linkedLabels.get(i) ?? []),
     ].filter((s): s is string => Boolean(s && s.trim()));
 
@@ -355,7 +396,22 @@ export function resolveSemanticAnchor(
       roleChecks++;
       if (r40 === anchor.role40) roleScore += 1.0;
       else if (ROLE_GROUP_COMPAT[anchor.role40]?.has(r40)) roleScore += 0.78;
-      else if (ROLE_GROUP_COMPAT.FORM_FIELD.has(anchor.role40) && ROLE_GROUP_COMPAT.FORM_FIELD.has(r40)) roleScore += 0.85;
+      else if (rowExactMatched && ROW_CLICK_ACTION_ROLES.has(anchor.role40) && ROW_CLICK_ACTION_ROLES.has(r40)) {
+        roleScore += 0.85;
+      } else if (
+        rowExactMatched &&
+        Boolean(anchor.roleHint) &&
+        matchesRoleHint(a, anchor.roleHint!) &&
+        anchor.role40 !== 'COMMIT_CTA'
+      ) {
+        roleScore += 0.78;
+      } else if (
+        a.isNativeLink &&
+        ((anchor.role40 === 'ACTION_BUTTON' && r40 === 'INLINE_LINK') ||
+          (anchor.role40 === 'INLINE_LINK' && r40 === 'ACTION_BUTTON'))
+      ) {
+        roleScore += 0.78;
+      } else if (ROLE_GROUP_COMPAT.FORM_FIELD.has(anchor.role40) && ROLE_GROUP_COMPAT.FORM_FIELD.has(r40)) roleScore += 0.85;
       else if (anchor.role40.endsWith('_INPUT') && r40.endsWith('_INPUT')) roleScore += 0.8;
     } else if (anchor.roleGroup) {
       roleChecks++;
@@ -443,7 +499,7 @@ export function resolveSemanticAnchor(
 
     let siblingMatched = false;
     let siblingMismatched = false;
-    if (anchor.siblingIndex !== undefined) {
+    if (anchor.siblingIndex !== undefined && !rowExactMatched) {
       const liveSib = siblingOrdinals.get(i);
       if (liveSib && liveSib.count >= 2) {
         if (liveSib.index === anchor.siblingIndex) siblingMatched = true;
@@ -549,16 +605,25 @@ export function resolveSemanticAnchor(
       labelTerms.length > 0 && labelCompeteCount === 1 && f.labelScore >= 0.92 && f.normRoleScore >= 0.85;
     const sameOverlaySide = wantZone === 'overlay' ? f.isOverlayZone : !f.isOverlayZone;
     const effectiveSectionScore =
-      isUniqueExactRoleMatch && !wantSection && f.isAdjacentMainRailDrift
-        ? Math.max(f.sectionScore, 0.72)
-        : isUniqueExactRoleMatch &&
-            Boolean(wantSection) &&
-            bestRoleCompatSectionScore < 0.3 &&
-            !f.hasOwnSection &&
-            sameOverlaySide &&
-            f.causalScore >= 0.5
-          ? Math.max(f.sectionScore, 0.5)
-          : f.sectionScore;
+      rowExactMatched && isUniqueExactRoleMatch
+        ? Math.max(f.sectionScore, 0.85)
+        : isUniqueExactRoleMatch && !wantSection && f.isAdjacentMainRailDrift
+          ? Math.max(f.sectionScore, 0.72)
+          : isUniqueExactRoleMatch &&
+              Boolean(wantSection) &&
+              bestRoleCompatSectionScore < 0.3 &&
+              !f.hasOwnSection &&
+              sameOverlaySide &&
+              f.causalScore >= 0.5
+            ? Math.max(f.sectionScore, 0.5)
+            : f.sectionScore;
+    const effectiveCausalScore =
+      rowExactMatched &&
+      isUniqueExactRoleMatch &&
+      anchor.causalEffect !== 'COMMIT_ACTION' &&
+      f.causal8 !== 'COMMIT_ACTION'
+        ? Math.max(f.causalScore, 0.5)
+        : f.causalScore;
 
     const isContradictedSibling =
       labelTerms.length > 0 &&
@@ -568,8 +633,8 @@ export function resolveSemanticAnchor(
 
     const sNoEmbed =
       (hasRelative
-        ? 0.32 * f.labelScore + 0.24 * f.normRoleScore + 0.24 * f.relativeScore + 0.1 * effectiveSectionScore + 0.1 * f.causalScore
-        : 0.42 * f.labelScore + 0.3 * f.normRoleScore + 0.14 * effectiveSectionScore + 0.14 * f.causalScore) +
+        ? 0.32 * f.labelScore + 0.24 * f.normRoleScore + 0.24 * f.relativeScore + 0.1 * effectiveSectionScore + 0.1 * effectiveCausalScore
+        : 0.42 * f.labelScore + 0.3 * f.normRoleScore + 0.14 * effectiveSectionScore + 0.14 * effectiveCausalScore) +
       f.attrBonus +
       disambigDelta +
       labelContraPenalty;
@@ -578,8 +643,8 @@ export function resolveSemanticAnchor(
     if (f.anchor128Cos !== null) {
       const sJoint =
         (hasRelative
-          ? 0.35 * f.anchor128Cos + 0.22 * f.labelScore + 0.16 * f.normRoleScore + 0.17 * f.relativeScore + 0.05 * effectiveSectionScore + 0.05 * f.causalScore
-          : 0.42 * f.anchor128Cos + 0.26 * f.labelScore + 0.18 * f.normRoleScore + 0.07 * effectiveSectionScore + 0.07 * f.causalScore) +
+          ? 0.35 * f.anchor128Cos + 0.22 * f.labelScore + 0.16 * f.normRoleScore + 0.17 * f.relativeScore + 0.05 * effectiveSectionScore + 0.05 * effectiveCausalScore
+          : 0.42 * f.anchor128Cos + 0.26 * f.labelScore + 0.18 * f.normRoleScore + 0.07 * effectiveSectionScore + 0.07 * effectiveCausalScore) +
         f.attrBonus +
         disambigDelta +
         labelContraPenalty;
@@ -591,7 +656,7 @@ export function resolveSemanticAnchor(
       const allowEmbedRescue = !isContradictedSibling && bestRoleCompatLabelScore < 0.65;
       const sEmbedRescue =
         allowEmbedRescue && f.anchor128Cos >= 0.72 && f.normRoleScore >= 0.8 && relOk
-          ? 0.62 * f.anchor128Cos + 0.24 * f.normRoleScore + 0.14 * f.causalScore + f.attrBonus + disambigDelta
+          ? 0.62 * f.anchor128Cos + 0.24 * f.normRoleScore + 0.14 * effectiveCausalScore + f.attrBonus + disambigDelta
           : 0;
       score = Math.max(sJoint, sSemanticRescue, sEmbedRescue);
     } else {

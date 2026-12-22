@@ -22,6 +22,7 @@ import {
   compositeOver,
   contrastRatio,
   estUrlImagePlaceholder,
+  intersectRect,
   parseFontWeight,
   pxNum,
   rectContains,
@@ -416,6 +417,9 @@ export function attachDocControlHelpers(d: DocMidState) {
   // DOMSnapshot lists parents before children. Share one hint per cell, propagate
   // through wrappers and stop at nested tables, including layout-only tables.
   const tableContexts = slots<TableContext>();
+  const clippedTableCells = new Set<number>();
+  const clippedLinkInfo = new Map<number, { clipBox: Rect; glyphs: Rect }>();
+  const clippedLinkInnerNodes = new Set<number>();
   // Blink reports the full text even after painting an ellipsis. Reject the
   // affected label before aggregation, including its title/ARIA fallback.
   // Do not guess the visible prefix or remove independently visible siblings.
@@ -425,33 +429,88 @@ export function attachDocControlHelpers(d: DocMidState) {
     if (!glyphs || glyphs[2] <= 0 || glyphs[3] <= 0) continue;
     let clipped = false;
     let disjointClip = false;
+    let clipYHit = false;
+    let tightClipBox: Rect | null = null;
+    let linkNi = -1;
+    let linkDepth = -1;
     let cur = parentOf(k);
     for (let depth = 0; cur >= 0 && depth <= MAX_SUBTREE_DEPTH; depth++, cur = parentOf(cur)) {
-      const box = niRect[cur];
-      if (box && !clipped) {
-        const ox = styleAt(cur, 19), oy = styleAt(cur, 20);
-        const clipX = (ox === 'hidden' || ox === 'clip') && (glyphs[0] < box[0] - 1 || glyphs[0] + glyphs[2] > box[0] + box[2] + 1);
-        const clipY = (oy === 'hidden' || oy === 'clip') && (glyphs[1] < box[1] - 2 || glyphs[1] + glyphs[3] > box[1] + box[3] + 2);
-        if (clipX || clipY) {
-          clipped = true;
-          const outX = (ox === 'hidden' || ox === 'clip') && (glyphs[0] + glyphs[2] <= box[0] || glyphs[0] >= box[0] + box[2]);
-          const outY = (oy === 'hidden' || oy === 'clip') && (glyphs[1] + glyphs[3] <= box[1] || glyphs[1] >= box[1] + box[3]);
-          disjointClip = outX || outY;
+      const tag = tagOf(cur);
+      if (linkNi < 0 && tag === 'A') {
+        const aAttrs = parseAttrs(cur);
+        const hRaw = (aAttrs.href || '').trim();
+        if (hRaw && !/^javascript:/i.test(hRaw)) {
+          linkNi = cur;
+          linkDepth = depth;
         }
       }
-      const tag = tagOf(cur);
+      const box = niRect[cur];
+      if (box) {
+        const ox = styleAt(cur, 19), oy = styleAt(cur, 20);
+        const cxHidden = ox === 'hidden' || ox === 'clip';
+        const cyHidden = oy === 'hidden' || oy === 'clip';
+        const clipX = cxHidden && (glyphs[0] < box[0] - 1 || glyphs[0] + glyphs[2] > box[0] + box[2] + 1);
+        const clipY = cyHidden && (glyphs[1] < box[1] - 2 || glyphs[1] + glyphs[3] > box[1] + box[3] + 2);
+        if (clipX || clipY) {
+          clipped = true;
+          if (clipY) clipYHit = true;
+          const outX = cxHidden && (glyphs[0] + glyphs[2] <= box[0] || glyphs[0] >= box[0] + box[2]);
+          const outY = cyHidden && (glyphs[1] + glyphs[3] <= box[1] || glyphs[1] >= box[1] + box[3]);
+          if (outX || outY) disjointClip = true;
+          const nextBox: Rect = [
+            cxHidden ? box[0] : -1e9,
+            cyHidden ? box[1] : -1e9,
+            cxHidden ? box[2] : 2e9,
+            cyHidden ? box[3] : 2e9,
+          ];
+          tightClipBox = tightClipBox ? intersectRect(tightClipBox, nextBox) : nextBox;
+        }
+      }
       if (tag === 'BODY' || tag === 'TR') break;
       const attrs = attrsArr[cur];
       if (tag !== 'TD' && tag !== 'TH' &&
           !(Array.isArray(attrs) && attrs.length && /^(?:cell|gridcell|rowheader|columnheader)$/i.test(parseAttrs(cur).role))) continue;
       if (clipped) {
-        if (disjointClip) {
-          for (let n = parentOf(k), i = 0; i < depth; i++, n = parentOf(n)) clippedCellLabels.add(n);
-          if (depth === 0) disjointClippedDirectCells.add(cur);
-        } else {
-          for (let n = parentOf(k), i = 0; i <= depth; i++, n = parentOf(n)) clippedCellLabels.add(n);
+        let preservedClippedLink = false;
+        if (linkNi >= 0 && !disjointClip && !clipYHit && tightClipBox) {
+          const visInter = intersectRect(glyphs, tightClipBox);
+          const clipBoxW = tightClipBox[2];
+          const clipBoxH = Math.min(tightClipBox[3], niRect[cur]?.[3] ?? tightClipBox[3]);
+          const startsInside = glyphs[0] >= tightClipBox[0] - 2 && glyphs[0] < tightClipBox[0] + clipBoxW - 8;
+          if (
+            visInter &&
+            startsInside &&
+            clipBoxW >= 24 &&
+            clipBoxH >= 8 &&
+            visInter[2] >= 12 &&
+            visInter[3] >= 6
+          ) {
+            preservedClippedLink = true;
+            clippedTableCells.add(cur);
+            for (let n = parentOf(k), i = 0; i < linkDepth && n >= 0; i++, n = parentOf(n)) {
+              clippedLinkInnerNodes.add(n);
+            }
+            for (let up = parentOf(linkNi), i = linkDepth + 1; i <= depth && up >= 0; i++, up = parentOf(up)) {
+              clippedCellLabels.add(up);
+            }
+            const existing = clippedLinkInfo.get(linkNi);
+            if (!existing) {
+              clippedLinkInfo.set(linkNi, { clipBox: tightClipBox, glyphs });
+            } else {
+              const mergedClip = intersectRect(existing.clipBox, tightClipBox) ?? existing.clipBox;
+              clippedLinkInfo.set(linkNi, { clipBox: mergedClip, glyphs: existing.glyphs });
+            }
+          }
         }
-        recordHidden(docKey, parentOf(k), 'clipped_table_text');
+        if (!preservedClippedLink) {
+          if (disjointClip) {
+            for (let n = parentOf(k), i = 0; i < depth; i++, n = parentOf(n)) clippedCellLabels.add(n);
+            if (depth === 0) disjointClippedDirectCells.add(cur);
+          } else {
+            for (let n = parentOf(k), i = 0; i <= depth; i++, n = parentOf(n)) clippedCellLabels.add(n);
+          }
+          recordHidden(docKey, parentOf(k), 'clipped_table_text');
+        }
       }
       break;
     }
@@ -463,7 +522,7 @@ export function attachDocControlHelpers(d: DocMidState) {
     const children = childrenByParent[ni];
     if (!children || children.length < 2 || children.length > 32 ||
         rect[1] + rect[3] < scrollY || rect[1] >= scrollY + vh ||
-        !children.every(k => tagOf(k) === 'A') || clippedCellLabels.has(ni) ||
+        !children.every(k => tagOf(k) === 'A') || clippedCellLabels.has(ni) || clippedTableCells.has(ni) ||
         perceptualHideReason(ni) || effOpacity(ni) < 0.9 ||
         styleAt(ni, 9).includes('line-through') || styleAt(ni, 0) !== 'table-cell') return;
     const ordered = orderedChildrenByParent[ni]!;
@@ -517,7 +576,7 @@ export function attachDocControlHelpers(d: DocMidState) {
         (tag === 'TH' && role !== 'rowheader' && !/^row(group)?$/i.test(scope));
       const cell: TableCellGeometry = { table, row, cell: ni, x: rect[0], width: rect[2], y: rect[1], columnHeader };
       if (tag === 'TD' && !columnHeader) recordCellLinks(cell, rect);
-      if (clippedCellLabels.has(ni)) cell.clippedText = true;
+      if (clippedCellLabels.has(ni) || clippedTableCells.has(ni)) cell.clippedText = true;
       if (columnHeader && (parent.sticky || styleAt(ni, 4) === 'sticky')) cell.stickyHeaderBottom = rect[1] + rect[3];
       // Django Admin and other grids use an unscoped TH for the record name next to TDs.
       // All descendants share the same cell. A later TD can refine each unscoped TH once.
@@ -650,6 +709,9 @@ export function attachDocControlHelpers(d: DocMidState) {
     getRepeatedIds,
     childFramesToWalk,
     tableContexts,
+    clippedTableCells,
+    clippedLinkInfo,
+    clippedLinkInnerNodes,
     recordCellLinks,
     trackCell,
     opticsFor,

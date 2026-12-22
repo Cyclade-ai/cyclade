@@ -33,7 +33,7 @@ import {
   rectArea,
   rectContains,
 } from "./css-optics";
-import type { RawNodeInfo, SharedExtractState } from "./raw-types";
+import { clippedLinkMeta, type RawNodeInfo, type SharedExtractState } from "./raw-types";
 import { calculerOcclusion2D, decomposerPlansZ, detecterPilulesFiltresActives } from "./z-occlusion";
 
 export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
@@ -468,6 +468,7 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
       choiceNames.set(atom, r.choiceName);
     if (r.menuTrigger) menuTriggers.add(atom);
     if (r.frameDepth === 0 && simpleTargets.has(r.bid)) simpleLabelTargets.add(atom);
+    if (r.clippedLinkBox) clippedLinkMeta.set(atom, { clipBox: r.clippedLinkBox });
     if (r.pendingLabels) pendingShadowLabels.set(atom, r.pendingLabels);
     if (r.pickerLabels) pickerLabelBids.set(atom, r.pickerLabels);
     if (r.pickerOwner) pickerOwners.set(atom, r.pickerOwner);

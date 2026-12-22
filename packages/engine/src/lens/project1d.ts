@@ -61,13 +61,13 @@ export function projectWorldTo1D(
   const scrollY = Math.max(0, world.scroll.y);
   const visTopDoc = Math.max(0, scrollY + vvOy);
   const visBotDoc = visTopDoc + vvH;
-  const scrollPctStart = Math.min(100, Math.round((visTopDoc / docH) * 100));
-  const scrollPctEnd = Math.min(100, Math.round((visBotDoc / docH) * 100));
-  const screensAbove = Math.round((visTopDoc / vvH) * 10) / 10;
-  const screensBelow = Math.round((Math.max(0, docH - visBotDoc) / vvH) * 10) / 10;
 
   const rawInViewIds: number[] = [];
   const offscreenLandmarks: Array<{ y: number; text: string; priority: number }> = [];
+  const offscreenInteractiveBelow: Array<{ y: number; text: string; priority: number }> = [];
+  let hasOffscreenBelow = false;
+  let hasOffscreenAbove = false;
+  let maxBelowDocBottom = docH;
 
   for (const nd of world.nodes) {
     if (!isMeaningfulVisibleNode(nd, world)) continue;
@@ -82,6 +82,15 @@ export function projectWorldTo1D(
       // CSS `background-image` paints ABOVE `background-color`, so even `ownBgAlpha === 1` cannot prove
       // offscreen contrast without Layer 1B pixels. Match `find-in-page.ts` fail-closed policy.
       const unauditedOffscreenBg = hasBgImageFlag || a.optique.contrast < 2.5 || a.optique.opacity < 0.25;
+      const inHorizVp = vx + vww > vvOx + 2 && vx < vvX1 - 2;
+      if (inHorizVp && !unauditedOffscreenBg && !a.ariaLabelOnly && !a.textMasked) {
+        if (vy >= vvY1 - 8) {
+          hasOffscreenBelow = true;
+          maxBelowDocBottom = Math.max(maxBelowDocBottom, a.docRect[1] + a.docRect[3]);
+        } else if (vy + vhh <= vvOy + 4) {
+          hasOffscreenAbove = true;
+        }
+      }
       const isSemanticHeading = /^H[1-3]$/.test(a.tag) || a.roleAttr === 'heading';
       const isSemanticCta =
         (a.isNativeButton || a.isNativeLink) && (nd.role40 === 'COMMIT_CTA' || nd.role40 === 'PRIMARY_CTA');
@@ -102,9 +111,32 @@ export function projectWorldTo1D(
           text: t,
           priority: basePrio + Math.max(0, Math.min(10, nd.readingScore)) * 0.15,
         });
+      } else if (
+        inHorizVp &&
+        vy >= vvY1 - 8 &&
+        !unauditedOffscreenBg &&
+        !a.ariaLabelOnly &&
+        !a.textMasked &&
+        nd.interactive &&
+        (a.isNativeLink || a.isNativeButton || a.isNativeInput || a.isNativeSelect || a.isEditable)
+      ) {
+        const tCtrl = cleanInline(a.texte || world.labelOf(nd.idx), 36, opts.taintedValues);
+        if (tCtrl.length >= 2) {
+          offscreenInteractiveBelow.push({
+            y: Math.round(a.docRect[1]),
+            text: tCtrl,
+            priority: 0.5 + Math.max(0, Math.min(10, nd.readingScore)) * 0.1,
+          });
+        }
       }
     }
   }
+  const effectiveDocH = Math.max(docH, Math.ceil(maxBelowDocBottom));
+  const scrollPctStart = Math.min(100, Math.round((visTopDoc / effectiveDocH) * 100));
+  const rawScrollPctEnd = Math.min(100, Math.round((visBotDoc / effectiveDocH) * 100));
+  const scrollPctEnd = hasOffscreenBelow ? Math.min(99, rawScrollPctEnd) : rawScrollPctEnd;
+  const screensAbove = Math.round((visTopDoc / vvH) * 10) / 10;
+  const screensBelow = Math.round((Math.max(0, effectiveDocH - visBotDoc) / vvH) * 10) / 10;
 
   // Lois 1 & 2 (absorption d'enceinte interactive + épissure prose ↔ liens + lignes de code)
   const pairs = productPairs(rawInViewIds, world);
@@ -200,10 +232,24 @@ export function projectWorldTo1D(
 
   // En-tête + télémétrie + diff temporel `CrossTimeMagno` (avec déduplication `Δ`)
   const today = new Date().toISOString().slice(0, 10);
-  const scrollSummary =
-    docH <= vvH + 60
-      ? '100% visible'
-      : `${scrollPctStart}–${scrollPctEnd}% (${Math.round(visTopDoc)}/${Math.round(docH)}px${screensAbove >= 0.4 ? ` · ${screensAbove} screens above` : ''}${screensBelow >= 0.4 ? ` · ${screensBelow} screens below` : ' · bottom'})`;
+  const trulyAllVisible =
+    effectiveDocH <= vvH + 60 && !hasOffscreenBelow && !hasOffscreenAbove && visTopDoc <= 4;
+  const pxBelow = Math.max(1, Math.round(effectiveDocH - visBotDoc));
+  const aboveSuffix =
+    screensAbove >= 0.4
+      ? ` · ${screensAbove} screens above`
+      : hasOffscreenAbove && visTopDoc > 0
+        ? ` · ${Math.round(visTopDoc)}px above`
+        : '';
+  const belowSuffix =
+    screensBelow >= 0.4
+      ? ` · ${screensBelow} screens below`
+      : hasOffscreenBelow
+        ? ` · ${pxBelow}px below`
+        : ' · bottom';
+  const scrollSummary = trulyAllVisible
+    ? '100% visible'
+    : `${scrollPctStart}–${scrollPctEnd}% (${Math.round(visTopDoc)}/${Math.round(effectiveDocH)}px${aboveSuffix}${belowSuffix})`;
 
   const out: string[] = [];
   const sections: ViewSection[] = [];
@@ -460,7 +506,7 @@ export function projectWorldTo1D(
     radarLines.push(render(marks.length));
     shortRadar.push(render(1));
   };
-  if (!includeOffscreen && offscreenLandmarks.length > 0) {
+  if (!includeOffscreen && (offscreenLandmarks.length > 0 || offscreenInteractiveBelow.length > 0)) {
     const dedupMarks = (arr: Array<{ y: number; text: string; priority: number }>) => {
       const seenNorm: string[] = [];
       return arr.filter((l) => {
@@ -481,7 +527,8 @@ export function projectWorldTo1D(
       const aboveAll = dedupMarks(offscreenLandmarks.filter((l) => l.y < visTopDoc - 20));
       addRadar('above_fold', pickTopByReadingOrder(aboveAll, 4), aboveAll.length);
     }
-    const belowAll = dedupMarks(offscreenLandmarks.filter((l) => l.y >= visBotDoc - 20));
+    const belowLandmarks = dedupMarks(offscreenLandmarks.filter((l) => l.y >= visBotDoc - 20));
+    const belowAll = belowLandmarks.length > 0 ? belowLandmarks : dedupMarks(offscreenInteractiveBelow);
     addRadar('below_fold', pickTopByReadingOrder(belowAll, 5), belowAll.length);
   }
 

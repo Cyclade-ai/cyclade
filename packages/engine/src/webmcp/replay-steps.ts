@@ -121,11 +121,17 @@ export async function executeWebMcpTool(
   if (schemaProps && typeof schemaProps === 'object') {
     for (const [pk, pv] of Object.entries(schemaProps)) {
       if (FORBIDDEN_PROTO_KEYS.has(pk)) continue;
-      if (!Object.prototype.hasOwnProperty.call(args, pk) && pv && pv.default !== undefined) {
+      if ((!Object.prototype.hasOwnProperty.call(args, pk) || args[pk] === undefined) && pv && pv.default !== undefined) {
         args[pk] = pv.default;
       }
     }
   }
+  const rawRequiredInputs = (tool.inputSchema as { required?: unknown } | undefined)?.required;
+  const requiredInputKeys = new Set<string>(
+    Array.isArray(rawRequiredInputs)
+      ? rawRequiredInputs.filter((k): k is string => typeof k === 'string' && !FORBIDDEN_PROTO_KEYS.has(k))
+      : [],
+  );
 
   const page = ctx.page;
   const pageNavPolicy = typeof page.getNavigationSecurityPolicy === 'function' ? page.getNavigationSecurityPolicy() : undefined;
@@ -279,11 +285,11 @@ export async function executeWebMcpTool(
         if (step.kind === 'act' && step.expect?.controlChange) requiresControlChange = true;
       }
 
-      // 1) Verify entry origin confinement BEFORE resolving ANY step secrets!
+      // 1) Verify entry URL templates & origin confinement BEFORE resolving ANY step secrets!
       let targetEntryUrl: string | null = null;
       let preObserved: { world: CycladeWorld } | null = null;
       if (tool.entry.kind === 'url') {
-        targetEntryUrl = interpolateUrlTemplate(tool.entry.url, args, {});
+        targetEntryUrl = interpolateUrlTemplate(tool.entry.url, args, {}, requiredInputKeys);
         checkOrigin(targetEntryUrl, true);
       } else {
         preObserved = await page.observe();
@@ -291,6 +297,11 @@ export async function executeWebMcpTool(
           throw new Error(`.webmcp domain confinement violated: current page has no verifiable origin for "${doc.id}/${toolName}"`);
         }
         checkOrigin(preObserved.world.url);
+      }
+      for (const step of effectiveSteps) {
+        if (step.kind === 'navigate') {
+          interpolateUrlTemplate(step.url, args, {}, requiredInputKeys);
+        }
       }
 
       const secrets = await resolveSecrets([requiresControlChange ? undefined : tool.fastPaths, effectiveSteps], ctx.resolveSecret);
@@ -470,7 +481,7 @@ export async function executeWebMcpTool(
 
         if (step.kind === 'navigate') {
           const prevUrl = obs.world.url || '';
-          const navUrl = interpolateUrlTemplate(step.url, args, {});
+          const navUrl = interpolateUrlTemplate(step.url, args, {}, requiredInputKeys);
           checkOrigin(navUrl, false);
           obs = await page.goto(navUrl);
           checkMidChainOrigin(prevUrl, obs.world.url);
@@ -661,13 +672,14 @@ export async function executeWebMcpTool(
           });
           let stepApproved = Boolean(!commitForbidden && ctx.confirmCommit);
           if ((step.commit || guard.requiresConfirmation) && !stepApproved) {
+            const blockReason = step.commit ? 'STEP_COMMIT' : guard.reason;
             stepApproved = await checkCommitApproval(
               step.action,
               guardLabel,
-              step.commit ? 'STEP_COMMIT' : guard.reason,
+              blockReason,
               obs.world.url,
             );
-            if (!stepApproved) return commitBlocked(step.id, guardLabel, guard.reason, obs.world.url);
+            if (!stepApproved) return commitBlocked(step.id, guardLabel, blockReason, obs.world.url);
           }
           const prevUrlBeforeAct = worldBeforeAct.url || '';
           try {
@@ -831,8 +843,9 @@ export async function executeWebMcpTool(
             const sGuard = evaluateEffectiveCommitGuard(obs.world, sNode);
             let submitApproved = formBaseApproved;
             if ((step.commit || sGuard.requiresConfirmation) && !submitApproved) {
-              submitApproved = await checkCommitApproval('click', sAnchor.label, step.commit ? 'STEP_COMMIT' : sGuard.reason, obs.world.url);
-              if (!submitApproved) return commitBlocked(step.id, sAnchor.label, sGuard.reason, obs.world.url);
+              const submitBlockReason = step.commit ? 'STEP_COMMIT' : sGuard.reason;
+              submitApproved = await checkCommitApproval('click', sAnchor.label, submitBlockReason, obs.world.url);
+              if (!submitApproved) return commitBlocked(step.id, sAnchor.label, submitBlockReason, obs.world.url);
             }
             try {
               const submitClick = await clickWithDisabledRetry(step.id, sAnchor, sTemplated, sr, submitApproved);

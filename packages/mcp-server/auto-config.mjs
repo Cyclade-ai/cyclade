@@ -21,6 +21,19 @@ import { isDeepStrictEqual } from 'node:util';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+export const AI_CLIENT_ALIASES = Object.freeze({
+  codex: 'codex-cli',
+  gemini: 'gemini-cli',
+  vscode: 'vscode-copilot',
+  vibe: 'mistral-vibe',
+});
+
+export function resolveAiClientId(rawId) {
+  const key = String(rawId || '').trim().toLowerCase();
+  if (!key) return '';
+  return AI_CLIENT_ALIASES[key] ?? key;
+}
+
 /** Strip optional UTF-8 BOM (`\uFEFF`) added by Windows PowerShell/Notepad editors. */
 function stripBom(raw) {
   const s = String(raw || '');
@@ -170,7 +183,271 @@ export function buildCommandEntry(client, { nodePath, cliPath, cycladeHome, mcpA
   return client.entryType ? { type: client.entryType, command, args, ...envBlock } : { command, args, ...envBlock };
 }
 
-function renderConfig(client, raw, entry) {
+function parseTomlHeaderLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('[')) return null;
+  const isArray = trimmed.startsWith('[[');
+  let i = isArray ? 2 : 1;
+  const len = trimmed.length;
+  const skipWs = () => {
+    while (i < len && (trimmed[i] === ' ' || trimmed[i] === '\t')) i++;
+  };
+  const parts = [];
+  while (i < len) {
+    skipWs();
+    if (i >= len) return null;
+    const ch = trimmed[i];
+    if (ch === '"') {
+      i++;
+      let key = '';
+      let closed = false;
+      while (i < len) {
+        const c = trimmed[i++];
+        if (c === '\\') {
+          if (i >= len) return null;
+          const esc = trimmed[i++];
+          if (esc === 'b') key += '\b';
+          else if (esc === 't') key += '\t';
+          else if (esc === 'n') key += '\n';
+          else if (esc === 'f') key += '\f';
+          else if (esc === 'r') key += '\r';
+          else if (esc === '"') key += '"';
+          else if (esc === '\\') key += '\\';
+          else if (esc === 'u' && /^[0-9a-fA-F]{4}/.test(trimmed.slice(i, i + 4))) {
+            key += String.fromCodePoint(parseInt(trimmed.slice(i, i + 4), 16));
+            i += 4;
+          } else if (esc === 'U' && /^[0-9a-fA-F]{8}/.test(trimmed.slice(i, i + 8))) {
+            key += String.fromCodePoint(parseInt(trimmed.slice(i, i + 8), 16));
+            i += 8;
+          } else {
+            return null;
+          }
+        } else if (c === '"') {
+          closed = true;
+          break;
+        } else {
+          key += c;
+        }
+      }
+      if (!closed) return null;
+      parts.push(key);
+    } else if (ch === "'") {
+      const end = trimmed.indexOf("'", i + 1);
+      if (end < 0) return null;
+      parts.push(trimmed.slice(i + 1, end));
+      i = end + 1;
+    } else {
+      const start = i;
+      while (i < len && /[A-Za-z0-9_-]/.test(trimmed[i])) i++;
+      if (i === start) return null;
+      parts.push(trimmed.slice(start, i));
+    }
+    skipWs();
+    if (i < len && trimmed[i] === '.') {
+      i++;
+      continue;
+    }
+    break;
+  }
+  if (parts.length === 0) return null;
+  skipWs();
+  if (isArray) {
+    if (trimmed.slice(i, i + 2) !== ']]') return null;
+    i += 2;
+  } else {
+    if (trimmed[i] !== ']') return null;
+    i += 1;
+  }
+  skipWs();
+  if (i < len && trimmed[i] !== '#') return null;
+  return { isArray, path: parts };
+}
+
+function advanceTomlStringState(line, state) {
+  let i = 0;
+  const len = line.length;
+  let cur = state;
+  while (i < len) {
+    if (cur === '"""') {
+      if (line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line.startsWith('"""', i)) {
+        i += 3;
+        while (i < len && line[i] === '"') i++;
+        cur = null;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (cur === "'''") {
+      if (line.startsWith("'''", i)) {
+        i += 3;
+        while (i < len && line[i] === "'") i++;
+        cur = null;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    const ch = line[i];
+    if (ch === '#') break;
+    if (line.startsWith('"""', i)) {
+      cur = '"""';
+      i += 3;
+      continue;
+    }
+    if (line.startsWith("'''", i)) {
+      cur = "'''";
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < len) {
+        if (line[i] === '\\') { i += 2; continue; }
+        if (line[i] === '"') { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i++;
+      while (i < len && line[i] !== "'") i++;
+      if (i < len) i++;
+      continue;
+    }
+    i++;
+  }
+  return cur;
+}
+
+function splitTomlSections(lines) {
+  const sections = [];
+  let current = { header: null, start: 0, end: 0 };
+  let strState = null;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const header = strState === null ? parseTomlHeaderLine(line) : null;
+    if (header) {
+      current.end = idx;
+      sections.push(current);
+      current = { header, start: idx, end: idx + 1 };
+    }
+    strState = advanceTomlStringState(line, strState);
+  }
+  current.end = lines.length;
+  sections.push(current);
+  return sections;
+}
+
+function contentEndOfSpan(lines, start, end) {
+  let cut = end;
+  while (cut > start + 1) {
+    const t = lines[cut - 1].trim();
+    if (t === '' || t.startsWith('#')) cut--;
+    else break;
+  }
+  return cut;
+}
+
+function renderTomlBlock(client, entry) {
+  const lines = client.format === 'toml-table'
+    ? ['[mcp_servers.cyclade]'] : ['[[mcp_servers]]', 'name = "cyclade"', 'transport = "stdio"'];
+  lines.push('command = ' + tomlBasicString(entry.command), 'args = [' + entry.args.map(tomlBasicString).join(', ') + ']');
+  if (entry.env) {
+    const vars = Object.entries(entry.env).map(([key, value]) => key + ' = ' + tomlBasicString(value));
+    if (client.format === 'toml-table') lines.push('', '[mcp_servers.cyclade.env]', ...vars);
+    else lines.push('env = { ' + vars.join(', ') + ' }');
+  }
+  return lines;
+}
+
+function stripCycladeFromTomlDoc(client, doc) {
+  const copy = JSON.parse(JSON.stringify(doc ?? {}));
+  if (copy.mcp_servers === undefined) return copy;
+  if (client.format === 'toml-table' && copy.mcp_servers && typeof copy.mcp_servers === 'object' && !Array.isArray(copy.mcp_servers)) {
+    delete copy.mcp_servers.cyclade;
+    if (Object.keys(copy.mcp_servers).length === 0) delete copy.mcp_servers;
+  } else if (client.format === 'toml-array' && Array.isArray(copy.mcp_servers)) {
+    copy.mcp_servers = copy.mcp_servers.filter((item) => item?.name !== 'cyclade');
+    if (copy.mcp_servers.length === 0) delete copy.mcp_servers;
+  }
+  return copy;
+}
+
+function renderTomlConfig(client, raw, entry, hasExisting) {
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const src = stripBom(raw);
+  const blockLines = renderTomlBlock(client, entry);
+  if (!hasExisting) {
+    return raw + (raw && !raw.endsWith('\n') ? eol : '') + blockLines.join(eol) + eol;
+  }
+
+  const normalized = src.replace(/\r?\n$/, '');
+  const lines = normalized ? normalized.split(/\r?\n/) : [];
+  const sections = splitTomlSections(lines);
+  const spans = [];
+
+  if (client.format === 'toml-table') {
+    for (const sec of sections) {
+      const h = sec.header;
+      if (h && !h.isArray && h.path.length >= 2 && h.path[0] === 'mcp_servers' && h.path[1] === 'cyclade') {
+        const prev = spans[spans.length - 1];
+        if (prev && prev.end === sec.start) prev.end = sec.end;
+        else spans.push({ start: sec.start, end: sec.end });
+      }
+    }
+  } else {
+    const smolToml = require('smol-toml');
+    for (let s = 0; s < sections.length; s++) {
+      const h = sections[s].header;
+      if (!h || !h.isArray || h.path.length !== 1 || h.path[0] !== 'mcp_servers') continue;
+      let lastIdx = s;
+      while (lastIdx + 1 < sections.length) {
+        const nh = sections[lastIdx + 1].header;
+        if (nh && !nh.isArray && nh.path.length >= 2 && nh.path[0] === 'mcp_servers') lastIdx++;
+        else break;
+      }
+      const spanStart = sections[s].start;
+      const spanEnd = sections[lastIdx].end;
+      try {
+        const parsed = smolToml.parse(lines.slice(spanStart, spanEnd).join('\n'));
+        if (Array.isArray(parsed.mcp_servers) && parsed.mcp_servers[0]?.name === 'cyclade') {
+          spans.push({ start: spanStart, end: spanEnd });
+        }
+      } catch {
+        // Ignore unparseable fragment; overall file was already validated by readEntry
+      }
+      s = lastIdx;
+    }
+  }
+
+  if (spans.length === 0) {
+    throw new Error('Existing Cyclade TOML entry uses an inline format; update it manually before retrying.');
+  }
+
+  const outLines = [...lines];
+  for (let k = spans.length - 1; k >= 0; k--) {
+    const { start, end } = spans[k];
+    const cut = contentEndOfSpan(outLines, start, end);
+    if (k === 0) {
+      outLines.splice(start, cut - start, ...blockLines);
+    } else {
+      outLines.splice(start, cut - start);
+      if (start > 0 && start < outLines.length && outLines[start - 1].trim() === '' && outLines[start].trim() === '') {
+        outLines.splice(start, 1);
+      }
+    }
+  }
+  while (outLines.length > 0 && outLines[outLines.length - 1] === '') outLines.pop();
+  return bom + outLines.join(eol) + eol;
+}
+
+function renderConfig(client, raw, entry, hasExisting = false) {
   const eol = raw.includes('\r\n') ? '\r\n' : '\n';
   if (client.format === 'json') {
     const json = require('jsonc-parser');
@@ -180,15 +457,7 @@ function renderConfig(client, raw, entry) {
     });
     return (raw.startsWith('\uFEFF') ? '\uFEFF' : '') + json.applyEdits(src, edits) + (raw ? '' : eol);
   }
-  const lines = client.format === 'toml-table'
-    ? ['[mcp_servers.cyclade]'] : ['[[mcp_servers]]', 'name = "cyclade"', 'transport = "stdio"'];
-  lines.push('command = ' + tomlBasicString(entry.command), 'args = [' + entry.args.map(tomlBasicString).join(', ') + ']');
-  if (entry.env) {
-    const vars = Object.entries(entry.env).map(([key, value]) => key + ' = ' + tomlBasicString(value));
-    if (client.format === 'toml-table') lines.push('', '[mcp_servers.cyclade.env]', ...vars);
-    else lines.push('env = { ' + vars.join(', ') + ' }');
-  }
-  return raw + (raw && !raw.endsWith('\n') ? eol : '') + lines.join(eol) + eol;
+  return renderTomlConfig(client, raw, entry, hasExisting);
 }
 
 function readConfig(file) {
@@ -242,10 +511,18 @@ export function configureAiClient(client, options) {
     if (options.preserveExisting && current !== undefined && !matches(current)) {
       throw new Error('Existing Cyclade entry differs. Preserved it. Compare the command and settings before retrying.');
     }
-    const same = current !== undefined && (client.format !== 'json' || matches(current));
+    const same = current !== undefined && matches(current);
     if (!same) {
-      const updated = renderConfig(client, existing ?? '', entry);
+      const updated = renderConfig(client, existing ?? '', entry, current !== undefined);
       if (!matches(readEntry(client, updated))) throw new Error('Could not validate the updated client configuration.');
+      if (client.format !== 'json') {
+        const smolToml = require('smol-toml');
+        const beforeClean = stripCycladeFromTomlDoc(client, smolToml.parse(stripBom(existing ?? '')));
+        const afterClean = stripCycladeFromTomlDoc(client, smolToml.parse(stripBom(updated)));
+        if (!isDeepStrictEqual(beforeClean, afterClean)) {
+          throw new Error('Could not validate the updated client configuration.');
+        }
+      }
       if (options.apply) return { ...base, action: 'written', backupPath: writeConfig(client.configPath, existing, updated) };
     }
     if (!options.apply) return { ...base, action: 'preview', entry };

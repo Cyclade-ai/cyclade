@@ -43,6 +43,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
     ancestorVisualHideReason,
     perceptualHideReason,
     clippedCellLabels,
+    clippedLinkInnerNodes,
     parseAttrs,
     subtreeText,
     checkAncestorOverflowClip,
@@ -697,7 +698,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
     if (isolatedSprite(r, new Set([glyph, caption]), true)) return [x - scrollX, y - scrollY, w, h];
   };
   for (const r of raws) {
-    if (clippedCellLabels.has(r.ni)) continue;
+    if (clippedCellLabels.has(r.ni) || clippedLinkInnerNodes.has(r.ni)) continue;
     if (r.pointerNone && !r.text && !r.nameHint && !r.imgSrc) {
       // A split button's menu can lose pointer events while the selection is
       // empty. Keep the disabled native control as evidence of that state.

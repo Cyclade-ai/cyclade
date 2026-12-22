@@ -2,6 +2,7 @@
  * Generate reviews.json from the application's own translations.
  * Run pnpm exec tsx examples/04-dialog-reviews.ts > reviews.json
  */
+import * as path from 'node:path';
 import { defineActionReviews, type ActionReview } from '@cyclade/engine';
 
 type Catalog = Readonly<Record<string, string>>;
@@ -30,7 +31,12 @@ export function dialogReviews(
   return defineActionReviews(rules);
 }
 
-if (require.main === module) {
+const isDirectRun =
+  typeof require === 'function' && typeof module !== 'undefined'
+    ? require.main === module
+    : Boolean(process.argv[1] && /^04-dialog-reviews\.[cm]?[jt]s$/i.test(path.basename(process.argv[1])));
+
+if (isDirectRun) {
   const rules = dialogReviews(
     'https://rota.example',
     [

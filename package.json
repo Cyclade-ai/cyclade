@@ -1,6 +1,6 @@
 {
   "name": "cyclade-monorepo",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Open-source local AI browser engine & MCP server — 28.4M CPU ONNX model (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & 0-token .webmcp replay",
   "homepage": "https://cyclade.ai",

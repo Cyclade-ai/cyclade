@@ -10,8 +10,8 @@ import { constrainAnchorPatch } from './schema-validate';
 
 /** Structural page contract satisfied by `CycladePage` (breaks `browser <-> webmcp` cycle). */
 export interface WebMcpReplayPage {
-  readonly world?: CycladeWorld | null;
-  readonly trace?: { pause?: () => void; resume?: () => void };
+  readonly world?: CycladeWorld | null | undefined;
+  readonly trace?: { pause?: () => void; resume?: () => void } | undefined;
   observe(): Promise<{ world: CycladeWorld }>;
   goto(url: string, opts?: { trustedEntry?: boolean }): Promise<{ world: CycladeWorld }>;
   click(
@@ -64,32 +64,34 @@ export interface WebMcpReplayPage {
 
 export interface WebMcpReplayContext {
   page: WebMcpReplayPage;
-  confirmCommit?: boolean;
+  confirmCommit?: boolean | undefined;
   /** When `false` (e.g. a flow declaring `permissions.allowCommit: false`), unconditionally blocks all Commit Gates without invoking `onCommitGate` or honoring `confirmCommit`. */
-  allowCommit?: boolean;
-  allowLocalhost?: boolean;
+  allowCommit?: boolean | undefined;
+  allowLocalhost?: boolean | undefined;
   /** Opt-in to allow corporate/private intranet targets (inherited from `page.getNavigationSecurityPolicy()` when omitted). */
-  allowPrivateNetwork?: boolean;
+  allowPrivateNetwork?: boolean | undefined;
   /** Fine-grained corporate intranet allowlist (inherited from `page.getNavigationSecurityPolicy()` when omitted). */
-  allowedPrivateOrigins?: readonly string[];
+  allowedPrivateOrigins?: readonly string[] | undefined;
   /** Self-signed corporate TLS opt-in (inherited from `page.getNavigationSecurityPolicy()` when omitted). */
-  ignoreHTTPSErrors?: boolean;
+  ignoreHTTPSErrors?: boolean | undefined;
   /** Verify SHA-256 `doc.integrity` fail-closed (default `true`; pass `false` explicitly for unsigned in-memory fixtures). */
-  verifyIntegrity?: boolean;
+  verifyIntegrity?: boolean | undefined;
   /** Optional trusted Ed25519 publisher public keys (PEM); when non-empty, require a valid signature. */
-  trustedPublicKeys?: string[];
+  trustedPublicKeys?: string[] | undefined;
   /** Optional anchor confidence threshold override (safely clamped to `[0.55, 0.98]`, default `0.78`). */
-  minScore?: number;
+  minScore?: number | undefined;
   /** Optional anchor disambiguation margin override (safely clamped to `[0.04, 0.40]`, default `0.15`). */
-  minMargin?: number;
-  onCommitGate?: (req: {
-    action: string;
-    target: string;
-    url: string;
-    reason: string;
-  }) => Promise<boolean> | boolean;
-  resolveSecret?: (alias: string) => Promise<string | null> | string | null;
-  patchOverlay?: WebMcpPatchOverlay | null;
+  minMargin?: number | undefined;
+  onCommitGate?:
+    | ((req: {
+        action: string;
+        target: string;
+        url: string;
+        reason: string;
+      }) => Promise<boolean> | boolean)
+    | undefined;
+  resolveSecret?: ((alias: string) => Promise<string | null> | string | null) | undefined;
+  patchOverlay?: WebMcpPatchOverlay | null | undefined;
 }
 
 export interface WebMcpStepTrace {
@@ -220,13 +222,27 @@ export function interpolateUrlTemplate(
   rawUrl: string,
   args: Record<string, unknown>,
   secrets: Record<string, string>,
+  requiredInputKeys?: ReadonlySet<string>,
 ): string {
   const fullRe = /^\{\{\s*(input|secret)[.:]([a-zA-Z0-9_.-]+)\s*\}\}$/;
-  if (fullRe.test(rawUrl.trim())) {
+  const fm = fullRe.exec(rawUrl.trim());
+  if (fm) {
+    const [, kind, key] = fm;
+    if (kind === 'input' && requiredInputKeys?.has(key)) {
+      const v = safeOwnProp(args, key);
+      if (v === undefined || v === null || !String(v).trim()) {
+        throw new Error(`Missing required input: ${key}`);
+      }
+    }
     return String(interpolateTemplate(rawUrl, args, secrets));
   }
   return rawUrl.replace(/\{\{\s*(input|secret)[.:]([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, kind, key) => {
     const v = kind === 'secret' ? safeOwnProp(secrets, key) : safeOwnProp(args, key);
+    if (kind === 'input' && requiredInputKeys?.has(key)) {
+      if (v === undefined || v === null || !String(v).trim()) {
+        throw new Error(`Missing required input: ${key}`);
+      }
+    }
     if (v === undefined || v === null) return '';
     return encodeURIComponent(String(v));
   });
@@ -301,7 +317,46 @@ export function bindWebMcpAnchor(
   patch: Partial<SemanticAnchor> | undefined,
   args: Record<string, unknown>,
 ): { anchor: SemanticAnchor; isTemplatedLabel: boolean } {
-  const merged: SemanticAnchor = patch ? { ...anchor, ...constrainAnchorPatch(anchor, patch) } : { ...anchor };
+  const safePatch = patch ? constrainAnchorPatch(anchor, patch) : undefined;
+  const merged: SemanticAnchor = safePatch ? { ...anchor, ...safePatch } : { ...anchor };
+  if (safePatch) {
+    const targetReplaced = Boolean(
+      safePatch.label !== undefined ||
+        safePatch.role40 !== undefined ||
+        safePatch.roleGroup !== undefined ||
+        safePatch.roleHint !== undefined ||
+        safePatch.anchor128 !== undefined ||
+        safePatch.iconAlign256 !== undefined,
+    );
+    // Normalize explicit empty-string clears from patch overlays (e.g. MCP SAME_ROW live-handle repair).
+    if (merged.role40 === '') delete merged.role40;
+    if (merged.roleGroup === '') delete merged.roleGroup;
+    if (merged.causalEffect === '') delete merged.causalEffect;
+    // When a patch re-anchors the control target without specifying causalEffect, never leak a stale
+    // causalEffect (e.g. OPEN_OVERLAY) from the replaced control into sibling-row or redesigned targets.
+    if (targetReplaced && !safePatch.causalEffect) {
+      delete merged.causalEffect;
+    }
+    // Let a patch's roleGroup or changed roleHint take effect without being shadowed by stale original.role40.
+    if (safePatch.roleGroup && !safePatch.role40) {
+      delete merged.role40;
+    }
+    if (safePatch.roleHint !== undefined && safePatch.roleHint !== anchor.roleHint && !safePatch.role40) {
+      delete merged.role40;
+    }
+    // Moving a control to a different zone without a section clears the stale original section heading.
+    if (safePatch.zoneHint !== undefined && safePatch.zoneHint !== anchor.zoneHint && safePatch.section === undefined) {
+      delete merged.section;
+    }
+    // A SAME_ROW patch verified on one row must never leak that row's sibling ordinal onto sibling rows.
+    if (merged.relativeTo?.relation === 'SAME_ROW') {
+      delete merged.siblingIndex;
+      delete merged.siblingCount;
+      if (targetReplaced && safePatch.role40 === undefined && merged.roleHint) {
+        delete merged.role40;
+      }
+    }
+  }
   const isTemplatedLabel = Boolean(merged.label && /\{\{\s*input[.:]/.test(merged.label));
   const targetText = (template: string) => {
     for (const [, key] of template.matchAll(/\{\{\s*input[.:]([a-zA-Z0-9_.-]+)\s*\}\}/g)) {

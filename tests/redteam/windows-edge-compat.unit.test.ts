@@ -324,6 +324,7 @@ describe('Windows 10/11 + Microsoft Edge + Firefox/Safari Fast-Fail Unit Guard',
       const w2 = autoConfig.configureAiClient(codexClient, {
         nodePath: 'C:\\Program Files\\nodejs\\node.exe',
         cliPath: 'C:\\Dev\\cyclade\\cyclade-cli.mjs',
+        cycladeHome: 'C:\\Dev\\.cyclade',
         apply: true,
         platform: 'win32',
       });

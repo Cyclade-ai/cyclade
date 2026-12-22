@@ -75,6 +75,7 @@ export function collectDocumentElements(d: DocFullState): void {
     declarations,
     implicitOwners,
     childFramesToWalk,
+    clippedLinkInfo,
     trackCell,
     opticsFor,
   } = d;
@@ -148,6 +149,13 @@ export function collectDocumentElements(d: DocFullState): void {
     if (tag === 'DETAILS' && rawDocRect && attrs.open !== undefined) {
       const body = orderedChildrenByParent[ni]?.filter(k => nodeType[k] === 3 && niLayoutText[k] !== undefined);
       if (body?.length === 1) rawDocRect = niRect[body[0]] ?? rawDocRect;
+    }
+    const clippedLink = clippedLinkInfo.get(ni);
+    if (clippedLink && rawDocRect) {
+      const visLinkRect = intersectRect(rawDocRect, clippedLink.clipBox);
+      if (visLinkRect && visLinkRect[2] >= 12 && visLinkRect[3] >= 6) {
+        rawDocRect = visLinkRect;
+      }
     }
     const roleAttr = (attrs.role || '').toLowerCase();
     const tableCell = trackCell(ni, tag, roleAttr, attrs.scope || '', rawDocRect);
@@ -416,7 +424,7 @@ export function collectDocumentElements(d: DocFullState): void {
 
     // Rognage exact contre le viewport visible de l'iframe englobante (élimine les nœuds hors fenêtre d'iframe)
     let docRect: Rect = effectiveRawRect;
-    let frameClipped = clipInfo.clipped;
+    let frameClipped = clipInfo.clipped || Boolean(clippedLink);
     if (ctx.clipRect) {
       const visInter = intersectRect(effectiveRawRect, ctx.clipRect);
       if (!visInter || visInter[2] < 1.5 || visInter[3] < 1.5) return;
