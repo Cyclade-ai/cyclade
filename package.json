@@ -36,7 +36,7 @@
     "@cyclade/shared-types": "workspace:*",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.5.13",
-    "tsx": "^4.19.2",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.2",
     "ws": "^8.23.4"
   }
