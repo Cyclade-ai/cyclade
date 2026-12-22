@@ -348,7 +348,13 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
   // of an out-of-flow descendant. Resume clipping at its containing block.
   const clipVisits = new Uint32Array(nodeName.length);
   let clipPass = 0;
-  const checkAncestorOverflowClip = (ni: number, rect: Rect, pos: string, clipScrollable: boolean): { hidden: boolean; clipped: boolean } => {
+  const checkAncestorOverflowClip = (
+    ni: number,
+    rect: Rect,
+    pos: string,
+    clipScrollable: boolean,
+    strictContainment = false,
+  ): { hidden: boolean; clipped: boolean } => {
     let cur = parentOf(ni);
     let seeking = pos === 'absolute' || pos === 'fixed' ? pos : '';
     let clipped = false;
@@ -381,7 +387,16 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
               const visW = Math.max(0, x2 - x1);
               const visH = Math.max(0, y2 - y1);
               if (visW < 1.5 || visH < 1.5) return { hidden: true, clipped: true };
-              if (visW * visH < rectArea(rect) * 0.92) clipped = true;
+              if (strictContainment) {
+                if (
+                  (clipX && (rect[0] < cr[0] - 1 || rect[0] + rect[2] > cr[0] + cr[2] + 1)) ||
+                  (clipY && (rect[1] < cr[1] - 1 || rect[1] + rect[3] > cr[1] + cr[3] + 1))
+                ) {
+                  clipped = true;
+                }
+              } else if (visW * visH < rectArea(rect) * 0.92) {
+                clipped = true;
+              }
             }
           }
         }
