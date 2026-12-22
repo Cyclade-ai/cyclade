@@ -133,6 +133,7 @@ export class CdpSession {
   private runtimeWanted = false;
   private detached = false;
   private readonly enVol = new Set<() => void>();
+  private readonly pendingDownloadCancels = new Set<() => void>();
   private vivante = false;
   private muetteDepuis = 0;
   private sonde: Promise<boolean> | null = null;
@@ -486,20 +487,50 @@ export class CdpSession {
         return Promise.resolve(existing);
       }
     }
+    if (this.gone || this.detached) {
+      return Promise.reject(new Error('waitForDownload: tab closed before download completed'));
+    }
     return new Promise<DownloadRecord>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        unsub();
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      let unsubDownload: (() => void) | null = null;
+      let unsubClose: (() => void) | null = null;
+      const cleanup = (): void => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        unsubDownload?.();
+        unsubDownload = null;
+        unsubClose?.();
+        unsubClose = null;
+        this.pendingDownloadCancels.delete(onClose);
+      };
+      const onClose = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('waitForDownload: tab closed before download completed'));
+      };
+      this.pendingDownloadCancels.add(onClose);
+      // Keep the timeout timer ref'd while waiting so isolated callers/tests on Node 22
+      // do not exit the event loop early; cleanup() clears it on every settlement path.
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         reject(new Error(`waitForDownload: no download completed within ${timeoutMs}ms`));
       }, timeoutMs);
-      timer.unref?.();
-      const unsub = this.on('download', (dl) => {
+      unsubDownload = this.on('download', (dl) => {
+        if (settled) return;
         if (dl.at >= startedAt - 2_500 && dl.state === 'completed' && !this.consumedDownloads.has(dl)) {
+          settled = true;
           this.consumedDownloads.add(dl);
-          clearTimeout(timer);
-          unsub();
+          cleanup();
           resolve(dl);
         }
       });
+      unsubClose = this.on('close', onClose);
     });
   }
 
@@ -646,6 +677,9 @@ export class CdpSession {
     this.unsubMsg = null;
     this.unsubDetach?.();
     this.unsubDetach = null;
+    const downloadCancels = [...this.pendingDownloadCancels];
+    this.pendingDownloadCancels.clear();
+    for (const cancel of downloadCancels) cancel();
     try {
       if (this.transport.isAttached()) this.transport.detach();
     } catch {
