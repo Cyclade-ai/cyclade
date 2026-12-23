@@ -417,7 +417,7 @@ export function loadTrustedPublicKeysFromSpec(spec, opts = {}) {
  * Guarantees that an older/retired `@N` handle can NEVER silently resolve to a different element
  * across navigations, DOM swaps, reorders, modal occlusions, or in-place label/href/Commit-Gate mutations.
  */
-export function createMcpHandleRegistry({ evaluateCommitGuard } = {}) {
+export function createMcpHandleRegistry({ evaluateCommitGuard, getIdentityFingerprint } = {}) {
   let nextHandle = 1;
   let activeWorld = null;
   let idxToHandle = new Map();
@@ -440,6 +440,7 @@ export function createMcpHandleRegistry({ evaluateCommitGuard } = {}) {
     const inputType = String(a?.inputType || '');
     const roleAttr = String(a?.roleAttr || '');
     const iconConcept = String(nd?.iconConcept || '');
+    const identityFp = typeof getIdentityFingerprint === 'function' && a ? String(getIdentityFingerprint(a) || '') : '';
     let commitReason = '';
     if (typeof evaluateCommitGuard === 'function' && world && nd) {
       try {
@@ -461,6 +462,7 @@ export function createMcpHandleRegistry({ evaluateCommitGuard } = {}) {
       inputType,
       roleAttr,
       iconConcept,
+      identityFp,
       commitReason,
     };
   }
@@ -480,6 +482,7 @@ export function createMcpHandleRegistry({ evaluateCommitGuard } = {}) {
         prev.inputType === cur.inputType &&
         prev.roleAttr === cur.roleAttr &&
         prev.iconConcept === cur.iconConcept &&
+        prev.identityFp === cur.identityFp &&
         prev.commitReason === cur.commitReason,
     );
   }

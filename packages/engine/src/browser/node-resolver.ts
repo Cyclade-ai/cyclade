@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import type { CdpSession } from '@cyclade/cdp-core';
 import type { Cyclade1OnnxEngine } from '../brain/cyclade1';
 import { alternateIconMatch } from '../brain/icon-evidence';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
 import { matchesNumbers, normalizeLabel } from '../labels';
-import { ariaLabelAttrs, formActionAttrs, rawHrefAttrs } from '../retina/control-identity';
+import { ariaLabelAttrs, formActionAttrs, rawHrefAttrs, rawHrefHashes, rawTextHashes } from '../retina/control-identity';
 import { normalizePunctuation, sanitizePerceptualText } from '../retina/physics-types';
 import { renderedControlText } from '../retina/rendered-text';
 import { AmbiguousTargetError, StaleHandleError } from './errors';
@@ -118,9 +119,9 @@ export async function verifyHandleIdentityLive(
           if (tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') {
             const rawVis = rendered(el);
             if (typeof rawVis === 'string') {
-              visibleText = rawVis.trim().slice(0, 200);
+              visibleText = rawVis.trim().slice(0, 2048);
             } else {
-              visibleText = (el.textContent || '').trim().slice(0, 200);
+              visibleText = (el.textContent || '').trim().slice(0, 2048);
             }
           }
           return {
@@ -178,9 +179,15 @@ export async function verifyHandleIdentityLive(
     }
     if (a.tag === 'A') {
       const expRaw = (rawHrefAttrs.get(a) ?? a.href ?? '').trim();
-      const liveAttr = (info.hrefAttr || '').trim().slice(0, 2048);
+      const storedHrefHash = rawHrefHashes.get(a);
+      const liveAttr = (info.hrefAttr || '').trim();
       const liveProp = (info.hrefProp || '').trim();
-      if (expRaw || liveAttr) {
+      if (storedHrefHash) {
+        const liveHash = createHash('sha256').update(liveAttr).digest('hex');
+        if (liveHash !== storedHrefHash) {
+          throw new StaleHandleError(target, 'link destination changed since observation');
+        }
+      } else if (expRaw || liveAttr) {
         const expUrl = normalizeLiveHref(expRaw, world.url || '');
         const liveUrl = normalizeLiveHref(liveAttr || liveProp, world.url || '');
         if (liveAttr !== expRaw && liveProp !== expRaw && liveUrl !== expUrl) {
@@ -254,11 +261,11 @@ export async function verifyHandleIdentityLive(
         normalizePunctuation(sanitizePerceptualText(s).clean.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim());
       const exp = foldText(a.texte);
       const live = foldText(info.visibleText);
-      const rawTrimmed = a.texte.trimEnd();
-      const clippedPrefix =
-        Boolean(a.isClipped) && rawTrimmed.endsWith('…') ? foldText(rawTrimmed.slice(0, -1)) : '';
-      const clippedPrefixMatch = clippedPrefix.length >= 3 && live.startsWith(clippedPrefix);
-      if (live !== exp && !clippedPrefixMatch) {
+      const storedTextHash = rawTextHashes.get(a);
+      const clippedExactHashMatch =
+        Boolean(a.isClipped && storedTextHash) &&
+        createHash('sha256').update(live).digest('hex') === storedTextHash;
+      if (live !== exp && !clippedExactHashMatch) {
         throw new StaleHandleError(target, 'element text changed since observation');
       }
     }

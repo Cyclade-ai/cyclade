@@ -51,6 +51,8 @@ export interface RawNodeInfo {
   formActionAttr?: string;
   ariaLabelAttr?: string;
   rawHrefAttr?: string;
+  rawHrefHash?: string;
+  rawTextHash?: string;
   valeur: string;
   placeholder: string;
   href: string;

@@ -136,6 +136,14 @@ export function auditSpecialControlAtom(
     //     so camouflaged/transparent/white-on-white/font-size:0 values cannot leak while keeping empty framed inputs visible!
     // NOTE: `contenteditable` is intentionally NOT exempted — invisible contenteditable text MUST pass Layer 1B RGB audit!
     if (a.isNativeInput || a.isNativeSelect || a.isNativeCheckRadio) {
+      // Anti-IPI: a `<label aria-label="...">` wrapping a hidden checkbox/radio has no rendered
+      // pixels for its own `aria-label`; strip unrendered text while preserving `guardNameHints`.
+      if (a.tag === 'LABEL' && a.isNativeCheckRadio && a.ariaLabelOnly && !a.externalLabelBids?.length && txt.length > 0) {
+        a.texte = '';
+        strippedNow += 1;
+        champ.security.strippedHiddenNodes += 1;
+        champ.security.reasons['hidden_aria_prose'] = (champ.security.reasons['hidden_aria_prose'] ?? 0) + 1;
+      }
       if (a.externalLabelBids && a.externalLabelBids.length > 0 && txt.length >= 2) {
         deferredNativeInputLabels.push(a);
       }

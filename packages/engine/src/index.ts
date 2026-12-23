@@ -95,6 +95,7 @@ export {
   sanitizePerceptualText,
   type PerceptualSecurityStats,
 } from './retina/physics';
+export { atomHandleIdentityFingerprint } from './retina/control-identity';
 export {
   auditPixelPerceptualParityFromPng,
   compute2dStructureTensorCoherence,

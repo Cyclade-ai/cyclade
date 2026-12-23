@@ -1,4 +1,5 @@
-import { sanitizePerceptualText } from '../physics-types';
+import { createHash } from 'node:crypto';
+import { normalizePunctuation, sanitizePerceptualText } from '../physics-types';
 import type { DocFullState } from './doc-helpers';
 import type { RawNodeInfo } from './raw-types';
 
@@ -314,7 +315,51 @@ export function resolveLabelledByGuardHints(d: DocFullState): void {
   }
 }
 
-/** Captures raw `aria-label` and effective `formaction` / `<form action>` on controls for live stale-handle verification. */
+function readVisibleSubtreeTextForHash(d: DocFullState, rootNi: number, maxNodes: number): string {
+  const { nodeType, nodeValue, strAt, tagOf, styleAt, orderedChildrenByParent } = d;
+  const parts: string[] = [];
+  const stack: number[] = [rootNi];
+  let steps = 0;
+  while (stack.length > 0 && steps < maxNodes) {
+    const cur = stack.pop()!;
+    steps++;
+    if (nodeType[cur] === 3) {
+      const tv = strAt(nodeValue[cur]).replace(/\s+/g, ' ').trim();
+      if (tv) parts.push(tv);
+      continue;
+    }
+    const ct = tagOf(cur);
+    if (
+      ct === 'SCRIPT' ||
+      ct === 'STYLE' ||
+      ct === 'NOSCRIPT' ||
+      ct === 'TEMPLATE' ||
+      ct === 'INPUT' ||
+      ct === 'TEXTAREA' ||
+      ct === 'SELECT'
+    ) {
+      continue;
+    }
+    if (cur !== rootNi) {
+      const disp = styleAt(cur, 0);
+      const vis = styleAt(cur, 1);
+      if (disp === 'none' || vis === 'hidden' || vis === 'collapse') continue;
+    }
+    const ord = orderedChildrenByParent[cur];
+    if (ord) {
+      for (let oi = ord.length - 1; oi >= 0; oi--) stack.push(ord[oi]);
+    }
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function foldHandleTextForHash(raw: string): string {
+  return normalizePunctuation(
+    sanitizePerceptualText(raw).clean.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim(),
+  );
+}
+
+/** Captures raw `aria-label`, `href` (with exact SHA-256 for >2048 chars), clipped text SHA-256, and effective `formaction` / `<form action>` on controls for live stale-handle verification. */
 export function populateHandleIdentityAttrs(d: DocFullState): void {
   const { nodeType, raws, tagOf, parentOf, parseAttrs, shadowScopeOf } = d;
   let formByScopeId: Map<string, number> | null = null;
@@ -336,7 +381,20 @@ export function populateHandleIdentityAttrs(d: DocFullState): void {
     const al = (attrs['aria-label'] || '').replace(/\s+/g, ' ').trim();
     if (al) r.ariaLabelAttr = al.slice(0, 256);
     if (r.tag === 'A' && attrs.href !== undefined) {
-      r.rawHrefAttr = attrs.href.trim().slice(0, 2048);
+      const fullHref = attrs.href.trim();
+      r.rawHrefAttr = fullHref.slice(0, 2048);
+      if (fullHref.length > 2048) {
+        r.rawHrefHash = createHash('sha256').update(fullHref).digest('hex');
+      }
+    }
+    if (r.isClipped && r.tag !== 'INPUT' && r.tag !== 'SELECT' && r.tag !== 'TEXTAREA') {
+      const fullVis = readVisibleSubtreeTextForHash(d, r.ni, 48).slice(0, 2048);
+      if (fullVis) {
+        const folded = foldHandleTextForHash(fullVis);
+        if (folded) {
+          r.rawTextHash = createHash('sha256').update(folded).digest('hex');
+        }
+      }
     }
     if (r.isSubmitButton || r.tag === 'BUTTON' || (r.tag === 'INPUT' && (r.inputType === 'submit' || r.inputType === 'image'))) {
       if (attrs.formaction !== undefined) {

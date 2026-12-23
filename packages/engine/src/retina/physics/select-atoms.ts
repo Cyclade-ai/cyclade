@@ -1,6 +1,8 @@
 import {
   ariaLabelAttrs,
   rawHrefAttrs,
+  rawHrefHashes,
+  rawTextHashes,
   buttonGlyphs,
   checkTitles,
   choiceNames,
@@ -517,6 +519,8 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     if (r.formActionAttr !== undefined) formActionAttrs.set(atom, r.formActionAttr);
     if (r.ariaLabelAttr !== undefined) ariaLabelAttrs.set(atom, r.ariaLabelAttr);
     if (r.rawHrefAttr !== undefined) rawHrefAttrs.set(atom, r.rawHrefAttr);
+    if (r.rawHrefHash !== undefined) rawHrefHashes.set(atom, r.rawHrefHash);
+    if (r.rawTextHash !== undefined) rawTextHashes.set(atom, r.rawTextHash);
     if (r.group) controlGroups.set(atom, r.group);
     if (atom.isNativeCheckRadio && r.choiceName && (atom.inputType === 'radio'
         ? /^[a-zA-Z_][a-zA-Z_.-]{0,62}$/.test(r.choiceName)

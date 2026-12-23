@@ -76,6 +76,7 @@ const {
   isLikelyCommitLabel,
   isSensitiveFieldLabel,
   detectLiteralSecret,
+  atomHandleIdentityFingerprint,
   CYCLADE1_ROLE40_NAMES,
 } = enginePkg;
 const cdpCorePkg = require('@cyclade/cdp-core');
@@ -1138,7 +1139,10 @@ export function createCycladeMcpController(options = {}) {
   let callMutex = Promise.resolve();
   let reportedBlocks = 0;
   let lastDeliveredFullViewWorld = null;
-  const handleRegistry = createMcpHandleRegistry({ evaluateCommitGuard: evaluateEffectiveCommitGuard });
+  const handleRegistry = createMcpHandleRegistry({
+    evaluateCommitGuard: evaluateEffectiveCommitGuard,
+    getIdentityFingerprint: atomHandleIdentityFingerprint,
+  });
   let lastPlainPresented = { world: null, text: null };
   const presentResView = (res) => {
     const raw = formatViewTextWithSignals(res);
@@ -3129,11 +3133,12 @@ export function createCycladeMcpController(options = {}) {
         if (
           activeProj &&
           !failed &&
+          !(browser?.httpPolicyStats?.blocked > reportedBlocks) &&
           res?.world &&
           res.world === current.world &&
           res?.view1d?.text
         ) {
-          const projBudget = activeProj.maxChars ?? 1200;
+          const projBudget = activeProj.maxChars ?? (activeProj === actionView ? 1200 : 2400);
           if (presentedView.length > projBudget && presentedView.length > res.view1d.text.length) {
             const handleOverhead = presentedView.length - res.view1d.text.length;
             const tightened = current.projectLast(activeProj, handleOverhead);

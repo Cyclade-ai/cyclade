@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AtomeVisuel, ChampPhysique } from './physics-types';
 import {
   atomFieldView,
@@ -108,6 +109,28 @@ export const guardNameHints = atomFieldView('guardNameHints');
 export const formActionAttrs = atomFieldView('formActionAttr');
 export const ariaLabelAttrs = atomFieldView('ariaLabelAttr');
 export const rawHrefAttrs = atomFieldView('rawHrefAttr');
+export const rawHrefHashes = atomFieldView('rawHrefHash');
+export const rawTextHashes = atomFieldView('rawTextHash');
+
+/**
+ * Opaque SHA-256 identity fingerprint over internal handle-binding attributes (`rawHref`,
+ * `rawHrefHash`, `ariaLabel`, `formAction`, `rawTextHash`) so MCP handle registries detect
+ * in-place fragment/label/formaction/clipped-text mutations during unchanged-view sync
+ * without ever exposing raw unrendered attributes.
+ */
+export function atomHandleIdentityFingerprint(atom: AtomeVisuel | undefined | null): string {
+  if (!atom) return '';
+  const rh = rawHrefAttrs.get(atom) ?? '';
+  const rhh = rawHrefHashes.get(atom) ?? '';
+  const al = ariaLabelAttrs.get(atom) ?? '';
+  const fa = formActionAttrs.get(atom) ?? '';
+  const rth = rawTextHashes.get(atom) ?? '';
+  if (!rh && !rhh && !al && !fa && !rth) return '';
+  return createHash('sha256')
+    .update(`${rh}\0${rhh}\0${al}\0${fa}\0${rth}`)
+    .digest('hex')
+    .slice(0, 32);
+}
 export const labelTargetIds = atomFieldView('labelTargetBackendId');
 export const paintClipVpRects = atomFieldView('paintClipVpRect');
 

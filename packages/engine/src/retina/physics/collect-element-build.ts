@@ -236,7 +236,7 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       (sanHint.clean.length > 48 || /[\r\n]/.test(sanHint.clean) || /[.!?]\s+\S/.test(sanHint.clean));
     const isAriaProseAbuse =
       isTinyImgAltAbuse ||
-      (editable &&
+      ((editable || tag === 'INPUT' || tag === 'SELECT' || tag === 'LABEL') &&
         Boolean(attrs['aria-label'] || attrs.title || dataPlaceholder) &&
         (sanHint.clean.length > 64 || /[\r\n]/.test(sanHint.clean) || /[.!?]\s+\S/.test(sanHint.clean))) ||
       (!INTERACTIVE_TAGS.has(tag) &&
