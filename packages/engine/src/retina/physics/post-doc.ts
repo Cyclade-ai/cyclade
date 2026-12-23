@@ -13,7 +13,7 @@ import {
   rectArea,
 } from "./css-optics";
 import type { DocFullState } from "./doc-helpers";
-import { buildLabelActionBinder, resolveLabelledByGuardHints } from "./guard-hints";
+import { buildLabelActionBinder, populateHandleIdentityAttrs, resolveLabelledByGuardHints } from "./guard-hints";
 import { createForeignTextOverlapChecker, hasCssBgUrl, hasVisualIconGraphic } from "./icon-graphics";
 import type { RawNodeInfo } from "./raw-types";
 
@@ -638,6 +638,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
   }
 
   resolveLabelledByGuardHints(d);
+  populateHandleIdentityAttrs(d);
 
   // Un atome est retenu s'il est :
   //  - un contrôle natif ou cliquable feuille / semi-feuille ;

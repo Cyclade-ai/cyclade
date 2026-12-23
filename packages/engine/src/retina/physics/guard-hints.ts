@@ -313,3 +313,45 @@ export function resolveLabelledByGuardHints(d: DocFullState): void {
     }
   }
 }
+
+/** Captures raw `aria-label` and effective `formaction` / `<form action>` on controls for live stale-handle verification. */
+export function populateHandleIdentityAttrs(d: DocFullState): void {
+  const { nodeType, raws, tagOf, parentOf, parseAttrs, shadowScopeOf } = d;
+  let formByScopeId: Map<string, number> | null = null;
+  const resolveFormById = (scope: number, id: string): number => {
+    if (!formByScopeId) {
+      formByScopeId = new Map();
+      for (let ni = 0; ni < nodeType.length; ni++) {
+        if (nodeType[ni] !== 1 || tagOf(ni) !== 'FORM') continue;
+        const fid = parseAttrs(ni).id?.trim();
+        if (!fid) continue;
+        const k = `${shadowScopeOf(ni)}:${fid}`;
+        if (!formByScopeId.has(k)) formByScopeId.set(k, ni);
+      }
+    }
+    return formByScopeId.get(`${scope}:${id}`) ?? -1;
+  };
+  for (const r of raws) {
+    const attrs = parseAttrs(r.ni);
+    const al = (attrs['aria-label'] || '').replace(/\s+/g, ' ').trim();
+    if (al) r.ariaLabelAttr = al.slice(0, 256);
+    if (r.isSubmitButton || r.tag === 'BUTTON' || (r.tag === 'INPUT' && (r.inputType === 'submit' || r.inputType === 'image'))) {
+      if (attrs.formaction !== undefined) {
+        r.formActionAttr = attrs.formaction.trim();
+      } else {
+        let formNi = attrs.form ? resolveFormById(r.shadowScope, attrs.form.trim()) : -1;
+        if (formNi < 0) {
+          for (let p = parentOf(r.ni), hop = 0; p >= 0 && hop < 24; p = parentOf(p), hop++) {
+            if (tagOf(p) === 'FORM') {
+              formNi = p;
+              break;
+            }
+          }
+        }
+        if (formNi >= 0) {
+          r.formActionAttr = (parseAttrs(formNi).action || '').trim();
+        }
+      }
+    }
+  }
+}

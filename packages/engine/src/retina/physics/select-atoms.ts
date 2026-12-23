@@ -1,4 +1,5 @@
 import {
+  ariaLabelAttrs,
   buttonGlyphs,
   checkTitles,
   choiceNames,
@@ -6,6 +7,7 @@ import {
   defaultSubmitterIds,
   dimmedActions,
   foreignTextOverlapControls,
+  formActionAttrs,
   guardNameHints,
   isolatedSprites,
   labelTargetIds,
@@ -511,6 +513,8 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     if (r.labelTargetBackendId) labelTargetIds.set(atom, r.labelTargetBackendId);
     if (r.paintClipVpRect) paintClipVpRects.set(atom, r.paintClipVpRect);
     if (r.guardNameHints?.length) guardNameHints.set(atom, r.guardNameHints);
+    if (r.formActionAttr !== undefined) formActionAttrs.set(atom, r.formActionAttr);
+    if (r.ariaLabelAttr !== undefined) ariaLabelAttrs.set(atom, r.ariaLabelAttr);
     if (r.group) controlGroups.set(atom, r.group);
     if (atom.isNativeCheckRadio && r.choiceName && (atom.inputType === 'radio'
         ? /^[a-zA-Z_][a-zA-Z_.-]{0,62}$/.test(r.choiceName)

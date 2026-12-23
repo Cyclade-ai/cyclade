@@ -988,7 +988,12 @@ export async function executeWebMcpTool(
               error: `Access blocked by anti-bot/WAF challenge before extract (${extAntiBot.reason})`,
             });
           }
-          const { outputs: extracted, emptyFields, extractWarnings, failedRequiredFields } = runExtractStep(step, obs.world, page, args);
+          const { outputs: extracted, emptyFields, extractWarnings, failedRequiredFields, incompleteFields } = runExtractStep(
+            step,
+            obs.world,
+            page,
+            args,
+          );
           for (const [fk, fv] of Object.entries(extracted)) {
             if (FORBIDDEN_PROTO_KEYS.has(fk)) continue;
             if (step.fields[fk]?.merge === 'append') {
@@ -1013,6 +1018,20 @@ export async function executeWebMcpTool(
             return result.fail('error', obs.world.url, {
               warnings,
               error: `Required extract field(s) unsatisfied: ${failedRequiredFields.join(', ')}`,
+            });
+          }
+          if (incompleteFields.length > 0) {
+            steps.push({
+              stepId: step.id,
+              kind: 'extract',
+              ok: false,
+              speed: 2,
+              note: `incomplete extract: ${incompleteFields.join(', ')}`,
+              elapsedMs: Date.now() - tStep,
+            });
+            return result.fail('error', obs.world.url, {
+              warnings,
+              error: `Incomplete extract in step "${step.id}": ${incompleteFields.join(', ')} (set required: false on optional fields).`,
             });
           }
           steps.push({

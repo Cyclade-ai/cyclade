@@ -48,6 +48,8 @@ export interface RawNodeInfo {
   nameHint: string;
   /** Strictly internal accessible names for Commit Gate escalation & TOCTOU — never rendered to 1D. */
   guardNameHints?: string[];
+  formActionAttr?: string;
+  ariaLabelAttr?: string;
   valeur: string;
   placeholder: string;
   href: string;

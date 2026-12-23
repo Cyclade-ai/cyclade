@@ -19,7 +19,11 @@ import { validateExpectation } from './evidence';
 import { beginFieldTasks, recordsFieldTasks, type FieldTasks } from './field-tasks';
 import { bindFields, fieldInterruption, parseFieldEdits, visibleFields, type FieldEdit } from './fields';
 import { verifyNativeSubmission } from './native-submission';
-import { revealClippedControlInInnerPane } from './node-resolver';
+import {
+  assertHandleEpochFresh,
+  revealClippedControlInInnerPane,
+  verifyHandleIdentityLive,
+} from './node-resolver';
 import { finishWithCondition, observeAfterSubmit } from './observe';
 import type { PageRuntimeHost } from './page-host';
 import { validateUntil } from './text-wait';
@@ -223,7 +227,11 @@ export async function executeFillFields(
     if (err instanceof CycladeError && err.code === 'FIELD_CHANGED') {
       const details = { ...(err.details ?? {}) };
       Object.defineProperty(details, 'attempted', { value: attempted, enumerable: false, configurable: true });
-      throw new CycladeError('FIELD_CHANGED', err.message, details);
+      const msg =
+        !attempted && details.reason === 'perception'
+          ? 'No fields were modified. Batch fillFields() requires 2–8 visible <input type="text|number"> controls with explicit <label> elements (use single-field page.type(target, value) otherwise).'
+          : err.message;
+      throw new CycladeError('FIELD_CHANGED', msg, details);
     }
     throw err;
   } finally {
@@ -273,6 +281,7 @@ export async function executeType(
   host.checkAborted();
   await host.ensureNavigationGuardReady();
   let world = await host.ensureWorld();
+  assertHandleEpochFresh(host.cdp, target, world);
   let node = host.resolveNode(target, world, { ...typeOpts, fieldsOnly: true });
   if (!node) {
     const revealed = await revealClippedControlInInnerPane(
@@ -304,6 +313,7 @@ export async function executeType(
     host.notifyDone('type', t0, false, String(target));
     throw new TargetNotFoundError(target, 'input field not found');
   }
+  await verifyHandleIdentityLive(host.cdp, target, world, node);
   if (isSensitive) {
     host.taintedBackendIds.add(node.atom.backendId);
     const trimmedSecret = strText.trim();
@@ -482,6 +492,7 @@ export async function executeSelect(
   const t0 = Date.now();
   await host.guardPolicy('select', String(target), option);
   let world = await host.ensureWorld();
+  assertHandleEpochFresh(host.cdp, target, world);
   let node =
     host.resolveNode(target, world, { ...selectOpts, fieldsOnly: true }) ??
     host.resolveNode(target, world, selectOpts);
@@ -504,6 +515,7 @@ export async function executeSelect(
     host.notifyDone('select', t0, false, String(target));
     throw new TargetNotFoundError(target, 'select control not found');
   }
+  await verifyHandleIdentityLive(host.cdp, target, world, node);
   const last = host.lastClick;
   const field = node.atom;
   if (
@@ -627,6 +639,7 @@ export async function executeToggle(
   const t0 = Date.now();
   await host.guardPolicy('toggle', String(target), desired);
   let world = await host.ensureWorld();
+  assertHandleEpochFresh(host.cdp, target, world);
   let node =
     host.resolveNode(target, world, { ...toggleOpts, fieldsOnly: true }) ??
     host.resolveNode(target, world, toggleOpts);
@@ -649,6 +662,7 @@ export async function executeToggle(
     host.notifyDone('toggle', t0, false, String(target));
     throw new TargetNotFoundError(target, 'toggle control not found');
   }
+  await verifyHandleIdentityLive(host.cdp, target, world, node);
   const label = world.labelOf(node.idx) || `@${node.idx}`;
   const isToggleLike = isToggleLikeControl(node);
   const verdict = evaluateEffectiveCommitGuard(world, node);

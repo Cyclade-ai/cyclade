@@ -105,6 +105,8 @@ export const sensitiveSubmissions = atomFieldView('sensitiveSubmission');
 export const sensitiveEnter = atomFieldView('sensitiveEnter');
 export const defaultSubmitterIds = atomFieldView('defaultSubmitterId');
 export const guardNameHints = atomFieldView('guardNameHints');
+export const formActionAttrs = atomFieldView('formActionAttr');
+export const ariaLabelAttrs = atomFieldView('ariaLabelAttr');
 export const labelTargetIds = atomFieldView('labelTargetBackendId');
 export const paintClipVpRects = atomFieldView('paintClipVpRect');
 

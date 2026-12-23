@@ -662,24 +662,25 @@ export function apply2DEnclosureAndProseFusion(
       let work = '';
       let cursor = startOffset;
       for (const s of activeSpans) {
-        work += fullProse.slice(cursor, s.start);
+        work += fullProse.slice(cursor, s.start).replace(/\[@/g, '[ @');
         const guard = evaluateEffectiveCommitGuard(world, s.node);
         const extra = guard.requiresConfirmation
           ? ' ' + commitMarker(sensitiveSubmissions.get(s.node.atom), guard.reason)
           : '';
         const slotIdx = slots.length;
-        slots.push(`[@${s.node.idx} ${s.label}${extra}]`);
+        const safeSlotLabel = s.label.replace(/\[@/g, '[ @').replace(/\]/g, ')');
+        slots.push(`[@${s.node.idx} ${safeSlotLabel}${extra}]`);
         work += `\uE000${slotIdx}\uE001`;
         cursor = s.end;
         absorbed.add(s.node.idx);
       }
-      const tail = fullProse.slice(cursor, cutLimit);
+      const tail = fullProse.slice(cursor, cutLimit).replace(/\[@/g, '[ @');
       work += truncated ? tail.trimEnd() + '…' : tail;
       const expand = (str: string) => str.replace(/\uE000(\d+)\uE001/g, (_, k) => slots[Number(k)] ?? '');
       const text = expand(work);
       splicedProseText.set(pid, { text, words: text.length > 180 ? work.split(' ').map(expand) : undefined });
     } else if (leadOversized) {
-      if (keptProse) splicedProseText.set(pid, { text: keptProse });
+      if (keptProse) splicedProseText.set(pid, { text: keptProse.replace(/\[@/g, '[ @') });
       else absorbed.add(pid);
     } else if (oversizedLinkSpans.length > 0 && fullProse.length > 800) {
       // Un-spliced prose falls back to `cleanInline(a.texte, 800)` in `control-format.ts`.
@@ -692,10 +693,10 @@ export function apply2DEnclosureAndProseFusion(
       }
       if (renderCut < 799) {
         if (renderCut > 0 && /[\uD800-\uDBFF]/.test(fullProse[renderCut - 1])) renderCut--;
-        splicedProseText.set(pid, { text: fullProse.slice(0, renderCut).trimEnd() + '…' });
+        splicedProseText.set(pid, { text: fullProse.slice(0, renderCut).trimEnd().replace(/\[@/g, '[ @') + '…' });
       }
     } else if (truncated && cutLimit < LOI2_MAX_PROSE_LEN - 1) {
-      splicedProseText.set(pid, { text: keptProse });
+      splicedProseText.set(pid, { text: keptProse.replace(/\[@/g, '[ @') });
     }
   }
 

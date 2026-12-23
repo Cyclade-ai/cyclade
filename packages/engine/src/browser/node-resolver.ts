@@ -3,8 +3,265 @@ import type { Cyclade1OnnxEngine } from '../brain/cyclade1';
 import { alternateIconMatch } from '../brain/icon-evidence';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
 import { matchesNumbers, normalizeLabel } from '../labels';
-import { AmbiguousTargetError } from './errors';
+import { ariaLabelAttrs, formActionAttrs } from '../retina/control-identity';
+import { normalizePunctuation, sanitizePerceptualText } from '../retina/physics-types';
+import { renderedControlText } from '../retina/rendered-text';
+import { AmbiguousTargetError, StaleHandleError } from './errors';
 import { parseHandle, type ResolveNodeOptions } from './types';
+
+export function isHandleTarget(target: string | number): boolean {
+  return typeof target === 'number' || parseHandle(target) >= 0;
+}
+
+/** Fail closed if an explicit `@handle` is used after navigation started or committed. */
+export function assertHandleEpochFresh(cdp: CdpSession, target: string | number, world: CycladeWorld): void {
+  if (!isHandleTarget(target)) return;
+  if (
+    typeof cdp?.navEpoch === 'number' &&
+    world.retina?.navigationEpoch !== undefined &&
+    (world.retina.navigationEpoch !== cdp.navEpoch || cdp.transport?.isLoadingMainFrame?.())
+  ) {
+    throw new StaleHandleError(target, 'the page navigated since this handle was issued');
+  }
+}
+
+function normalizeLiveHref(raw: string, baseUrl: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  try {
+    return baseUrl ? new URL(s, baseUrl).href : s;
+  } catch {
+    return s;
+  }
+}
+
+/**
+ * Verifies in one fast live CDP round-trip that an explicit `@handle` target is still connected
+ * to the DOM with matching tag, link destination, and (for non-input controls) non-mutated text.
+ * Prevents background DOM swaps or in-place label/href mutations from silently activating another control.
+ */
+export async function verifyHandleIdentityLive(
+  cdp: CdpSession,
+  target: string | number,
+  world: CycladeWorld,
+  node: CycladeNode,
+): Promise<void> {
+  if (!isHandleTarget(target)) return;
+  assertHandleEpochFresh(cdp, target, world);
+  const a = node.atom;
+  if (!a || a.backendId <= 0 || typeof cdp?.send !== 'function') return;
+  const sess = a.frameSessionId ?? null;
+  const send = (method: string, params: Record<string, unknown>, timeoutMs = 1_200) =>
+    sess ? cdp.sendTo(sess, method, params, timeoutMs) : cdp.send(method, params, timeoutMs);
+
+  let objectId: string | undefined;
+  try {
+    const resolved = (await send('DOM.resolveNode', { backendNodeId: a.backendId }, 1_200).catch(() => null)) as {
+      object?: { objectId?: string };
+    } | null;
+    objectId = resolved?.object?.objectId;
+    if (!objectId) {
+      throw new StaleHandleError(target, 'the element is no longer in the DOM');
+    }
+    const probe = (await send(
+      'Runtime.callFunctionOn',
+      {
+        objectId,
+        functionDeclaration: `function() {
+          const el = this.nodeType === 3 ? this.parentElement : this;
+          if (!el || !el.isConnected) return { connected: false };
+          const rendered = ${renderedControlText};
+          const tag = (el.tagName || '').toUpperCase();
+          const hrefAttr = tag === 'A' ? (el.getAttribute('href') || '') : '';
+          const hrefProp = tag === 'A' && typeof el.href === 'string' ? el.href : '';
+          const ariaLabel = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 256);
+          const inputType = tag === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+          const domName = el.getAttribute('name') || '';
+          const inputVal = tag === 'INPUT' && (inputType === 'submit' || inputType === 'button' || inputType === 'reset')
+            ? String(el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 200)
+            : '';
+          const hasFormActionAttr = el.hasAttribute && el.hasAttribute('formaction');
+          const formActionAttr = hasFormActionAttr ? (el.getAttribute('formaction') || '').trim() : '';
+          const formActionOwner = !hasFormActionAttr && el.form ? (el.form.getAttribute('action') || '').trim() : '';
+          const formAction = hasFormActionAttr ? formActionAttr : formActionOwner;
+          let labelText = '';
+          let hasDomLabel = false;
+          try {
+            const labelParts = [];
+            if (el.labels && el.labels.length > 0) {
+              hasDomLabel = true;
+              for (const l of Array.from(el.labels)) {
+                const lt = (rendered(l) ?? (l.textContent || '')).replace(/\\s+/g, ' ').trim();
+                if (lt) labelParts.push(lt);
+              }
+            }
+            const lby = (el.getAttribute('aria-labelledby') || '').trim();
+            if (lby) {
+              hasDomLabel = true;
+              const root = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
+              const lbyParts = [];
+              for (const id of lby.split(/\\s+/)) {
+                const ref = (root && typeof root.getElementById === 'function' ? root.getElementById(id) : null) || document.getElementById(id);
+                if (ref) {
+                  const rt = (rendered(ref) ?? (ref.textContent || '')).replace(/\\s+/g, ' ').trim();
+                  if (rt) lbyParts.push(rt);
+                }
+              }
+              if (lbyParts.length > 0) {
+                labelParts.length = 0;
+                labelParts.push(lbyParts.join(' '));
+              }
+            }
+            labelText = labelParts.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200);
+          } catch {}
+          let visibleText = '';
+          if (tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') {
+            const rawVis = rendered(el);
+            if (typeof rawVis === 'string') {
+              visibleText = rawVis.trim().slice(0, 200);
+            } else {
+              visibleText = (el.textContent || '').trim().slice(0, 200);
+            }
+          }
+          return {
+            connected: true,
+            tag,
+            hrefAttr,
+            hrefProp,
+            ariaLabel,
+            inputType,
+            domName,
+            inputVal,
+            hasFormActionAttr,
+            formAction,
+            hasDomLabel,
+            labelText,
+            visibleText,
+          };
+        }`,
+        returnByValue: true,
+      },
+      1_200,
+    ).catch(() => null)) as {
+      exceptionDetails?: unknown;
+      result?: {
+        value?:
+          | number
+          | {
+              connected?: boolean;
+              tag?: string;
+              hrefAttr?: string;
+              hrefProp?: string;
+              ariaLabel?: string;
+              inputType?: string;
+              domName?: string;
+              inputVal?: string;
+              hasFormActionAttr?: boolean;
+              formAction?: string;
+              hasDomLabel?: boolean;
+              labelText?: string;
+              visibleText?: string;
+            };
+      };
+    } | null;
+    if (!probe || probe.exceptionDetails) {
+      throw new StaleHandleError(target, 'the element could not be verified in the live DOM');
+    }
+    const info = probe.result?.value;
+    // Allow strictly numeric mock stubs (`{ result: { value: 0 } }`), never null/undefined/detached
+    if (typeof info === 'number') return;
+    if (!info || typeof info !== 'object' || !info.connected) {
+      throw new StaleHandleError(target, 'the element was detached from the DOM');
+    }
+    if (a.tag && !a.tag.startsWith('::') && info.tag && info.tag !== a.tag.toUpperCase()) {
+      throw new StaleHandleError(target, `element changed from <${a.tag}> to <${info.tag}>`);
+    }
+    if (a.tag === 'A') {
+      const expRaw = (a.href || '').trim();
+      const liveAttr = (info.hrefAttr || '').trim();
+      const liveProp = (info.hrefProp || '').trim();
+      if (expRaw || liveAttr) {
+        const expUrl = normalizeLiveHref(expRaw, world.url || '');
+        const liveUrl = normalizeLiveHref(liveAttr || liveProp, world.url || '');
+        if (liveAttr !== expRaw && liveProp !== expRaw && liveUrl !== expUrl) {
+          throw new StaleHandleError(target, 'link destination changed since observation');
+        }
+      }
+    }
+    const storedAria = ariaLabelAttrs.get(a) ?? '';
+    const liveAria = (info.ariaLabel || '').trim();
+    if (storedAria !== liveAria) {
+      throw new StaleHandleError(target, 'element aria-label changed since observation');
+    }
+    const storedFormAction = formActionAttrs.get(a);
+    if (storedFormAction !== undefined || info.hasFormActionAttr) {
+      const expFa = (storedFormAction ?? '').trim();
+      const liveFa = (info.formAction || '').trim();
+      if (expFa !== liveFa) {
+        const expFaUrl = expFa ? normalizeLiveHref(expFa, world.url || '') : '';
+        const liveFaUrl = liveFa ? normalizeLiveHref(liveFa, world.url || '') : '';
+        if (expFaUrl !== liveFaUrl) {
+          throw new StaleHandleError(target, 'form action changed since observation');
+        }
+      }
+    }
+    if (a.tag === 'INPUT' || a.isNativeInput) {
+      const expType = (a.inputType || 'text').toLowerCase();
+      if (info.inputType && info.inputType !== expType) {
+        throw new StaleHandleError(target, `input type changed from "${expType}" to "${info.inputType}"`);
+      }
+      const expName = (a.domName || '').trim();
+      const liveName = (info.domName || '').trim();
+      if (expName !== liveName) {
+        throw new StaleHandleError(target, 'input name changed since observation');
+      }
+      if ((expType === 'submit' || expType === 'button' || expType === 'reset') && a.texte.trim()) {
+        const expVal = a.texte.replace(/\s+/g, ' ').trim().toLowerCase();
+        const liveVal = (info.inputVal || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (liveVal !== expVal) {
+          throw new StaleHandleError(target, 'button value changed since observation');
+        }
+      }
+    } else if (a.isNativeSelect || a.tag === 'TEXTAREA') {
+      const expName = (a.domName || '').trim();
+      const liveName = (info.domName || '').trim();
+      if (expName !== liveName) {
+        throw new StaleHandleError(target, 'field name changed since observation');
+      }
+    }
+    if (
+      (a.isNativeInput || a.isNativeSelect || a.tag === 'TEXTAREA') &&
+      !storedAria &&
+      (a.externalLabelBids?.length || info.hasDomLabel)
+    ) {
+      const expLbl = normalizeLabel(world.labelOf(node.idx));
+      const liveLbl = normalizeLabel(info.labelText || '');
+      if ((expLbl || liveLbl) && expLbl !== liveLbl) {
+        throw new StaleHandleError(target, 'field label changed since observation');
+      }
+    }
+    if (
+      a.tag !== 'INPUT' &&
+      !a.ariaLabelOnly &&
+      !a.isEditable &&
+      !a.isNativeInput &&
+      !a.isNativeSelect &&
+      !a.isNativeCheckRadio &&
+      a.texte.trim().length > 0 &&
+      typeof info.visibleText === 'string'
+    ) {
+      const foldText = (s: string) =>
+        normalizePunctuation(sanitizePerceptualText(s).clean.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim());
+      const exp = foldText(a.texte);
+      const live = foldText(info.visibleText);
+      if (live !== exp) {
+        throw new StaleHandleError(target, 'element text changed since observation');
+      }
+    }
+  } finally {
+    if (objectId) void send('Runtime.releaseObject', { objectId }, 600).catch(() => {});
+  }
+}
 
 /** Résout un `@id`, un entier, un libellé sémantique ou une icône 256-D dans `CycladeWorld`. */
 export function resolveWorldNode(

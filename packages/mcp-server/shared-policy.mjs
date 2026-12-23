@@ -412,6 +412,285 @@ export function loadTrustedPublicKeysFromSpec(spec, opts = {}) {
   return keys;
 }
 
+/**
+ * Per-session element-bound monotonic `@handle` registry for MCP views.
+ * Guarantees that an older/retired `@N` handle can NEVER silently resolve to a different element
+ * across navigations, DOM swaps, reorders, modal occlusions, or in-place label/href/Commit-Gate mutations.
+ */
+export function createMcpHandleRegistry({ evaluateCommitGuard } = {}) {
+  let nextHandle = 1;
+  let activeWorld = null;
+  let idxToHandle = new Map();
+  let handleToIdx = new Map();
+  let identityToHandle = new Map();
+  let handleMeta = new Map();
+
+  function buildSig(world, nd) {
+    const a = nd?.atom;
+    const docKey = world?.retina?.documentKey || (world?.url ? `${world.url}#${world.timestampMs || 0}` : '');
+    const navEpoch = typeof world?.retina?.navigationEpoch === 'number' ? world.retina.navigationEpoch : -1;
+    const backendId = typeof a?.backendId === 'number' ? a.backendId : -1;
+    const frameSessionId = String(a?.frameSessionId || '');
+    const frameId = String(a?.frameId || '');
+    const key = backendId > 0 && docKey ? `${docKey}|${frameSessionId}|${frameId}|${backendId}` : '';
+    const label = typeof world?.labelOf === 'function' ? String(world.labelOf(nd.idx) || '').trim() : '';
+    const texte = String(a?.texte || '').trim();
+    const href = String(a?.href || '').trim();
+    const tag = String(a?.tag || '');
+    const inputType = String(a?.inputType || '');
+    const roleAttr = String(a?.roleAttr || '');
+    const iconConcept = String(nd?.iconConcept || '');
+    let commitReason = '';
+    if (typeof evaluateCommitGuard === 'function' && world && nd) {
+      try {
+        const v = evaluateCommitGuard(world, nd);
+        if (v?.requiresConfirmation) commitReason = String(v.reason || 'COMMIT');
+      } catch {}
+    }
+    return {
+      key,
+      docKey,
+      navEpoch,
+      backendId,
+      frameSessionId,
+      frameId,
+      tag,
+      label,
+      texte,
+      href,
+      inputType,
+      roleAttr,
+      iconConcept,
+      commitReason,
+    };
+  }
+
+  function sameSig(prev, cur) {
+    return Boolean(
+      prev &&
+        cur &&
+        prev.key &&
+        prev.key === cur.key &&
+        prev.docKey === cur.docKey &&
+        prev.navEpoch === cur.navEpoch &&
+        prev.tag === cur.tag &&
+        prev.label === cur.label &&
+        prev.texte === cur.texte &&
+        prev.href === cur.href &&
+        prev.inputType === cur.inputType &&
+        prev.roleAttr === cur.roleAttr &&
+        prev.iconConcept === cur.iconConcept &&
+        prev.commitReason === cur.commitReason,
+    );
+  }
+
+  const ENGINE_DELTA_HEADER_RE = /^# Δ t-1→t:/;
+  // Quote-aware control bracket regex so a literal `]` or `[@1` inside `"..."` label strings
+  // never closes the outer bracket early or forges a second handle token.
+  const CONTROL_BRACKET_RE = /\[@(\d+)((?:"(?:[^"\\]|\\.)*"|[^\]"])*)\]/g;
+
+  function splitControlFlagsTail(body) {
+    // Only inspect trailing flags AFTER the last unescaped quote so `| disabled ← @1` inside a quoted label is never matched.
+    let inQuote = false;
+    let esc = false;
+    let lastQuoteEnd = 0;
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (ch === '\\' && inQuote) {
+        esc = true;
+        continue;
+      }
+      if (ch === '"') {
+        inQuote = !inQuote;
+        if (!inQuote) lastQuoteEnd = i + 1;
+      }
+    }
+    return { head: body.slice(0, lastQuoteEnd), tail: body.slice(lastQuoteEnd) };
+  }
+
+  function collectReferencedIndices(text) {
+    const ordered = [];
+    const seen = new Set();
+    const add = (raw) => {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n >= 0 && !seen.has(n)) {
+        seen.add(n);
+        ordered.push(n);
+      }
+    };
+    for (const line of text.split('\n')) {
+      for (const m of line.matchAll(CONTROL_BRACKET_RE)) {
+        add(m[1]);
+        const { tail } = splitControlFlagsTail(m[2] || '');
+        const dm = /\| disabled ← ((?:@\d+,?)+)(?=\s*(?:\||$))/.exec(tail);
+        if (dm) {
+          for (const u of dm[1].matchAll(/@(\d+)/g)) add(u[1]);
+        }
+      }
+      if (ENGINE_DELTA_HEADER_RE.test(line)) {
+        for (const m of line.matchAll(/@(\d+)(?=:(?:possible_)?[A-Z])/g)) add(m[1]);
+      }
+    }
+    return ordered;
+  }
+
+  function rewriteViewHandles(text, map) {
+    return text
+      .split('\n')
+      .map((line) => {
+        let out = line.replace(CONTROL_BRACKET_RE, (full, id, body) => {
+          const hid = map.get(Number(id));
+          const { head, tail } = splitControlFlagsTail(body || '');
+          const mappedTail = tail.replace(/(\| disabled ← )((?:@\d+,?)+)(?=\s*(?:\||$))/, (_f, pre, list) => {
+            const mappedList = list.replace(/@(\d+)/g, (tok, uid) => {
+              const uhid = map.get(Number(uid));
+              return uhid !== undefined ? `@${uhid}` : tok;
+            });
+            return pre + mappedList;
+          });
+          return hid !== undefined ? `[@${hid}${head}${mappedTail}]` : full;
+        });
+        if (ENGINE_DELTA_HEADER_RE.test(out)) {
+          out = out.replace(/@(\d+)(?=:(?:possible_)?[A-Z])/g, (full, id) => {
+            const hid = map.get(Number(id));
+            return hid !== undefined ? `@${hid}` : full;
+          });
+        }
+        return out;
+      })
+      .join('\n');
+  }
+
+  function assignForIndices(world, indices, reuseActiveWorld, { requireInViewport = true } = {}) {
+    const nextIdx = reuseActiveWorld ? new Map(idxToHandle) : new Map();
+    const nextH2I = reuseActiveWorld ? new Map(handleToIdx) : new Map();
+    const nextId2H = reuseActiveWorld ? new Map(identityToHandle) : new Map();
+    const nextMeta = reuseActiveWorld ? new Map(handleMeta) : new Map();
+    for (const idx of indices) {
+      if (idx < 0 || !Array.isArray(world?.nodes) || idx >= world.nodes.length) continue;
+      if (nextIdx.has(idx)) continue;
+      const nd = world.nodes[idx];
+      if (!nd?.atom) continue;
+      if (nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.scrollClippedOut) continue;
+      if (requireInViewport && nd.atom.inViewport === false) continue;
+      const sig = buildSig(world, nd);
+      const prev = sig.key ? identityToHandle.get(sig.key) : undefined;
+      const hid = sameSig(prev, sig) && !nextH2I.has(prev.handleId) ? prev.handleId : nextHandle++;
+      nextIdx.set(idx, hid);
+      nextH2I.set(hid, idx);
+      nextMeta.set(hid, sig);
+      if (sig.key) nextId2H.set(sig.key, { ...sig, handleId: hid });
+    }
+    activeWorld = world;
+    idxToHandle = nextIdx;
+    handleToIdx = nextH2I;
+    identityToHandle = nextId2H;
+    handleMeta = nextMeta;
+    return idxToHandle;
+  }
+
+  return {
+    presentView(world, text) {
+      if (!world || typeof text !== 'string') return text || '';
+      const refs = collectReferencedIndices(text);
+      const map = assignForIndices(world, refs, world === activeWorld, { requireInViewport: true });
+      return rewriteViewHandles(text, map);
+    },
+    syncUnchangedView(world) {
+      if (!world || !Array.isArray(world.nodes)) return;
+      if (world === activeWorld) return;
+      const nextIdx = new Map();
+      const nextH2I = new Map();
+      const nextId2H = new Map();
+      const nextMeta = new Map();
+      for (const nd of world.nodes) {
+        if (!nd?.atom || nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.scrollClippedOut || nd.atom.inViewport === false) continue;
+        const sig = buildSig(world, nd);
+        if (!sig.key) continue;
+        const prev = identityToHandle.get(sig.key);
+        if (sameSig(prev, sig) && !nextH2I.has(prev.handleId)) {
+          nextIdx.set(nd.idx, prev.handleId);
+          nextH2I.set(prev.handleId, nd.idx);
+          nextMeta.set(prev.handleId, sig);
+          nextId2H.set(sig.key, { ...sig, handleId: prev.handleId });
+        }
+      }
+      activeWorld = world;
+      idxToHandle = nextIdx;
+      handleToIdx = nextH2I;
+      identityToHandle = nextId2H;
+      handleMeta = nextMeta;
+    },
+    registerCandidates(world, nodeIndices) {
+      if (!world) {
+        this.invalidateAll();
+        return new Map();
+      }
+      const clean = (Array.isArray(nodeIndices) ? nodeIndices : []).filter((n) => Number.isInteger(n) && n >= 0);
+      return assignForIndices(world, clean, false, { requireInViewport: false });
+    },
+    invalidateAll() {
+      activeWorld = null;
+      idxToHandle = new Map();
+      handleToIdx = new Map();
+      identityToHandle = new Map();
+      handleMeta = new Map();
+    },
+    formatActiveHandle(idx) {
+      const hid = idxToHandle.get(idx);
+      return hid !== undefined ? `@${hid}` : `@${idx}`;
+    },
+    resolveHandle(rawTarget, currentWorld, currentNavEpoch) {
+      const m = typeof rawTarget === 'string' ? /^@(\d+)$/.exec(rawTarget.trim()) : null;
+      if (!m) return { isHandle: false, target: rawTarget };
+      const hid = Number(m[1]);
+      if (!currentWorld) {
+        return { isHandle: true, stale: true, handleId: hid, reason: 'no active page observation' };
+      }
+      if (
+        typeof currentNavEpoch === 'number' &&
+        typeof currentWorld.retina?.navigationEpoch === 'number' &&
+        currentWorld.retina.navigationEpoch !== currentNavEpoch
+      ) {
+        return { isHandle: true, stale: true, handleId: hid, reason: 'the page navigated since this handle was issued' };
+      }
+      if (currentWorld === activeWorld) {
+        const idx = handleToIdx.get(hid);
+        if (idx === undefined) {
+          return {
+            isHandle: true,
+            stale: true,
+            handleId: hid,
+            reason: 'handle belongs to an older view or is not active in the current view',
+          };
+        }
+        return { isHandle: true, stale: false, handleId: hid, nodeIdx: idx, target: `@${idx}` };
+      }
+      const meta = handleMeta.get(hid);
+      if (!meta || !meta.key || !Array.isArray(currentWorld.nodes)) {
+        return { isHandle: true, stale: true, handleId: hid, reason: 'the page view changed since this handle was issued' };
+      }
+      for (const nd of currentWorld.nodes) {
+        if (!nd?.atom || nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.scrollClippedOut) continue;
+        const curSig = buildSig(currentWorld, nd);
+        if (sameSig(meta, curSig)) {
+          return { isHandle: true, stale: false, handleId: hid, nodeIdx: nd.idx, target: `@${nd.idx}` };
+        }
+      }
+      return {
+        isHandle: true,
+        stale: true,
+        handleId: hid,
+        reason: 'the element disappeared or changed since this handle was issued',
+      };
+    },
+  };
+}
+
 export function buildCompactStepsPreview(steps) {
   if (!Array.isArray(steps)) return [];
   return steps.map((st) => {

@@ -518,7 +518,7 @@ export function formatInteractiveToken(
     a.inputType === 'number' &&
     (kind === 'input' || (kind === 'combobox' && a.numberList) || inferred);
   const rawLbl = toolbarGlyphs.has(a) ? '' : (opts.inlineLabel ?? world.labelOf(nd.idx));
-  const lbl = cleanInline(rawLbl, opts.compact ? 96 : 120, opts.taintedValues);
+  const lbl = cleanInline(rawLbl, opts.compact ? 96 : 120, opts.taintedValues).replace(/\[@/g, '[ @');
   const flags: string[] = [];
   const context = opts.context?.get(nd.idx);
   if (context) flags.push(`in=${JSON.stringify(context)}`);
@@ -761,14 +761,16 @@ export function renderNodePiece(
       }
     }
     const maxAltChars = mw < 64 || mh < 48 ? 64 : mw < 140 || mh < 64 ? 120 : 240;
-    const alt = cleanInline(rawAlt, maxAltChars, opts.taintedValues);
+    const alt = cleanInline(rawAlt, maxAltChars, opts.taintedValues).replace(/\[@/g, '[ @');
     if (alt.length >= 1 && !/^(?:logo|icon|avatar|banner|image|photo|thumbnail|spacer|bullet)$/i.test(alt)) {
       return `[${mediaTag}: ${alt}]${deltaTag}`;
     }
     return '';
   }
 
-  const txt = splicedProse.get(nd.idx)?.text ?? cleanInline(a.texte, 800, opts.taintedValues);
+  const txt =
+    splicedProse.get(nd.idx)?.text ??
+    cleanInline(a.texte, 800, opts.taintedValues).replace(/\[@/g, '[ @');
   if (!txt) return '';
 
   const isCodeToken =

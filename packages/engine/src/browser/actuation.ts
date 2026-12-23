@@ -32,7 +32,12 @@ import {
   type RowChangeTarget,
 } from './evidence';
 import { verifyNativeSubmission } from './native-submission';
-import { resolveFocusedTargetLive, revealClippedControlInInnerPane } from './node-resolver';
+import {
+  assertHandleEpochFresh,
+  resolveFocusedTargetLive,
+  revealClippedControlInInnerPane,
+  verifyHandleIdentityLive,
+} from './node-resolver';
 import { finishWithCondition, observeAfterSubmit, settleMountedOverlay } from './observe';
 import type { PageRuntimeHost } from './page-host';
 import { assertSafeNavigationUrlWithDns } from './security';
@@ -87,7 +92,7 @@ export async function dispatchClick(
       'Expected one visible row and one matching control in its named column.',
     );
   }
-  let node = resolved ? resolved.node : host.resolveNode(query, world, clickOpts);
+  let node = resolved ? resolved.node : (assertHandleEpochFresh(host.cdp, query, world), host.resolveNode(query, world, clickOpts));
   if (!node) {
     const revealed = await revealClippedControlInInnerPane(
       host.cdp,
@@ -106,6 +111,9 @@ export async function dispatchClick(
   if (!node) {
     host.notifyDone('click', t0, false, String(query));
     throw new TargetNotFoundError(query, 'click target not found');
+  }
+  if (!resolved) {
+    await verifyHandleIdentityLive(host.cdp, query, world, node);
   }
   const label = world.labelOf(node.idx) || `@${node.idx}`;
   const verdict = evaluateEffectiveCommitGuard(world, node);
@@ -666,11 +674,13 @@ export async function executeScroll(
   let anchorPoint: [number, number] | null = host.lastInteractedPoint;
   let explicitTarget = false;
   if (world && mergedOpts.target !== undefined) {
+    assertHandleEpochFresh(host.cdp, mergedOpts.target, world);
     const matchedNode = host.resolveNode(mergedOpts.target, world, {
       strict: true,
       ...(mergedOpts.region ? { region: mergedOpts.region } : {}),
     });
     if (matchedNode) {
+      await verifyHandleIdentityLive(host.cdp, mergedOpts.target, world, matchedNode);
       const [vx, vy, vww, vhh] = matchedNode.atom.vpRect;
       if (vww > 0 && vhh > 0) {
         anchorPoint = [Math.round(vx + vww * 0.5), Math.round(vy + vhh * 0.5)];
@@ -786,10 +796,12 @@ export async function executeUpload(
     resolvedPaths.push(resolved);
   }
   const world = await host.ensureWorld();
+  assertHandleEpochFresh(host.cdp, target, world);
   const node =
     host.resolveNode(target, world, { fieldsOnly: true, strict: true }) ??
     host.resolveNode(target, world, { strict: true });
   if (!node || node.atom.disabled) throw new TargetNotFoundError(target, 'upload target not available');
+  await verifyHandleIdentityLive(host.cdp, target, world, node);
 
   const fileSessionId = node.atom.frameSessionId ?? null;
   const targetHandle = `@${node.idx}`;
@@ -874,11 +886,13 @@ export async function executeHover(
   const t0 = Date.now();
   await host.guardPolicy('hover', String(target));
   const world = await host.ensureWorld();
+  assertHandleEpochFresh(host.cdp, target, world);
   const node = host.resolveNode(target, world, hoverOpts);
   if (!node) {
     host.notifyDone('hover', t0, false, String(target));
     throw new TargetNotFoundError(target, 'hover target not found');
   }
+  await verifyHandleIdentityLive(host.cdp, target, world, node);
   const label = world.labelOf(node.idx) || `@${node.idx}`;
   const [vx, vy, vw, vh] = node.atom.vpRect;
   const vv = world.visualViewport;

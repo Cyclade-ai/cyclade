@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { openPeekSession, killAllPeekSessionsSync } from './peek-window.mjs';
 import {
   buildCompactStepsPreview,
+  createMcpHandleRegistry,
   formatMcpSsrfGuidance,
   formatSafeDialogMessage,
   formatSafeDownloadDisplayName,
@@ -53,6 +54,7 @@ const {
   validateUntil,
   CommitGateError,
   AmbiguousTargetError,
+  StaleHandleError,
   TargetNotFoundError,
   SsrfBlockedError,
   CausalTraceBuffer,
@@ -530,13 +532,15 @@ function conditionReceipt(res, engine, action, dialogs = []) {
   };
 }
 
-function controlMeta(changes) {
+function controlMeta(changes, formatHandle) {
   return changes.slice(0, 32).map(change => ({
-    handle: `@${change.nodeIdx}`, kind: change.kind, ...(change.reason ? { reason: change.reason } : {}),
+    handle: typeof formatHandle === 'function' ? formatHandle(change.nodeIdx) : `@${change.nodeIdx}`,
+    kind: change.kind,
+    ...(change.reason ? { reason: change.reason } : {}),
   }));
 }
 
-function extractWorldMeta(world, engine) {
+function extractWorldMeta(world, engine, formatHandle) {
   if (!world) return undefined;
   const captureMs = Number(world.captureMs);
   const inferMs = Number(world.inferMs);
@@ -557,11 +561,11 @@ function extractWorldMeta(world, engine) {
       potion_loaded: potionLoaded,
       ...(world.controlChangeSource ? { control_change_source: world.controlChangeSource } : {}),
       ...(world.remountedControlChanges?.length ? {
-        remounted_control_changes: controlMeta(world.remountedControlChanges),
+        remounted_control_changes: controlMeta(world.remountedControlChanges, formatHandle),
         remounted_control_change_count: world.remountedControlChanges.length,
       } : {}),
       ...(world.controlChanges?.length ? {
-        control_changes: controlMeta(world.controlChanges),
+        control_changes: controlMeta(world.controlChanges, formatHandle),
         control_change_count: world.controlChanges.length,
       } : {}),
       ...(typeof signals?.httpStatus === 'number' ? { http_status: signals.httpStatus } : {}),
@@ -1134,6 +1138,16 @@ export function createCycladeMcpController(options = {}) {
   let callMutex = Promise.resolve();
   let reportedBlocks = 0;
   let lastDeliveredFullViewWorld = null;
+  const handleRegistry = createMcpHandleRegistry({ evaluateCommitGuard: evaluateEffectiveCommitGuard });
+  const presentResView = (res) => handleRegistry.presentView(res?.world, formatViewTextWithSignals(res));
+  const worldMetaWithHandles = (world) => extractWorldMeta(world, browser?.engine, (idx) => handleRegistry.formatActiveHandle(idx));
+  const resolveMcpTarget = (rawTarget, pg) => {
+    const resolved = handleRegistry.resolveHandle(rawTarget, pg?.world, pg?.cdp?.navEpoch);
+    if (resolved.isHandle && resolved.stale) {
+      throw new StaleHandleError(rawTarget, resolved.reason);
+    }
+    return resolved.target;
+  };
   const lifetime = new AbortController();
   let activeCallSignal = null;
   const cancelled = () => disposed || activeCallSignal?.aborted;
@@ -1944,26 +1958,27 @@ export function createCycladeMcpController(options = {}) {
 
           if (typeof args.handle === 'string' && args.handle.trim()) {
             const rawHandle = args.handle.trim().replace(/^@/, '');
-            const nodeIdx = /^\d+$/.test(rawHandle) ? Number.parseInt(rawHandle, 10) : -1;
             if (!page?.world) {
               return {
                 isError: true,
                 content: [{ type: 'text', text: 'ERROR (webmcp_heal): no active page view to resolve `handle`. Run webmcp_run or observe() first, or pass explicit label/role40 fields.' }],
               };
             }
-            if (nodeIdx < 0 || nodeIdx >= page.world.nodes.length) {
-              return {
-                isError: true,
-                content: [{ type: 'text', text: `ERROR (webmcp_heal): handle "@${rawHandle}" is out of range for current viewport (0..${Math.max(0, page.world.nodes.length - 1)}). Call observe() to refresh handles.` }],
-              };
-            }
-            // SECURITY: Fail closed — require a non-empty current page URL confined to the site's origins!
+            // SECURITY: Fail closed — require a non-empty current page URL confined to the site's origins BEFORE handle resolution!
             if (!page.world.url || !isOriginAllowedForSite(page.world.url, siteDoc.origins)) {
               return {
                 isError: true,
                 content: [{ type: 'text', text: `ERROR (webmcp_heal): current page "${page.world.url || '(empty)'}" is outside site "${siteId}" origins [${siteDoc.origins.join(', ')}].` }],
               };
             }
+            const resolvedHeal = handleRegistry.resolveHandle(`@${rawHandle}`, page.world, page.cdp?.navEpoch);
+            if (!/^\d+$/.test(rawHandle) || resolvedHeal.stale || typeof resolvedHeal.nodeIdx !== 'number' || resolvedHeal.nodeIdx < 0 || resolvedHeal.nodeIdx >= page.world.nodes.length) {
+              return {
+                isError: true,
+                content: [{ type: 'text', text: `ERROR (webmcp_heal): [STALE_HANDLE] handle "@${rawHandle}" is stale or not active in the current view (${resolvedHeal.reason || 'out of range'}). Call observe() to refresh handles.` }],
+              };
+            }
+            const nodeIdx = resolvedHeal.nodeIdx;
             const targetNode = await refreshRepairHandle(page, nodeIdx);
             if (cancelled()) return cancellation();
             selected = targetNode.idx;
@@ -1975,7 +1990,7 @@ export function createCycladeMcpController(options = {}) {
                   isError: true,
                   content: [{
                     type: 'text',
-                    text: `[COMMIT_GATE_BLOCKED] Refused to re-anchor non-commit step "${patchKey}" onto Commit Gate target "@${nodeIdx}" (${guard.reason}).`,
+                    text: `[COMMIT_GATE_BLOCKED] Refused to re-anchor non-commit step "${patchKey}" onto Commit Gate target "@${rawHandle}" (${guard.reason}).`,
                   }],
                 };
               }
@@ -2293,7 +2308,8 @@ export function createCycladeMcpController(options = {}) {
           if (cancelled()) return cancellation();
           // SECURITY: strictly ignore any LLM-supplied `args.confirm_commit`; use host policy ONLY!
           const effectiveCommit = allowCommit || (allowCommitLocalhost && isLoopbackUrl(pg.world?.url || ''));
-          res = await pg.click(args.target, {
+          const clickTarget = rowChange ? args.target : resolveMcpTarget(args.target, pg);
+          res = await pg.click(clickTarget, {
             confirmCommit: effectiveCommit, strict: true, signal: activeCallSignal,
           });
           if (res.blocked === 'disabled') {
@@ -2308,11 +2324,20 @@ export function createCycladeMcpController(options = {}) {
               if (disabledDlgPrefix) errRec.content[0].text = disabledDlgPrefix + errRec.content[0].text;
               return errRec;
             }
-            const hint = res.unlockedBy?.length ? ` (unlocked by ${res.unlockedBy.join(', ')})` : '';
-            const meta = extractWorldMeta(res.world, browser?.engine);
+            const disabledViewText = presentResView(res);
+            const clickedIdx = Number(String(res.clicked || '').replace(/^@/, ''));
+            const shownClicked = Number.isInteger(clickedIdx) ? handleRegistry.formatActiveHandle(clickedIdx) : res.clicked;
+            const shownUnlockers = Array.isArray(res.unlockedBy)
+              ? res.unlockedBy.map((u) => {
+                  const ui = Number(String(u).replace(/^@/, ''));
+                  return Number.isInteger(ui) ? handleRegistry.formatActiveHandle(ui) : u;
+                })
+              : [];
+            const hint = shownUnlockers.length ? ` (unlocked by ${shownUnlockers.join(', ')})` : '';
+            const meta = worldMetaWithHandles(res.world);
             return {
               isError: true,
-              content: [{ type: 'text', text: `${disabledDlgPrefix}[BLOCKED: ${res.clicked} "${res.label}" is disabled${hint}]\n\n${formatViewTextWithSignals(res)}` }],
+              content: [{ type: 'text', text: `${disabledDlgPrefix}[BLOCKED: ${shownClicked} "${res.label}" is disabled${hint}]\n\n${disabledViewText}` }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
@@ -2330,7 +2355,8 @@ export function createCycladeMcpController(options = {}) {
           if (clickDialogs.length > 0) res = { ...res, _dialogs: clickDialogs };
           if (clickDownloads.length > 0) res = { ...res, _downloads: clickDownloads };
           if (res.copiedText && args.until === undefined) {
-            const meta = extractWorldMeta(res.world, browser?.engine);
+            const viewOut = presentResView(res);
+            const meta = worldMetaWithHandles(res.world);
             const dlgLine = formatDialogSummary(clickDialogs, {
               taintedSecrets: typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined,
             });
@@ -2339,7 +2365,7 @@ export function createCycladeMcpController(options = {}) {
             const dlgPrefix = preLines.length ? `${preLines.join('\n')}\n` : '';
             return {
               isError: false,
-              content: [{ type: 'text', text: `${dlgPrefix}# copied_to_clipboard: ${JSON.stringify(res.copiedText)}\n\n${formatViewTextWithSignals(res)}` }],
+              content: [{ type: 'text', text: `${dlgPrefix}# copied_to_clipboard: ${JSON.stringify(res.copiedText)}\n\n${viewOut}` }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
@@ -2430,13 +2456,13 @@ export function createCycladeMcpController(options = {}) {
           }
           if (typeof args.text !== 'string') throw new Error('type requires text. Use an empty string to clear a field.');
           if (args.submit !== undefined && typeof args.submit !== 'boolean') throw new Error('submit must be a boolean.');
-          res = await pg.type(args.target, args.text, { submit: args.submit === true, strict: true });
+          res = await pg.type(resolveMcpTarget(args.target, pg), args.text, { submit: args.submit === true, strict: true });
         } else if (name === 'select') {
           if (typeof args.option !== 'string' || !args.option.trim()) throw new Error('select requires a non-empty option.');
-          res = await pg.select(args.target, args.option, { strict: true });
+          res = await pg.select(resolveMcpTarget(args.target, pg), args.option, { strict: true });
         } else if (name === 'toggle') {
           if (args.checked !== undefined && typeof args.checked !== 'boolean') throw new Error('checked must be a boolean.');
-          res = await pg.toggle(args.target, args.checked, { strict: true });
+          res = await pg.toggle(resolveMcpTarget(args.target, pg), args.checked, { strict: true });
         } else if (name === 'press') {
           if (typeof args.key !== 'string' || (!args.key.trim() && args.key !== ' ')) throw new Error('press requires a key.');
           res = await pg.press(args.key);
@@ -2450,7 +2476,7 @@ export function createCycladeMcpController(options = {}) {
           const toY = typeof args.to_y === 'number' && Number.isFinite(args.to_y) ? args.to_y : undefined;
           const pages = typeof args.pages === 'number' && Number.isFinite(args.pages) ? Math.min(3, Math.max(0.5, args.pages)) : undefined;
           const amountPx = pages !== undefined ? Math.round((pg.world?.viewport.height ?? 800) * 0.85 * pages) : undefined;
-          const scrollTarget = typeof args.target === 'string' && args.target.trim() ? args.target.trim() : undefined;
+          const scrollTarget = typeof args.target === 'string' && args.target.trim() ? resolveMcpTarget(args.target.trim(), pg) : undefined;
           res = scrollTarget
             ? await pg.scroll(args.direction || 'down', amountPx, toY, { target: scrollTarget })
             : await pg.scroll(args.direction || 'down', amountPx, toY);
@@ -2497,7 +2523,6 @@ export function createCycladeMcpController(options = {}) {
             taintedSecrets: typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined,
           });
           const findDlgPrefix = findDlgLine ? `${findDlgLine}\n` : '';
-          const meta = extractWorldMeta(found.world, browser?.engine);
           const safeQuery = redactTaintedText(found.query, pg.getTaintedSecrets());
           if (found.totalMatches === 0) {
             lastFindState = null;
@@ -2510,13 +2535,16 @@ export function createCycladeMcpController(options = {}) {
             const msg = found.occludedByOverlay
               ? `# find ${JSON.stringify(safeQuery)}: 0 visible matches — an active overlay/modal is occluding ${found.occludedCount || 'background'} page elements. Dismiss the overlay first, then inspect or search again.`
               : `# find ${JSON.stringify(safeQuery)}: 0 visible matches on this page (${changed ? 'view updated' : 'current view unchanged'} — try a shorter keyword, scroll, or navigate).${scrollRevealHint}`;
+            const findView = changed ? presentResView(found) : '';
+            const meta = worldMetaWithHandles(found.world);
             return {
               isError: false,
-              content: [{ type: 'text', text: findDlgPrefix + (changed ? msg + '\n\n' + formatViewTextWithSignals(found) : msg) }],
+              content: [{ type: 'text', text: findDlgPrefix + (changed ? msg + '\n\n' + findView : msg) }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
           if (!found.currentMatch) {
+            const meta = worldMetaWithHandles(found.world);
             return {
               isError: true,
               content: [{ type: 'text', text: findDlgPrefix + '# find: Only ' + found.totalMatches + ' matches. Choose an occurrence starting at 1.' }],
@@ -2531,9 +2559,11 @@ export function createCycladeMcpController(options = {}) {
           const more = found.totalMatches > 6 ? ` (+${found.totalMatches - 6} more)` : '';
           const ovHint = found.world.blockingOverlay ? ' — blocking overlay open, dismiss it to interact with occluded content' : '';
           const summary = `# find ${JSON.stringify(safeQuery)}: ${found.totalMatches} matches (${preview}${more}) — showing #${found.currentMatch}${ovHint}`;
+          const foundView = presentResView(found);
+          const meta = worldMetaWithHandles(found.world);
           return {
             isError: false,
-            content: [{ type: 'text', text: `${findDlgPrefix}${summary}\n\n${formatViewTextWithSignals(found)}` }],
+            content: [{ type: 'text', text: `${findDlgPrefix}${summary}\n\n${foundView}` }],
             ...(meta ? { _meta: meta } : {}),
           };
         } else if (name === 'back') {
@@ -2872,6 +2902,7 @@ export function createCycladeMcpController(options = {}) {
               : text;
           const meta = extractWorldMeta(pg.world, browser?.engine);
           if (runRes.status === 'commit_gate_blocked' || runRes.status === 'commit_gate') {
+            handleRegistry.invalidateAll();
             const detail = runRes.commitGate?.message || runRes.gate?.summary || 'Irreversible action blocked by host Commit Gate';
             return {
               isError: true,
@@ -2902,6 +2933,24 @@ export function createCycladeMcpController(options = {}) {
                 anchor: summarizeAnchorForInspect(runRes.healRequest.anchor),
               };
             }
+            const rawCands = Array.isArray(runRes.healRequest?.topCandidates) ? runRes.healRequest.topCandidates : [];
+            const parseCandIdx = (c) => {
+              if (Number.isInteger(c?.nodeIdx) && c.nodeIdx >= 0) return c.nodeIdx;
+              const hm = typeof c?.handle === 'string' ? /^@(\d+)$/.exec(c.handle.trim()) : null;
+              return hm ? Number(hm[1]) : -1;
+            };
+            const candIndices = rawCands.map(parseCandIdx).filter((n) => n >= 0);
+            const candMap = handleRegistry.registerCandidates(pg.world, candIndices);
+            if (enriched.healRequest && rawCands.length > 0) {
+              enriched.healRequest = {
+                ...enriched.healRequest,
+                topCandidates: rawCands.map((c) => {
+                  const idx = parseCandIdx(c);
+                  const hid = idx >= 0 ? candMap.get(idx) : undefined;
+                  return hid !== undefined ? { ...c, handle: `@${hid}` } : c;
+                }),
+              };
+            }
             const pk = runRes.healRequest?.patchKey || '';
             const failedTarget = pk && registered && webMcpPatchTarget(registered.doc, pk);
             if (failedTarget) {
@@ -2928,12 +2977,17 @@ export function createCycladeMcpController(options = {}) {
               enriched.nextStep = 'Anchor unresolved. Inspect the current page and check the intended action before repairing.';
             }
           } else if (runRes.status === 'needs_login') {
+            handleRegistry.invalidateAll();
             enriched.nextStep = 'Session authentication required (LOGIN_WALL). Ask the user to sign in via host Peek window or --cdp-endpoint profile, then retry.';
           } else if (pg.world?.pageSignals?.antiBot?.blocked) {
+            handleRegistry.invalidateAll();
             enriched.antiBot = pg.world.pageSignals.antiBot;
             enriched.nextStep = 'Anti-bot/access restriction detected on target page. Do not retry blindly; inform the user.';
           } else if (runRes.ok && Array.isArray(runRes.warnings) && runRes.warnings.length > 0) {
+            handleRegistry.invalidateAll();
             enriched.nextStep = 'Replay returned warnings (possible empty or noisy extraction). Verify outputs before relying on them; refine with webmcp_compile extract_roles/extract_filters or webmcp_inspect.';
+          } else {
+            handleRegistry.invalidateAll();
           }
           return {
             isError: !runRes.ok && runRes.status === 'error',
@@ -3038,6 +3092,8 @@ export function createCycladeMcpController(options = {}) {
         }
         if (res?._noVisibleChange && !failed && !res?.until && !prefix && !actionView) {
           lastDeliveredFullViewWorld = res?.world || null;
+          handleRegistry.syncUnchangedView(res?.world);
+          const noOpMeta = worldMetaWithHandles(res?.world);
           return {
             isError: false,
             content: [
@@ -3046,7 +3102,7 @@ export function createCycladeMcpController(options = {}) {
                 text: '# action: no visible change after click (dispatched; view unchanged — normal for stateful keys/operators like +, otherwise verify target or check Apply/panel).',
               },
             ],
-            ...(meta ? { _meta: meta } : {}),
+            ...(noOpMeta ? { _meta: noOpMeta } : {}),
           };
         }
         const hasCustomProjection = Boolean(
@@ -3055,10 +3111,17 @@ export function createCycladeMcpController(options = {}) {
         );
         lastDeliveredFullViewWorld =
           !failed && !hasCustomProjection && !res?.until && res?.world ? res.world : null;
+        const presentedView = presentResView(res);
+        const finalMeta = worldMetaWithHandles(res?.world);
+        if (res?.until && finalMeta?.cyclade) {
+          finalMeta.cyclade.until_status = res.until.status;
+          finalMeta.cyclade.until_reads = res.until.reads;
+          finalMeta.cyclade.until_ms = res.until.elapsedMs;
+        }
         return {
           isError: failed,
-          content: [{ type: 'text', text: prefix + formatViewTextWithSignals(res) }],
-          ...(meta ? { _meta: meta } : {}),
+          content: [{ type: 'text', text: prefix + presentedView }],
+          ...(finalMeta ? { _meta: finalMeta } : {}),
         };
       } catch (err) {
         const errDialogs = collectPageDialogs(pg, page);
@@ -3071,7 +3134,7 @@ export function createCycladeMcpController(options = {}) {
             errDlgPrefix + '[SUBMISSION_CHANGED] Could not verify the current control. Stop and observe again. Earlier input may have reached the page.' }] };
         }
         if (err instanceof CommitGateError) {
-          const curView = pg?.view1d?.text || '';
+          const curView = pg?.view1d?.text ? handleRegistry.presentView(pg?.world, pg.view1d.text) : '';
           const meta = extractWorldMeta(pg?.world, browser?.engine);
           const targetLabel = err.target || String(args.target || '');
           const reason = err.verdict?.reason || 'commit_action';
@@ -3097,6 +3160,7 @@ export function createCycladeMcpController(options = {}) {
         }
         if (cancelled()) return cancellation();
         const ambiguous = AmbiguousTargetError && err instanceof AmbiguousTargetError;
+        const staleHandle = (StaleHandleError && err instanceof StaleHandleError) || err?.code === 'STALE_HANDLE';
         if (['ROW_MISSING', 'ROW_AMBIGUOUS', 'ROW_CHANGED', 'ROW_PRECONDITION', 'ROW_UNVERIFIED', 'ROW_BUSY'].includes(err?.code)) {
           const errRec = receiptError(err.code);
           if (errDlgPrefix) errRec.content[0].text = errDlgPrefix + errRec.content[0].text;
@@ -3105,12 +3169,32 @@ export function createCycladeMcpController(options = {}) {
         if (receipt) {
           const errRec =
             readCells && err instanceof TypeError ? receiptError('INVALID_CELL_QUERY')
+            : staleHandle ? receiptError('STALE_HANDLE')
             : ambiguous ? receiptError('AMBIGUOUS_TARGET')
             : TargetNotFoundError && err instanceof TargetNotFoundError ? receiptError('TARGET_NOT_FOUND')
             : SsrfBlockedError && err instanceof SsrfBlockedError ? receiptError('NAVIGATION_BLOCKED')
             : receiptError('ACTION_UNVERIFIED');
           if (errDlgPrefix) errRec.content[0].text = errDlgPrefix + errRec.content[0].text;
           return errRec;
+        }
+        if (staleHandle) {
+          const fresh = await pg?.observe().catch(() => null);
+          const postErrDlg = formatDialogSummary([...errDialogs, ...collectPageDialogs(pg, page)], {
+            taintedSecrets: errTainted,
+          });
+          const postErrDlgPrefix = postErrDlg ? `${postErrDlg}\n` : '';
+          if (cancelled()) return cancellation();
+          const refreshedView = fresh ? presentResView(fresh) : '';
+          const meta = worldMetaWithHandles(fresh?.world);
+          if (meta?.cyclade) meta.cyclade.recovery_view = true;
+          const staleText = fresh
+            ? `[STALE_HANDLE] ${err.message} No action was sent. Use a current @handle from the refreshed view below.\n\n${refreshedView}`
+            : `[STALE_HANDLE] ${err.message} No action was sent. Call observe() to get current handles.`;
+          return {
+            isError: true,
+            content: [{ type: 'text', text: postErrDlgPrefix + scrubErr(staleText) }],
+            ...(meta ? { _meta: meta } : {}),
+          };
         }
         if (ambiguous || (TargetNotFoundError && err instanceof TargetNotFoundError)) {
           // Repaint once. Reusing the error's handles after a DOM remount could select a different row.
@@ -3122,11 +3206,15 @@ export function createCycladeMcpController(options = {}) {
           });
           const postErrDlgPrefix = postErrDlg ? `${postErrDlg}\n` : '';
           if (cancelled()) return cancellation();
-          const meta = extractWorldMeta(fresh?.world, browser?.engine);
+          const recoveryView = fresh
+            ? (ambiguous
+                ? handleRegistry.presentView(fresh.world, formatTargetChoices(pg, fresh, err.target, name))
+                : presentResView(fresh))
+            : '';
+          const meta = worldMetaWithHandles(fresh?.world);
           if (meta?.cyclade) meta.cyclade.recovery_view = true;
           const hint = fresh
-            ? ' Use this refreshed view. Choose a handle by context or find off-screen text.\n\n' +
-              (ambiguous ? formatTargetChoices(pg, fresh, err.target, name) : formatViewTextWithSignals(fresh))
+            ? ' Use this refreshed view. Choose a handle by context or find off-screen text.\n\n' + recoveryView
             : ' Could not refresh. Observe before choosing a handle.';
           return {
             isError: true, content: [{ type: 'text', text: postErrDlgPrefix + scrubErr(why + hint) }],

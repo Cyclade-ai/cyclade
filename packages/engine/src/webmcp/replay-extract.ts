@@ -44,9 +44,15 @@ function parseExtractedValue(raw: unknown, parseAs?: 'string' | 'number' | 'bool
   if (parseAs === 'number') {
     return parseStrictLocalizedNumber(raw);
   }
-  if (parseAs === 'boolean') return Boolean(raw);
+  if (parseAs === 'boolean') {
+    if (raw === undefined || raw === null || raw === '') return null;
+    return Boolean(raw);
+  }
   if (parseAs === 'array') return Array.isArray(raw) ? raw : raw != null && raw !== '' ? [raw] : [];
-  if (parseAs === 'object') return typeof raw === 'object' && raw !== null ? raw : { value: raw };
+  if (parseAs === 'object') {
+    if (raw === undefined || raw === null || raw === '') return null;
+    return typeof raw === 'object' ? raw : { value: raw };
+  }
   if (parseAs === 'string') {
     if (typeof raw === 'string') return raw;
     if (raw === null || raw === undefined) return '';
@@ -311,6 +317,140 @@ export function compileOptionalSafeRegex(pattern: string | undefined): RegExp | 
   }
 }
 
+function recoverSingleResultTitleNode(
+  world: CycladeWorld,
+  src: WebMcpExtractSource,
+  extractAttr: string,
+  isArrayMode: boolean,
+  allowedRegions: WebMcpRegionFilter[] | null,
+  excludedRegions: WebMcpRegionFilter[] | null,
+  wantLbl: string,
+  matchesNonRegionFilters: (nd: CycladeNode, t: string, href: string, ignoreTopBarExclusion?: boolean) => boolean,
+): CycladeNode | null {
+  const wantsMainContent = Boolean(
+    allowedRegions && allowedRegions.some((rg) => rg === 'MAIN_CONTENT' || rg === 'MAIN'),
+  );
+  const leftRailExcluded = Boolean(excludedRegions && excludedRegions.includes('LEFT_RAIL'));
+  const visiblePrices = world.nodes.filter((nd) => {
+    const a = nd.atom;
+    if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) return false;
+    if (nd.role40 !== 'PRICE_VALUE') return false;
+    if (nd.region8 === 'TOP_BAR' || nd.region8 === 'BOTTOM_BAR') return false;
+    if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(nd, rg))) return false;
+    if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(nd, rg))) {
+      if (!(wantsMainContent && !leftRailExcluded && nd.region8 === 'LEFT_RAIL')) return false;
+    }
+    return a.texte.trim().length > 0;
+  });
+  const isSinglePriceCluster =
+    visiblePrices.length === 1 ||
+    (visiblePrices.length === 2 &&
+      Math.abs(visiblePrices[0].atom.docRect[1] - visiblePrices[1].atom.docRect[1]) <= 80 &&
+      Math.abs(visiblePrices[0].atom.docRect[0] - visiblePrices[1].atom.docRect[0]) <= 220);
+  if (!isSinglePriceCluster) return null;
+
+  const anchorPrice = visiblePrices[0];
+  const pr = anchorPrice.atom.docRect;
+  const pCx = pr[0] + pr[2] * 0.5;
+  const pCy = pr[1] + pr[3] * 0.5;
+  const sameEntity = world.edges?.sameEntity;
+  let bestCand: CycladeNode | null = null;
+  let bestScore = Infinity;
+
+  for (const cand of world.nodes) {
+    const a = cand.atom;
+    if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) continue;
+    if (a.isNativeButton || a.isNativeInput || a.isNativeSelect) continue;
+    if (
+      cand.role40 === 'PRIMARY_CTA' ||
+      cand.role40 === 'COMMIT_CTA' ||
+      cand.role40 === 'ACTION_BUTTON' ||
+      cand.role40 === 'PRICE_VALUE' ||
+      cand.role40 === 'BREADCRUMB' ||
+      cand.role40 === 'PAGINATION'
+    ) {
+      continue;
+    }
+    const isEligibleLink =
+      a.isNativeLink &&
+      (cand.role40 === 'NAV_LINK' ||
+        cand.role40 === 'INLINE_LINK' ||
+        cand.role40 === 'HEADING_SECTION' ||
+        cand.role40 === 'HEADING_MAIN');
+    const isEligibleHeading =
+      extractAttr !== 'href' &&
+      (cand.role40 === 'HEADING_MAIN' || cand.role40 === 'HEADING_SECTION' || /^H[1-4]$/.test(a.tag));
+    if (!isEligibleLink && !isEligibleHeading) continue;
+    if (cand.region8 === 'BOTTOM_BAR') continue;
+    if (a.zPlane !== anchorPrice.atom.zPlane) continue;
+
+    const t = extractNodePrimaryText(cand, world, src, isArrayMode);
+    const href = (a.href || '').trim();
+    if (!t && extractAttr !== 'href') continue;
+    if (isFakeBarePriceCardLink(cand, t, href)) continue;
+    if (wantLbl && !t.toLowerCase().includes(wantLbl) && !world.labelOf(cand.idx).toLowerCase().includes(wantLbl)) {
+      continue;
+    }
+    if (!matchesNonRegionFilters(cand, t, href, true)) continue;
+
+    const isGraphLinked = Boolean(
+      sameEntity &&
+        (sameEntity.get(cand.idx)?.includes(anchorPrice.idx) ||
+          sameEntity.get(anchorPrice.idx)?.includes(cand.idx)),
+    );
+    const cr = a.docRect;
+    const cCx = cr[0] + cr[2] * 0.5;
+    const cCy = cr[1] + cr[3] * 0.5;
+    const dx = Math.abs(cCx - pCx);
+    const dy = pCy - cCy; // positive when title is above price
+    const hGap = Math.max(0, pr[0] - (cr[0] + cr[2]), cr[0] - (pr[0] + pr[2]));
+    const hOverlap = Math.min(cr[0] + cr[2], pr[0] + pr[2]) - Math.max(cr[0], pr[0]);
+    const tightlyCoLocatedWithPrice =
+      isGraphLinked ||
+      (Math.abs(dy) <= 60 && hGap <= 140) ||
+      (hOverlap > 0 && dy >= -20 && dy <= 72);
+
+    const sameCardBox =
+      a.boiteParente > 0 && a.boiteParente === anchorPrice.atom.boiteParente;
+
+    // Never cross out of `<main>` into header/nav/sidebar chrome (`<header><nav><a href="/cart">Panier</a>`),
+    // regardless of whether Cyclade-1 assigned that nav link to TOP_BAR or LEFT_RAIL.
+    if (anchorPrice.atom.isMainContent && !a.isMainContent) continue;
+
+    // On compact single-result pages near y≈150px, Cyclade-1 can classify the single card link as TOP_BAR
+    // while classifying its adjacent price as MAIN_STAGE. Allow TOP_BAR ONLY for non-NAV_LINK candidates
+    // inside the same parent card container (or sameEntity edge) as the verified MAIN_STAGE price, never
+    // grabbing header/nav links like `/cart` or `/`.
+    if (cand.region8 === 'TOP_BAR') {
+      if (
+        cand.role40 === 'NAV_LINK' ||
+        !(isGraphLinked || (sameCardBox && tightlyCoLocatedWithPrice)) ||
+        href === '/' ||
+        /^https?:\/\/[^/]+\/?$/i.test(href)
+      ) {
+        continue;
+      }
+    } else {
+      if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(cand, rg))) continue;
+      if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(cand, rg))) {
+        if (!(wantsMainContent && !leftRailExcluded && cand.region8 === 'LEFT_RAIL')) continue;
+        if (cand.role40 === 'NAV_LINK' && !isGraphLinked && !sameCardBox) continue;
+      }
+    }
+
+    const maxDx = isEligibleHeading ? 360 : 280;
+    const maxDy = isEligibleHeading ? 320 : 220;
+    if (!isGraphLinked && (dx > maxDx || dy < -100 || dy > maxDy)) continue;
+    const baseDist = isGraphLinked ? 0 : Math.hypot(dx, Math.abs(dy));
+    const score = baseDist + (isEligibleLink ? 0 : 40) + (cand.region8 === 'TOP_BAR' ? 25 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      bestCand = cand;
+    }
+  }
+  return bestCand;
+}
+
 export function runExtractStep(
   step: WebMcpExtractStep,
   world: CycladeWorld,
@@ -321,12 +461,24 @@ export function runExtractStep(
   emptyFields: string[];
   extractWarnings: string[];
   failedRequiredFields: string[];
+  incompleteFields: string[];
 } {
   const out: Record<string, unknown> = {};
   const emptyFields: string[] = [];
   const extractWarnings: string[] = [];
   const failedRequiredFields: string[] = [];
+  const incompleteFields: string[] = [];
   const arrayFieldMeta: Array<{ fieldName: string; length: number; cap: number; isArrayMode: boolean }> = [];
+  const fieldMeta: Array<{
+    fieldName: string;
+    isEmpty: boolean;
+    isArrayMode: boolean;
+    isMetaOnly: boolean;
+    required: boolean | undefined;
+    merge: 'replace' | 'append' | undefined;
+    sources: WebMcpExtractSource[];
+    hasEmptyStructuredText: boolean;
+  }> = [];
 
   for (const [fieldName, spec] of Object.entries(step.fields)) {
     if (FORBIDDEN_PROTO_KEYS.has(fieldName)) continue;
@@ -379,8 +531,18 @@ export function runExtractStep(
         const extractAttr = src.extract ?? 'text';
         const MAX_REGEX_INPUT_CHARS = 4096;
 
-        const matchesNonRegionFilters = (nd: CycladeNode, t: string, href: string): boolean => {
-          if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(nd, rg))) return false;
+        const matchesNonRegionFilters = (
+          nd: CycladeNode,
+          t: string,
+          href: string,
+          ignoreTopBarExclusion = false,
+        ): boolean => {
+          if (
+            excludedRegions &&
+            excludedRegions.some((rg) => !(ignoreTopBarExclusion && rg === 'TOP_BAR') && matchesRegionName(nd, rg))
+          ) {
+            return false;
+          }
           if (minLen > 0 && t.length < minLen) return false;
           const lowerT = t.toLowerCase();
           if (wantTextContains && !lowerT.includes(wantTextContains)) return false;
@@ -483,71 +645,19 @@ export function runExtractStep(
             }
           }
 
-          // Single-result fallback: when CARD_LINK yields 0 matches, recover a NAV_LINK/INLINE_LINK co-located with a unique PRICE_VALUE
+          // Single-result fallback: when CARD_LINK yields 0 matches, recover a co-located link or main-content heading near a unique PRICE_VALUE
           if (rawMatched.length === 0 && src.role40 === 'CARD_LINK') {
-            const visiblePrices = world.nodes.filter((nd) => {
-              const a = nd.atom;
-              if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) return false;
-              if (nd.role40 !== 'PRICE_VALUE') return false;
-              if (nd.region8 === 'TOP_BAR' || nd.region8 === 'BOTTOM_BAR') return false;
-              if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(nd, rg))) return false;
-              if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(nd, rg))) {
-                // Allow LEFT_RAIL single-result price when MAIN_CONTENT requested and LEFT_RAIL not excluded
-                if (!(wantsMainContent && !leftRailExcluded && nd.region8 === 'LEFT_RAIL')) return false;
-              }
-              return a.texte.trim().length > 0;
-            });
-            const isSinglePriceCluster =
-              visiblePrices.length === 1 ||
-              (visiblePrices.length === 2 &&
-                Math.abs(visiblePrices[0].atom.docRect[1] - visiblePrices[1].atom.docRect[1]) <= 80 &&
-                Math.abs(visiblePrices[0].atom.docRect[0] - visiblePrices[1].atom.docRect[0]) <= 220);
-            if (isSinglePriceCluster) {
-              const anchorPrice = visiblePrices[0];
-              const pr = anchorPrice.atom.docRect;
-              const pCx = pr[0] + pr[2] * 0.5;
-              const pCy = pr[1] + pr[3] * 0.5;
-              const sameEntity = world.edges?.sameEntity;
-              let bestLink: CycladeNode | null = null;
-              let bestLinkDist = Infinity;
-              for (const cand of world.nodes) {
-                const a = cand.atom;
-                if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) continue;
-                if (!a.isNativeLink) continue;
-                if (cand.role40 !== 'NAV_LINK' && cand.role40 !== 'INLINE_LINK') continue;
-                if (cand.region8 === 'TOP_BAR' || cand.region8 === 'BOTTOM_BAR') continue;
-                if (a.zPlane !== anchorPrice.atom.zPlane) continue;
-                const t = extractNodePrimaryText(cand, world, src, true);
-                const href = (a.href || '').trim();
-                if (!t && extractAttr !== 'href') continue;
-                if (wantLbl && !t.toLowerCase().includes(wantLbl) && !world.labelOf(cand.idx).toLowerCase().includes(wantLbl)) {
-                  continue;
-                }
-                if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(cand, rg))) continue;
-                if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(cand, rg))) {
-                  if (!(wantsMainContent && !leftRailExcluded && cand.region8 === 'LEFT_RAIL')) continue;
-                }
-                if (!matchesNonRegionFilters(cand, t, href)) continue;
-
-                const isGraphLinked = Boolean(
-                  sameEntity &&
-                    (sameEntity.get(cand.idx)?.includes(anchorPrice.idx) ||
-                      sameEntity.get(anchorPrice.idx)?.includes(cand.idx)),
-                );
-                const cr = a.docRect;
-                const cCx = cr[0] + cr[2] * 0.5;
-                const cCy = cr[1] + cr[3] * 0.5;
-                const dx = Math.abs(cCx - pCx);
-                const dy = pCy - cCy; // positive when link is above price
-                if (!isGraphLinked && (dx > 280 || dy < -100 || dy > 220)) continue;
-                const dist = isGraphLinked ? 0 : Math.hypot(dx, Math.abs(dy));
-                if (dist < bestLinkDist) {
-                  bestLinkDist = dist;
-                  bestLink = cand;
-                }
-              }
-              if (bestLink) rawMatched = [bestLink];
-            }
+            const bestLink = recoverSingleResultTitleNode(
+              world,
+              src,
+              extractAttr,
+              true,
+              allowedRegions,
+              excludedRegions,
+              wantLbl,
+              matchesNonRegionFilters,
+            );
+            if (bestLink) rawMatched = [bestLink];
           }
 
           const targetRoleName = src.role40 || src.roleGroup || '';
@@ -731,6 +841,22 @@ export function runExtractStep(
                 const txt = extractNodePrimaryText(hit, world, src, false);
                 const href = (hit.atom.href || '').trim();
                 val = formatExtractedNode(hit, txt, href);
+              } else if (src.role40 === 'CARD_LINK') {
+                const bestCand = recoverSingleResultTitleNode(
+                  world,
+                  src,
+                  extractAttr,
+                  false,
+                  allowedRegions,
+                  excludedRegions,
+                  wantLbl,
+                  matchesNonRegionFilters,
+                );
+                if (bestCand) {
+                  const txt = extractNodePrimaryText(bestCand, world, src, false);
+                  const href = (bestCand.atom.href || '').trim();
+                  val = formatExtractedNode(bestCand, txt, href);
+                }
               }
             }
           }
@@ -743,11 +869,36 @@ export function runExtractStep(
       }
     }
 
+    const matchedRaw = val !== undefined;
     const parsedVal = parseExtractedValue(val, spec.parseAs);
     out[fieldName] = parsedVal;
     const isEmpty =
-      parsedVal === undefined || parsedVal === null || parsedVal === '' || (Array.isArray(parsedVal) && parsedVal.length === 0);
+      !matchedRaw ||
+      parsedVal === undefined ||
+      parsedVal === null ||
+      parsedVal === '' ||
+      (Array.isArray(parsedVal) && parsedVal.length === 0);
     if (isEmpty) emptyFields.push(fieldName);
+    const hasEmptyStructuredText =
+      Array.isArray(parsedVal) &&
+      parsedVal.some(
+        (it) =>
+          typeof it === 'object' &&
+          it !== null &&
+          Object.prototype.hasOwnProperty.call(it, 'text') &&
+          !String((it as Record<string, unknown>).text || '').trim(),
+      );
+    const isMetaOnly = spec.sources.length > 0 && spec.sources.every((s) => s.kind === 'page_meta');
+    fieldMeta.push({
+      fieldName,
+      isEmpty,
+      isArrayMode: fieldArrayMode,
+      isMetaOnly,
+      required: spec.required,
+      merge: spec.merge,
+      sources: spec.sources,
+      hasEmptyStructuredText,
+    });
     const itemCount = Array.isArray(parsedVal) ? parsedVal.length : isEmpty ? 0 : 1;
     if (Array.isArray(parsedVal)) {
       arrayFieldMeta.push({ fieldName, length: parsedVal.length, cap: fieldCap, isArrayMode: fieldArrayMode });
@@ -757,6 +908,79 @@ export function runExtractStep(
       if (spec.required) failedRequiredFields.push(`${fieldName} (${itemCount} < minItems=${spec.minItems})`);
     } else if (isEmpty && spec.required) {
       failedRequiredFields.push(`${fieldName} (empty)`);
+    }
+  }
+
+  // Fail-closed incomplete extraction detection (honors explicit `required: false` and naturally optional
+  // alert/badge/rating roles as opt-out unless `required: true`):
+  // catches partial multi-field drift (e.g. 4 prices, 0 names), empty scalar product outputs,
+  // structured card/entity records with empty text, and empty CARD_LINK/PRICE_VALUE arrays when sibling items are visible.
+  const OPTIONAL_BY_NATURE_ROLES = new Set([
+    'ALERT_ERROR',
+    'TOAST_NOTIFICATION',
+    'RATING_BADGE',
+    'STATUS_BADGE',
+    'EMPTY_STATE',
+    'BADGE',
+  ]);
+  const isOptionalByNature = (sources: WebMcpExtractSource[]): boolean =>
+    sources.length > 0 &&
+    sources.every(
+      (s) =>
+        s.kind === 'semantic' &&
+        Boolean(
+          (s.role40 && OPTIONAL_BY_NATURE_ROLES.has(s.role40)) ||
+            (s.roleGroup && OPTIONAL_BY_NATURE_ROLES.has(s.roleGroup)),
+        ),
+    );
+  const hasNonEmptyDataField = fieldMeta.some((f) => !f.isMetaOnly && !f.isEmpty);
+  let mainVisiblePriceCount = -1;
+  let mainVisibleCardCount = -1;
+  const countMainVisibleRole = (role: 'PRICE_VALUE' | 'CARD_LINK'): number => {
+    let cnt = 0;
+    for (const nd of world.nodes) {
+      const a = nd.atom;
+      if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) continue;
+      if (nd.region8 === 'TOP_BAR' || nd.region8 === 'BOTTOM_BAR') continue;
+      if (nd.role40 === role && a.texte.trim().length > 0) cnt++;
+    }
+    return cnt;
+  };
+  for (const fm of fieldMeta) {
+    if (fm.required === false || fm.isMetaOnly) continue;
+    if (fm.required !== true && isOptionalByNature(fm.sources)) continue;
+    if (fm.hasEmptyStructuredText) {
+      incompleteFields.push(`${fm.fieldName} (empty text in extracted item)`);
+      continue;
+    }
+    if (!fm.isEmpty) continue;
+    if (fm.merge === 'append') continue;
+    if (hasNonEmptyDataField) {
+      incompleteFields.push(`${fm.fieldName} (empty while sibling field extracted data)`);
+      continue;
+    }
+    if (!fm.isArrayMode) {
+      incompleteFields.push(`${fm.fieldName} (empty scalar)`);
+      continue;
+    }
+    const wantsCardOrHeading = fm.sources.some(
+      (s) =>
+        s.kind === 'semantic' &&
+        (s.role40 === 'CARD_LINK' || s.roleGroup === 'CARD_LINK' || s.role40 === 'HEADING_SECTION'),
+    );
+    const wantsPrice = fm.sources.some(
+      (s) => s.kind === 'semantic' && (s.role40 === 'PRICE_VALUE' || s.roleGroup === 'PRICE_VALUE'),
+    );
+    if (wantsCardOrHeading) {
+      if (mainVisiblePriceCount < 0) mainVisiblePriceCount = countMainVisibleRole('PRICE_VALUE');
+      if (mainVisiblePriceCount > 0) {
+        incompleteFields.push(`${fm.fieldName} (0 matches despite ${mainVisiblePriceCount} visible price(s))`);
+      }
+    } else if (wantsPrice) {
+      if (mainVisibleCardCount < 0) mainVisibleCardCount = countMainVisibleRole('CARD_LINK');
+      if (mainVisibleCardCount > 0) {
+        incompleteFields.push(`${fm.fieldName} (0 matches despite ${mainVisibleCardCount} visible card(s))`);
+      }
     }
   }
 
@@ -801,7 +1025,7 @@ export function runExtractStep(
     }
   }
 
-  return { outputs: out, emptyFields, extractWarnings, failedRequiredFields };
+  return { outputs: out, emptyFields, extractWarnings, failedRequiredFields, incompleteFields };
 }
 
 export function verifyStepExpectation(

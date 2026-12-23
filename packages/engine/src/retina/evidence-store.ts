@@ -71,6 +71,8 @@ export interface AtomEvidence {
   renderedCaption?: RenderedCaptionEvidence;
   /** Strictly internal accessible names (aria-label/title/alt/svg-title/sr-only/aria-labelledby) for Commit Gate & TOCTOU only — NEVER exposed to 1D, model, or errors. */
   guardNameHints?: readonly string[];
+  formActionAttr?: string;
+  ariaLabelAttr?: string;
   /** Backend node ID of the native button/submitter activated by a `<label for>` or wrapping `<label>` (Commit Gate & TOCTOU propagation). */
   labelTargetBackendId?: number;
   /** Painted viewport clip rect after progressive ancestor overflow + self `clip-path: inset()` clamping (for accurate occlusion). */

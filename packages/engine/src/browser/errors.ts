@@ -9,6 +9,7 @@ export type CycladeErrorCode =
   | 'SSRF_BLOCKED'
   | 'NAVIGATION_FAILED'
   | 'TARGET_NOT_FOUND'
+  | 'STALE_HANDLE'
   | 'AMBIGUOUS_TARGET'
   | 'ROW_MISSING'
   | 'ROW_AMBIGUOUS'
@@ -71,6 +72,20 @@ export class TargetNotFoundError extends CycladeError {
       { target: String(target), ...(detail ? { detail } : {}) },
     );
     this.name = 'TargetNotFoundError';
+    this.target = target;
+  }
+}
+
+export class StaleHandleError extends CycladeError {
+  readonly target: string | number;
+
+  constructor(target: string | number, detail?: string) {
+    super(
+      'STALE_HANDLE',
+      `Handle "${String(target)}" is stale${detail ? `: ${detail}` : ''}. Call observe() and use a handle from the latest view.`,
+      { target: String(target), ...(detail ? { detail } : {}) },
+    );
+    this.name = 'StaleHandleError';
     this.target = target;
   }
 }
