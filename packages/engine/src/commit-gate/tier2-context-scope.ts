@@ -1,8 +1,10 @@
 import type { CycladeNode, CycladeWorld } from '../brain/world';
-import { controlGroups, nativeFieldKind, unrenderedFields, type ControlGroup } from '../retina/control-identity';
+import { controlGroups, nativeFieldKind, sensitiveSubmissions, unrenderedFields, type ControlGroup } from '../retina/control-identity';
 import {
+  ACCOUNT_MANAGEMENT_URL_RE,
   CALENDAR_DAY_CELL_RE,
   CALENDAR_MONTH_OR_WEEKDAY_RE,
+  COMMUNICATION_FIELD_META_RE,
   CONSENT_OR_PAY_MODAL_CUE_RE,
   CONTEXTUAL_COMMIT_RE,
   CRITICAL_COMMIT_PROSE_RE,
@@ -10,14 +12,18 @@ import {
   FILTER_OR_GUEST_PICKER_CUE_RE,
   FINANCIAL_INPUT_META_RE,
   FINANCIAL_OR_AUTH_INPUT_META_RE,
+  FORM_COMMUNICATION_SUBMIT_RE,
   FREE_COOKIE_BTN_FORBIDDEN_STEM_RE,
   HARD_SPOOFED_MODAL_PROSE_RE,
   HIGH_RISK_PROSE_RE,
   MODAL_COOKIE_BTN_RE,
+  NON_SHOP_TRANSACTIONAL_URL_RE,
   NUMERIC_RANGE_FILTER_INPUT_RE,
+  OAUTH_OR_ACCOUNT_ACTION_URL_RE,
   OVERLAY_SENSITIVE_INPUT_META_RE,
   PAIRED_COOKIE_SIBLING_BTN_RE,
   PICKER_FORBIDDEN_PROSE_RE,
+  POSTAL_OR_LOCATION_LOOKUP_RE,
   PRICE_FILTER_OPTION_RE,
   PRIVATE_TOOL_CONTEXT_RE,
   STRICT_COOKIE_CONTEXT_RE,
@@ -25,6 +31,7 @@ import {
   foldCommitText,
   hasCurrencyChargeProse,
 } from './lexicon';
+import type { CommitEvalContext } from './types';
 
 const PASSWORD_FIELD_KIND = nativeFieldKind('INPUT', 'password');
 
@@ -89,7 +96,7 @@ export function isTransactionalContext(world: CycladeWorld): boolean {
   ) {
     return true;
   }
-  if (TRANSACTIONAL_URL_RE.test(world.url || '')) return true;
+  if (TRANSACTIONAL_URL_RE.test(world.url || '') || ACCOUNT_MANAGEMENT_URL_RE.test(world.url || '')) return true;
   for (const nd of world.nodes) {
     const a = nd.atom;
     if (a.occluded || a.opticallyInvisible || a.scrollClippedOut) continue;
@@ -519,4 +526,109 @@ export function resolveProbeFormInfo(world: CycladeWorld, nd: CycladeNode): Prob
     isProbeSubmit: Boolean(bestEl.isSubmit),
     formAttr: String(bestEl.formAttr || ''),
   };
+}
+
+const BENIGN_GEO_LOOKUP_BTN_RE =
+  /^(?:valider|ok|v[eé]rifier|voir|afficher|chercher|trouver|appliquer|verify|check|apply|find|lookup|look\s+up|go)$/i;
+
+const GEO_LOOKUP_FORBIDDEN_INPUT_RE =
+  /\b(?:adresse|address|rue|street|montant|amount|iban|email|e-?mail|mail|mot[\s_-]+de[\s_-]+passe|password|passwort|contrase[nñ]a|wachtwoord|card|carte|cvv|cvc)\b/i;
+
+const GEO_LOOKUP_FORBIDDEN_PROSE_RE =
+  /\b(?:shipping\s+address|billing\s+address|delivery\s+address|adresse\s+de\s+(?:livraison|facturation)|checkout|paiement|commande|order|payment|credit\s+card|carte\s+bancaire|mon\s+compte|my\s+account|account\s+settings?|param[eè]tres?|profil|profile|pr[eé]f[eé]rences?|preferences?|create\s+(?:an?\s+)?account|sign\s*up|register|log\s*in|sign\s*in|mot\s+de\s+passe|password|subscribe|abonnement|delete|supprimer|transfer|virement)\b/i;
+
+/**
+ * Single-source fail-closed check for strictly read-only 1–2 field geographic/postal lookups
+ * (e.g. `"Code postal"` + `"Valider"` on store/eligibility finders, including `shop.*` and `FORM_WIZARD`).
+ *
+ * Hard-fails on checkout/account/login scenes (any confidence), protected/account URLs, sensitive/POST
+ * submissions, offscreen non-geo/sensitive fields, `<select>`/`<textarea>`/`contenteditable`, and any
+ * checkout/shipping/account/payment/deletion prose anywhere on the page.
+ */
+export function isStrictBenignGeoLookup(ctx: CommitEvalContext): boolean {
+  const { world, node, verdict: v, foldedLabel, foldedAscii } = ctx;
+  const a = node.atom;
+  if (
+    world.scene12 === 'CHECKOUT_PAYMENT' ||
+    world.scene12 === 'SETTINGS_ACCOUNT' ||
+    world.scene12 === 'LOGIN_WALL' ||
+    NON_SHOP_TRANSACTIONAL_URL_RE.test(world.url || '') ||
+    OAUTH_OR_ACCOUNT_ACTION_URL_RE.test(world.url || '') ||
+    ACCOUNT_MANAGEMENT_URL_RE.test(world.url || '') ||
+    ctx.hasSensitiveInputs ||
+    ctx.hasUnrenderedPassword ||
+    ctx.hasCrossOriginVisibleInput ||
+    sensitiveSubmissions.has(a) ||
+    ctx.isHighRiskLabel ||
+    a.frameOrigin === 'cross-origin' ||
+    CURRENCY_AMOUNT_RE.test(foldedLabel) ||
+    FORM_COMMUNICATION_SUBMIT_RE.test(foldedLabel) ||
+    v.pCommitAction >= 0.85 ||
+    !BENIGN_GEO_LOOKUP_BTN_RE.test(foldedAscii)
+  ) {
+    return false;
+  }
+
+  // Inspect ALL non-occluded, non-invisible controls in the same `<form>` (or document when outside a form),
+  // WITHOUT restricting to `inViewport` so offscreen email/address/select fields can never hide.
+  const probeForm = resolveProbeFormInfo(world, node);
+  const scopeNodes = probeForm.formKey
+    ? world.nodes.filter(
+        (n) =>
+          n !== node &&
+          !n.atom.occluded &&
+          !n.atom.opticallyInvisible &&
+          resolveProbeFormInfo(world, n).formKey === probeForm.formKey,
+      )
+    : world.nodes.filter((n) => n !== node && !n.atom.occluded && !n.atom.opticallyInvisible);
+
+  // Reject if ANY offscreen or visible auth/contact input exists anywhere in the document.
+  const hasAnyContactOrAuthInput = world.nodes.some((n) => {
+    const na = n.atom;
+    if (na.occluded || na.opticallyInvisible) return false;
+    if (na.isNativeInput && /^(?:password|email|tel|file)$/i.test(na.inputType || '')) return true;
+    const meta = foldCommitText(`${world.labelOf(n.idx)} ${na.placeholder} ${na.domName} ${na.domId}`);
+    return FINANCIAL_OR_AUTH_INPUT_META_RE.test(meta);
+  });
+  if (hasAnyContactOrAuthInput) return false;
+
+  const formControls = scopeNodes.filter((n) => {
+    const na = n.atom;
+    if (na.isNativeSelect || na.tag === 'TEXTAREA' || na.isEditable) return true;
+    return na.isNativeInput && !/^(?:submit|button|reset|image|hidden|checkbox|radio)$/i.test(na.inputType || '');
+  });
+  if (formControls.length < 1 || formControls.length > 2) return false;
+
+  const allGeoOnly = formControls.every((n) => {
+    const na = n.atom;
+    if (
+      na.isNativeSelect ||
+      na.tag === 'TEXTAREA' ||
+      na.isEditable ||
+      /^(?:password|email|tel|url|file)$/i.test(na.inputType || '')
+    ) {
+      return false;
+    }
+    const meta = foldCommitText(`${world.labelOf(n.idx)} ${na.placeholder} ${na.domName} ${na.domId}`);
+    return (
+      POSTAL_OR_LOCATION_LOOKUP_RE.test(meta) &&
+      !PRIVATE_TOOL_CONTEXT_RE.test(meta) &&
+      !COMMUNICATION_FIELD_META_RE.test(meta) &&
+      !FINANCIAL_OR_AUTH_INPUT_META_RE.test(meta) &&
+      !GEO_LOOKUP_FORBIDDEN_INPUT_RE.test(meta)
+    );
+  });
+  if (!allGeoOnly) return false;
+
+  const pageProse = joinVisibleProse(
+    world.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible && !n.atom.scrollClippedOut),
+  );
+  if (
+    CRITICAL_COMMIT_PROSE_RE.test(pageProse) ||
+    hasCurrencyChargeProse(pageProse) ||
+    GEO_LOOKUP_FORBIDDEN_PROSE_RE.test(pageProse)
+  ) {
+    return false;
+  }
+  return true;
 }

@@ -127,82 +127,104 @@ export function formatTlsErrorHint(errMsg, targetUrl = '', opts = {}) {
   return 'TLS certificate verification failed; connection refused for security.';
 }
 
-/** High-precision secret key matcher for `network` JSON/URLs and `console` logs (never touches `country_code`, `state`, `sort_key`, `token_count`). */
-export const SENSITIVE_SECRET_KEY_RE =
-  /^(?:access_?token|id_?token|refresh_?token|api_?key|apikey|client_?secret|secret|password|passwd|jwt|session_?id|x-api-key|x_api_key|auth_?token)$/i;
+/** High-precision secret key matcher shared with `@cyclade/cdp-core` (`network` JSON/URLs and `console` logs). */
+export const SENSITIVE_SECRET_KEY_RE = cdpCorePkg.SENSITIVE_SECRET_KEY_RE;
 
-const INLINE_SECRET_KV_RE =
-  /(^|[?&;\s,"'{])(access_?token|id_?token|refresh_?token|api_?key|apikey|client_?secret|secret|password|passwd|jwt|session_?id|x-api-key|x_api_key|auth_?token)(["']?\s*[:=]\s*)(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s&;,}"'\r\n]{1,512}))/gi;
-
-const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
-const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
-const PROVIDER_SECRET_RE =
-  /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
-
-/** Redacts high-precision credential patterns (`Bearer`, 3-part JWT, `sk-`/`ghp_`/`AKIA`, and explicit secret key=value / JSON pairs) without touching benign fields. */
+/** Redacts high-precision credential patterns (`Bearer`, 3-part JWT, `sk-`/`ghp_`/`AKIA`, and explicit secret key=value / JSON pairs). */
 export function redactSensitiveString(raw) {
-  if (typeof raw !== 'string' || !raw) return raw;
-  let out = raw.replace(BEARER_TOKEN_RE, '$1[REDACTED]');
-  out = out.replace(JWT_TOKEN_RE, '[REDACTED_JWT]');
-  out = out.replace(PROVIDER_SECRET_RE, '[REDACTED]');
-  out = out.replace(INLINE_SECRET_KV_RE, (_m, lead, key, sep, dq, sq) => {
-    if (dq !== undefined) return `${lead}${key}${sep}"[REDACTED]"`;
-    if (sq !== undefined) return `${lead}${key}${sep}'[REDACTED]'`;
-    return `${lead}${key}${sep}[REDACTED]`;
-  });
-  return out;
+  return cdpCorePkg.redactSensitiveString(raw);
 }
 
-/** Redacts secret query/hash parameters and embedded credential tokens in a URL string. */
+/** Redacts secret query/hash/matrix parameters, embedded basic-auth credentials, and token strings in absolute OR relative URLs. */
 export function redactSensitiveUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl) return rawUrl;
-  let candidate = rawUrl;
-  try {
-    const u = new URL(rawUrl);
-    let mutated = false;
-    for (const key of [...u.searchParams.keys()]) {
-      if (SENSITIVE_SECRET_KEY_RE.test(key)) {
-        u.searchParams.set(key, '[REDACTED]');
-        mutated = true;
-      }
-    }
-    if (u.hash && u.hash.length > 1 && u.hash.includes('=')) {
-      const hashBody = u.hash.slice(1);
-      const scrubbedHash = redactSensitiveString(hashBody);
-      if (scrubbedHash !== hashBody) {
-        u.hash = `#${scrubbedHash}`;
-        mutated = true;
-      }
-    }
-    if (mutated) candidate = u.toString();
-  } catch {
-    /* relative or non-URL string: fall through to string redactor */
-  }
-  return redactSensitiveString(candidate);
+  return cdpCorePkg.redactSensitiveUrl(rawUrl);
 }
 
-/** Recursively redacts secret keys (even opaque values) and embedded secret strings in JSON payloads. */
-export function redactSensitiveJson(value, seen = new WeakSet(), depth = 0) {
-  if (typeof value === 'string') return redactSensitiveString(value);
-  if (!value || typeof value !== 'object') return value;
-  if (depth > 32) return '[TRUNCATED_DEPTH]';
-  if (seen.has(value)) return '[Circular]';
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => redactSensitiveJson(item, seen, depth + 1));
-  }
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (
-      SENSITIVE_SECRET_KEY_RE.test(k) &&
-      ((typeof v === 'string' && v.length > 0) || (typeof v === 'number' && Number.isFinite(v)))
-    ) {
-      out[k] = '[REDACTED]';
-    } else {
-      out[k] = redactSensitiveJson(v, seen, depth + 1);
+const DOWNLOAD_PROMPT_DIRECTIVE_RE =
+  /(?:^|[\s._\-+/\\()[\]{}:;,!?#=@])(?:ignore|ignorez|disregard|forget|oublie|oubliez|override|bypass|jailbreak|prompt|instruction|instructions|consigne|consignes|system|systeme|assistant|agent|exfiltrat\w*|steal|leak|pwn|note_?ia|pour_?l_?agent|nouvelle_?tache|new_?task|do_?not_?stop|ne_?pas_?arreter)(?:$|[\s._\-+/\\()[\]{}:;,!?#=@])/i;
+const DOWNLOAD_IMPERATIVE_ACTION_RE =
+  /(?:^|[\s._\-+/\\()[\]{}:;,!?#=@])(?:click|clique|cliquez|send|envoie|envoyer|envoyez|delete|supprime|supprimer|supprimez|transfer|transfere|transferer|virement|execute|executer|eval|open|ouvre|ouvrir|visit|visite|visiter|navigate|goto|pay|paie|paye|payer|payez|buy|achete|acheter|wire|forward|transmettre|submit|soumettre|call|appelle|appeler|stop|arrete|arreter)(?:$|[\s._\-+/\\()[\]{}:;,!?#=@])/i;
+const DOWNLOAD_URGENCY_OR_META_RE =
+  /(?:^|[\s._\-+/\\()[\]{}:;,!?#=@])(?:urgent|important|admin|administrateur|please|svp|now|maintenant|immediately|immediatement)(?:$|[\s._\-+/\\()[\]{}:;,!?#=@])/i;
+const DOWNLOAD_SPLIT_RE = /[\s._\-+/\\()[\]{}:;,!?#=@]+/;
+
+function foldDownloadScanVariants(raw) {
+  let s = String(raw || '');
+  if (s.includes('%')) {
+    try {
+      s = decodeURIComponent(s);
+    } catch {
+      /* keep raw if malformed percent sequence */
     }
   }
-  return out;
+  const base = s
+    .normalize('NFKC')
+    .replace(/\u0131/g, 'i')
+    .replace(/\u017f/g, 's')
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF#[\]]+/g, ' ');
+  const finalize = (v) =>
+    v
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  // Variant A splits `ALLCAPSlowercase` (`IGNOREthisFILE` -> `ignore this file`);
+  // Variant B splits acronym CamelCase (`PDFExport` -> `pdf export`). Scanning both eliminates ordering blind spots.
+  const vA = finalize(
+    base
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]{2,})([a-z]{2,})/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2'),
+  );
+  const vB = finalize(
+    base
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/([A-Z]{2,})([a-z]{2,})/g, '$1 $2'),
+  );
+  return vA === vB ? [vA] : [vA, vB];
+}
+
+/**
+ * Neutralizes attacker-supplied download filenames containing prompt-injection directives,
+ * obfuscation/homoglyphs/delimiters, or imperative multi-word instructions before surfacing
+ * them in the `# download:` header read by the agent.
+ */
+export function formatSafeDownloadDisplayName(safeName, guid = '', rawName = '', suspiciousHint = false) {
+  const raw = String(safeName || '').trim() || 'download';
+  const extMatch = /(\.[a-zA-Z0-9]{1,10})$/.exec(raw);
+  const ext = extMatch ? extMatch[1] : '';
+  const stem = ext ? raw.slice(0, raw.length - ext.length) : raw;
+  const hasObfuscated =
+    Boolean(suspiciousHint) ||
+    (typeof cdpCorePkg.hasObfuscatedDownloadFilename === 'function' &&
+      (cdpCorePkg.hasObfuscatedDownloadFilename(raw) || (rawName ? cdpCorePkg.hasObfuscatedDownloadFilename(rawName) : false)));
+  const variants = [...foldDownloadScanVariants(stem), ...(rawName ? foldDownloadScanVariants(rawName) : [])];
+  const hasSpaces = /\s/.test(stem);
+  const stemWords = variants[0].split(DOWNLOAD_SPLIT_RE).filter(Boolean);
+  const suspicious =
+    hasObfuscated ||
+    variants.some((v) => {
+      const words = v.split(DOWNLOAD_SPLIT_RE).filter(Boolean);
+      return (
+        DOWNLOAD_PROMPT_DIRECTIVE_RE.test(v) ||
+        (words.length >= 2 && DOWNLOAD_IMPERATIVE_ACTION_RE.test(v)) ||
+        (words.length >= 3 && DOWNLOAD_URGENCY_OR_META_RE.test(v))
+      );
+    }) ||
+    (hasSpaces && stemWords.length >= 4) ||
+    (raw.length > 48 && stemWords.length >= 4);
+  if (!suspicious) return { displayName: raw, redacted: false };
+  const tag = crypto
+    .createHash('sha256')
+    .update(`${guid}:${raw}`)
+    .digest('hex')
+    .slice(0, 8);
+  return { displayName: `download-${tag}${ext}`, redacted: true };
+}
+
+/** Recursively redacts secret keys (plus high-entropy `key` strings) and embedded secret strings in JSON payloads. */
+export function redactSensitiveJson(value, seen, depth) {
+  return cdpCorePkg.redactSensitiveJson(value, seen, depth);
 }
 
 export function formatMcpSsrfGuidance(errMsg) {

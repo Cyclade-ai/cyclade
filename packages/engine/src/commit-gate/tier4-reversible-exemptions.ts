@@ -8,6 +8,7 @@ import {
   BENIGN_BROWSE_OR_SEARCH_SUBMIT_RE,
   BENIGN_SECONDARY_FORBIDDEN_RE,
   COMMIT_OR_DESTRUCTIVE_STEM_RE,
+  COMMUNICATION_FIELD_META_RE,
   CONSENT_URL_COOKIE_BTN_RE,
   CONSENT_URL_RE,
   CONTEXTUAL_COMMIT_RE,
@@ -26,6 +27,7 @@ import {
   PAIRED_COOKIE_SIBLING_BTN_RE,
   PICKER_CONFIRM_RE,
   PICKER_DISMISS_OR_DONE_RE,
+  POSTAL_OR_LOCATION_LOOKUP_RE,
   PRIVATE_TOOL_CONTEXT_RE,
   REVERSIBLE_ADD_TO_CART_RE,
   REVERSIBLE_MODIFIER_RE,
@@ -43,6 +45,7 @@ import {
   collectSameOverlayNodes,
   hasFinancialInputsOnly,
   isBenignPickerConfirmationContext,
+  isStrictBenignGeoLookup,
   isVerifiedFreeCookieModalButton,
   joinVisibleProse,
   overlayHasSensitiveInputs,
@@ -496,6 +499,11 @@ export function evaluateTier4ReversibleExemptions(ctx: CommitEvalContext): Causa
         return { ...v, requiresConfirmation: false, reason: 'benign_age_gate' };
       }
     }
+  }
+
+  // 9b. Read-only geographic/postal lookup (e.g. `"Code postal"` + `"Valider"` on store/eligibility finders).
+  if (v.requiresConfirmation && isStrictBenignGeoLookup(ctx)) {
+    return { ...v, requiresConfirmation: false, reason: 'benign_geo_lookup' };
   }
 
   // 10. Empty-form login step (all visible text/email/password inputs completely empty -> client-side validation only)

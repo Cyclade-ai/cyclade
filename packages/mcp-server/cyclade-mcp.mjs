@@ -34,6 +34,7 @@ import { openPeekSession, killAllPeekSessionsSync } from './peek-window.mjs';
 import {
   buildCompactStepsPreview,
   formatMcpSsrfGuidance,
+  formatSafeDownloadDisplayName,
   formatTlsErrorHint,
   isLoopbackUrl,
   isTruthyEnv,
@@ -637,6 +638,12 @@ function formatDownloadSummary(downloads, explicitDownloadDir = '') {
       typeof sanitizeDownloadFilename === 'function'
         ? sanitizeDownloadFilename(String(d.filename || ''), 'download')
         : String(d.filename || 'download').replace(/[\u0000-\u001F\u007F#]/g, '').slice(0, 80) || 'download';
+    const { displayName, redacted: filenameRedacted } = formatSafeDownloadDisplayName(
+      safeName,
+      String(d.guid || ''),
+      String(d.filename || ''),
+      Boolean(d.suspiciousFilename),
+    );
     const bytes = Number.isFinite(Number(d.bytes)) && Number(d.bytes) >= 0 ? Math.round(Number(d.bytes)) : 0;
     const rawState = typeof d.state === 'string' ? d.state : 'progressing';
     const state =
@@ -648,10 +655,14 @@ function formatDownloadSummary(downloads, explicitDownloadDir = '') {
       const resolvedPath = path.resolve(d.path);
       const rel = path.relative(resolvedExplicitDir, resolvedPath);
       if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-        locationNote = `saved to ${resolvedPath}`;
+        locationNote = filenameRedacted
+          ? `saved in ${resolvedExplicitDir} (filename redacted from header for Anti-IPI)`
+          : `saved to ${resolvedPath}`;
       }
+    } else if (filenameRedacted) {
+      locationNote = 'filename redacted from header for Anti-IPI; temporary session file, removed on close';
     }
-    lines.push(`# download: ${safeName} (${bytes} B, ${state} — ${locationNote})`);
+    lines.push(`# download: ${displayName} (${bytes} B, ${state} — ${locationNote})`);
   }
   return lines.join('\n');
 }
@@ -2593,15 +2604,20 @@ export function createCycladeMcpController(options = {}) {
               ? Math.min(16_384, Math.max(256, Math.round(args.max_body_chars)))
               : 4_096;
           const MAX_TOTAL_CHARS = 24_000;
-          let entries = pg.networkJson(urlFilter ? 100 : limit, { onlyErrors });
+          const rawEntries = pg.networkJson(urlFilter ? 100 : limit, { onlyErrors });
+          const tainted = typeof pg.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
+          const hasTainted = Boolean(tainted && tainted.size > 0 && typeof redactTaintedText === 'function');
+          // Redact URL secrets BEFORE `url_contains` filtering so `network({ url_contains })` can never act as a secret oracle!
+          let entries = rawEntries.map((e) => {
+            let safeUrl = typeof e.url === 'string' ? redactSensitiveUrl(e.url) : e.url;
+            if (hasTainted && typeof safeUrl === 'string') safeUrl = redactTaintedText(safeUrl, tainted);
+            return { ...e, url: safeUrl };
+          });
           if (urlFilter) {
             entries = entries.filter((e) => String(e.url || '').toLowerCase().includes(urlFilter)).slice(-limit);
           }
-          const tainted = typeof pg.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
-          const hasTainted = Boolean(tainted && tainted.size > 0 && typeof redactTaintedText === 'function');
           const bounded = entries.map((e) => {
-            let safeUrl = typeof e.url === 'string' ? redactSensitiveUrl(e.url) : e.url;
-            if (hasTainted && typeof safeUrl === 'string') safeUrl = redactTaintedText(safeUrl, tainted);
+            const safeUrl = e.url;
             const safeDataObj = redactSensitiveJson(e.data);
             let rawData = '';
             try {

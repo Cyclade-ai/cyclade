@@ -129,7 +129,27 @@ export interface ConsoleEntry {
 export const CHROME_PDF_VIEWER_EXT_PREFIX = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
 
 const DOWNLOAD_FILENAME_UNSAFE_RE =
-  /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\p{Cc}\p{Cf}\p{Zl}\p{Zp}#"'<>|:*?]|(?:\uDB40[\uDC00-\uDC7F])/gu;
+  /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\p{Cc}\p{Cf}\p{Zl}\p{Zp}#"'<>|:*?[\]]|(?:\uDB40[\uDC00-\uDC7F])/gu;
+
+const DOWNLOAD_FILENAME_OBFUSCATION_RE =
+  /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\p{Cc}\p{Cf}\p{Zl}\p{Zp}#[\]]|(?:\uDB40[\uDC00-\uDC7F])|%(?:20|09|0a|0d|5b|5d|23|2b)/iu;
+
+/** Case-sensitive confusable check (must NOT use `/i` + `/u`, which case-folds `ı`/`ſ` onto ASCII `i`/`s`). */
+const DOWNLOAD_FILENAME_CONFUSABLE_RE = /[\u0131\u017F]/;
+
+/**
+ * Detects pre-sanitization obfuscation in server-supplied download filenames:
+ * zero-width/BiDi/control/tag characters, `#` / `[` / `]` 1D delimiters, percent-encoded
+ * whitespace/delimiters, Latin confusables (`ı`/`ſ`), or mixed Latin + Cyrillic/Greek homoglyph spoofing.
+ */
+export function hasObfuscatedDownloadFilename(raw: string): boolean {
+  const base = String(raw || '').replace(/\\/g, '/').split('/').pop() || '';
+  if (!base) return false;
+  if (DOWNLOAD_FILENAME_OBFUSCATION_RE.test(base) || DOWNLOAD_FILENAME_CONFUSABLE_RE.test(base)) return true;
+  const hasLatin = /\p{Script=Latin}/u.test(base);
+  const hasCyrillicOrGreek = /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(base);
+  return hasLatin && hasCyrillicOrGreek;
+}
 
 /**
  * Sanitizes an untrusted server-supplied download filename against path traversal and Anti-IPI
@@ -172,6 +192,8 @@ export function sanitizeDownloadFilename(raw: string, fallback = 'download'): st
 export interface DownloadRecord {
   guid?: string;
   filename: string;
+  /** True when the raw server-supplied filename carried obfuscation/homoglyphs/delimiters before sanitization. */
+  suspiciousFilename?: boolean;
   path: string;
   bytes: number;
   state: 'progressing' | 'completed' | 'cancelled' | 'interrupted';

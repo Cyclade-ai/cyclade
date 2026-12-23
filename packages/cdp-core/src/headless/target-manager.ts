@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { WebSocketCdpTransport } from '../transport';
-import { CdpSession, sanitizeDownloadFilename, type CookieParam, type DownloadRecord } from '../cdp';
+import { CdpSession, hasObfuscatedDownloadFilename, sanitizeDownloadFilename, type CookieParam, type DownloadRecord } from '../cdp';
 import { installHttpPolicy, type HttpPolicyStats } from '../http-policy';
 import {
   detectBrowserBrand,
@@ -62,7 +62,7 @@ export class HeadlessBrowser {
   private readonly contextDownloadDirs = new Map<string, string>();
   private readonly contextIgnoreHttpsErrors = new Map<string, boolean>();
   private readonly tempContextDownloadDirs = new Set<string>();
-  private readonly activeDownloads = new Map<string, { guid: string; filename: string; url: string; dir: string; targetId?: string; browserContextId?: string; at: number }>();
+  private readonly activeDownloads = new Map<string, { guid: string; filename: string; suspiciousFilename?: boolean; url: string; dir: string; targetId?: string; browserContextId?: string; at: number }>();
   private readonly popupListeners = new Set<(info: PopupTargetInfo) => void>();
   private readonly disconnectListeners = new Set<() => void>();
   private readonly cleanupHandle: { cleanupSync: () => void };
@@ -189,7 +189,9 @@ export class HeadlessBrowser {
           }
         }
         const guid = String(p.guid ?? '');
-        const filename = sanitizeDownloadFilename(String(p.suggestedFilename || ''), `download-${now}`);
+        const rawSuggested = String(p.suggestedFilename || '');
+        const suspiciousFilename = hasObfuscatedDownloadFilename(rawSuggested);
+        const filename = sanitizeDownloadFilename(rawSuggested, `download-${now}`);
         const url = String(p.url ?? '');
         const frameId = typeof p.frameId === 'string' ? p.frameId : undefined;
         // Strict cross-context isolation: match by targetId OR page's live `mainFrameId` before safe default-context fallback.
@@ -213,6 +215,7 @@ export class HeadlessBrowser {
           this.activeDownloads.set(guid, {
             guid,
             filename,
+            ...(suspiciousFilename ? { suspiciousFilename: true } : {}),
             url,
             dir,
             targetId: frameId,
@@ -223,6 +226,7 @@ export class HeadlessBrowser {
         pageEntry?.cdp.recordDownload({
           ...(guid ? { guid } : {}),
           filename,
+          ...(suspiciousFilename ? { suspiciousFilename: true } : {}),
           path: path.join(dir, guid || filename),
           bytes: 0,
           state: 'progressing',
@@ -259,6 +263,7 @@ export class HeadlessBrowser {
             resolveDownloadPage()?.cdp.recordDownload({
               guid,
               filename: info.filename,
+              ...(info.suspiciousFilename ? { suspiciousFilename: true } : {}),
               path: path.join(info.dir, guid),
               bytes,
               state: 'progressing',
@@ -284,6 +289,7 @@ export class HeadlessBrowser {
           const rec: DownloadRecord = {
             guid,
             filename: info.filename,
+            ...(info.suspiciousFilename ? { suspiciousFilename: true } : {}),
             path: finalPath,
             bytes: fs.existsSync(finalPath) ? fs.statSync(finalPath).size : bytes,
             state: state === 'completed' ? 'completed' : 'cancelled',

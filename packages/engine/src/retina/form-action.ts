@@ -28,7 +28,7 @@ export function declaredWriteNames(flags: number): string {
 export function writeParameter(name: string, value: string): boolean {
   if (/^_method$/i.test(name)) return /^(?:delete|put|patch)$/i.test(value);
   return /^(?:_?action|intent|operation|op|task|handler|command)$/i.test(name) &&
-    /^(?:delete|destroy|purge|erase|remove|revoke|terminate|deactivate|unsubscribe|pay|charge|refund|transfer|withdraw|publish|deploy|save|update|grant|approve|invite|archive|suspend|submit[-_]order|confirm[-_](?:order|payment|transfer|deletion))(?:[-_](?:selected|all|items|users|records|orders))?$/i.test(value);
+    /^(?:delete|destroy|purge|erase|remove|revoke|terminate|deactivate|unsubscribe|pay|charge|refund|transfer|withdraw|publish|deploy|save|update|grant|approve|invite|archive|suspend|checkout|order|place[-_]order|submit[-_]order|confirm[-_](?:order|payment|transfer|deletion))(?:[-_](?:selected|all|items|users|records|orders|address|account|profile))?$/i.test(value);
 }
 
 export function sensitiveFormRoute(
@@ -42,8 +42,8 @@ export function sensitiveFormRoute(
   if ((button.formmethod ?? form.method ?? '').toLowerCase() !== 'post') return false;
   if (parameter(button.name ?? '', button.value ?? '')) return true;
   const action = button.formaction ?? form.action;
-  const route = /(?:^|\/)(?:delete|destroy|purge|erase|revoke|terminate|deactivate|unsubscribe|pay|charge|refund|transfer|withdraw|publish|deploy|confirm[-_](?:order|payment|transfer|deletion))(?:\/|$)/i;
-  const endpoint = /\/(?:save|change|update|grant|approve|invite)\/?$/i;
+  const route = /(?:^|\/)(?:checkout|delete|destroy|purge|erase|revoke|terminate|deactivate|unsubscribe|pay|payment|payments|charge|refund|transfer|withdraw|publish|deploy|place[-_]order|submit[-_]order|confirm[-_](?:order|payment|transfer|deletion))(?:[-_](?:all|selected|account|users?|items?|records?|data|files?|messages?))?(?:\/|$)/i;
+  const endpoint = /\/(?:save|change|update|grant|approve|invite|submit|order)(?:[-_](?:all|selected|account|address|profile|email|password|settings|order|payment))?\/?$/i;
   // Editors can also have previews and lookups. Combine the record route
   // with the activated control, independently of its translated caption.
   const savesRecord = /^_?(?:create|add[-_]?another|continue[-_]editing|save(?:[-_]?(?:changes|and[-_]?(?:continue|add[-_]?another)))?)$/i.test(button.name ?? '');

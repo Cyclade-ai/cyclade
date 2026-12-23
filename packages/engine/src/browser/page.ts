@@ -9,6 +9,7 @@ import { Buffer } from 'node:buffer';
 import {
   CdpSession,
   mkRef,
+  redactSensitiveUrl,
   sleep,
   type CdpSessionEventMap,
   type CookieParam,
@@ -919,12 +920,13 @@ export class CycladePage {
     limit = 12,
     opts?: { includeErrors?: boolean; onlyErrors?: boolean; urlContains?: string; maxBodyChars?: number },
   ): PassiveJsonResponse[] {
-    if (this.taintedSecrets.size === 0) {
-      return this.network.recentJson(limit, opts);
-    }
+    const scrubUrlSecrets = (rawUrl: string): string => {
+      const tainted = this.taintedSecrets.size > 0 ? redactTaintedText(rawUrl, this.taintedSecrets) : rawUrl;
+      return redactSensitiveUrl(tainted);
+    };
     const sliced = this.network
-      .allResponses(opts, limit, (url) => redactTaintedText(url, this.taintedSecrets))
-      .map((e) => ({ ...e, data: redactTaintedData(e.data, this.taintedSecrets) }));
+      .allResponses(opts, limit, scrubUrlSecrets)
+      .map((e) => (this.taintedSecrets.size > 0 ? { ...e, data: redactTaintedData(e.data, this.taintedSecrets) } : e));
     const maxBody =
       typeof opts?.maxBodyChars === 'number' && Number.isFinite(opts.maxBodyChars) && opts.maxBodyChars > 0
         ? Math.round(opts.maxBodyChars)

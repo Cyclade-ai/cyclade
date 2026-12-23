@@ -51,6 +51,14 @@ export function stripLeadingUiGlyph(folded: string): string {
   return folded.replace(/^(?:[^\p{L}\p{N}\p{Sc}\s]+\s*)+/u, '').trim();
 }
 
+/**
+ * Strips trailing decorative UI glyphs/arrows/icons (`"Transmettre →"` -> `"Transmettre"`, `"Envoyer ✉"` -> `"Envoyer"`).
+ * Preserves letters, digits, currency symbols, and standard punctuation (`.`, `!`, `?`, `)`).
+ */
+export function stripTrailingUiGlyph(folded: string): string {
+  return folded.replace(/(?:\s*[^\p{L}\p{N}\p{Sc}\s.!?)]+)+$/u, '').trim();
+}
+
 /** O(N) leading and trailing single-character trim (ReDoS-free). */
 export function trimCharLinear(raw: string, ch: string): string {
   let start = 0;

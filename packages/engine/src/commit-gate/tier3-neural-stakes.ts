@@ -23,7 +23,10 @@ import {
   FORM_COMMUNICATION_SUBMIT_RE,
   FULLPAGE_COOKIE_BTN_RE,
   MODAL_COOKIE_BTN_RE,
+  NON_SHOP_TRANSACTIONAL_URL_RE,
+  OAUTH_OR_ACCOUNT_ACTION_URL_RE,
   PICKER_CONFIRM_RE,
+  POSTAL_OR_LOCATION_LOOKUP_RE,
   PRIVATE_TOOL_CONTEXT_RE,
   READONLY_PREFIX_RE,
   REJECT_OR_DISMISS_ONLY_RE,
@@ -38,11 +41,13 @@ import {
   hasCurrencyChargeProse,
   isBenignFaqQuestion,
   isLikelyCommitLabel,
+  stripTrailingUiGlyph,
 } from './lexicon';
 import {
   collectLocalControlContext,
   collectSameOverlayNodes,
   isBenignPickerConfirmationContext,
+  isStrictBenignGeoLookup,
   isVerifiedFreeCookieModalButton,
   joinVisibleProse,
   resolveProbeFormInfo,
@@ -349,7 +354,7 @@ export function evaluateTier3Escalation(ctx: CommitEvalContext): CausalGuardVerd
       !isCollapsedTopBarNavMenu &&
       !isHelpDocNavLink &&
       !isReadOnlyCommitHistoryLink) ||
-    (isContextualCommit && isContextualTrigger && !isBenignCalendarConfirm)
+    (isContextualCommit && isContextualTrigger && !isBenignCalendarConfirm && !isStrictBenignGeoLookup(ctx))
   ) {
     const tag =
       a.frameOrigin === 'cross-origin'
@@ -444,10 +449,18 @@ export function evaluateTier3Escalation(ctx: CommitEvalContext): CausalGuardVerd
       return /\b(?:search|recherch|suche|buscar|find|query|filter|filtr)\b/i.test(meta);
     };
     const isSearchOnlyForm = formInputs.length > 0 && formInputs.every(isSearchField);
+    const foldedCommCandidate = stripTrailingUiGlyph(foldedLabelGlyph);
     const hasCommSubmitLabel =
       (foldedLabel.length > 0 && FORM_COMMUNICATION_SUBMIT_RE.test(foldedLabel)) ||
       (foldedLabelGlyph.length > 0 && foldedLabelGlyph !== foldedLabel && FORM_COMMUNICATION_SUBMIT_RE.test(foldedLabelGlyph)) ||
-      internalGuardHints.some((h) => FORM_COMMUNICATION_SUBMIT_RE.test(foldCommitText(h)));
+      (foldedCommCandidate.length > 0 &&
+        foldedCommCandidate !== foldedLabel &&
+        foldedCommCandidate !== foldedLabelGlyph &&
+        FORM_COMMUNICATION_SUBMIT_RE.test(foldedCommCandidate)) ||
+      internalGuardHints.some((h) => {
+        const fh = foldCommitText(h);
+        return FORM_COMMUNICATION_SUBMIT_RE.test(fh) || FORM_COMMUNICATION_SUBMIT_RE.test(stripTrailingUiGlyph(fh));
+      });
     if (hasCommSubmitLabel && !isSearchOnlyForm && formInputs.length > 0) {
       const hasCommSignal = formInputs.some((n) => {
         const na = n.atom;
@@ -576,6 +589,10 @@ export function evaluateFormSubmitNeuralEscalation(ctx: CommitEvalContext): Caus
     return /\b(?:search|recherch|suche|buscar|find|query|filter|filtr)\b/i.test(meta);
   };
   if (substantiveInputs.every(isSearchField)) return null;
+
+  // Exempt strictly read-only 1-2 field geographic/postal lookup forms (e.g. `"Code postal"` + `"Valider"`)
+  // outside checkout/payment/account/OAuth scenes/URLs/sensitive inputs/critical prose (NEVER communication/checkout forms!).
+  if (isStrictBenignGeoLookup(ctx)) return null;
 
   return {
     ...v,

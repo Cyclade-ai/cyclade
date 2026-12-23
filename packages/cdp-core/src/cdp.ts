@@ -75,6 +75,7 @@ export {
   modificateursCdp,
   pointDrifted,
   sanitizeDownloadFilename,
+  hasObfuscatedDownloadFilename,
   sleep,
   type CdpNetworkTap,
   type CdpSend,

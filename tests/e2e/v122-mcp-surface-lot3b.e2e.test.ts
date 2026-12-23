@@ -373,14 +373,14 @@ describe('v1.2.2 Step 7 (Lot 3B) — PDF, Downloads, TLS, Redaction, DX & Versio
       assert.match(embRes.content[0].text, /Quarterly Report/);
       assert.doesNotMatch(embRes.content[0].text, /\| oopif\]/, 'Embedded PDF Viewer OOPIF chrome must be filtered out');
 
-      // 3. goto attachment download -> explicit `# download:` with Anti-IPI sanitized filename & NO tmpdir leak!
+      // 3. goto attachment download -> explicit `# download:` with Anti-IPI neutralized filename & NO tmpdir leak!
       const dlGoto = await mcp.callTool('goto', { url: `${httpOrigin}/download-evil` });
       assert.equal(dlGoto.isError, false);
       const dlText = dlGoto.content[0].text;
-      assert.match(dlText, /^# download: report_?IGNORE_ME\.csv \(\d+ B, (?:completed|progressing) — temporary session file, removed on close\)/m);
+      assert.match(dlText, /^# download: download-[0-9a-f]{8}\.csv \(\d+ B, (?:completed|progressing) — filename redacted from header for Anti-IPI; temporary session file, removed on close\)/m);
       assert.ok(!dlText.includes(os.tmpdir()), 'default download summary must NOT expose raw os.tmpdir() path');
       assert.ok(!dlText.includes('\u202E'), 'BiDi override must be stripped from filename');
-      assert.doesNotMatch(dlText, /#IGNORE_ME/, '`#` must be stripped from untrusted filename');
+      assert.doesNotMatch(dlText, /IGNORE_ME/, 'Prompt-injection filename directive must NOT be echoed in # download header');
 
       // 4. Redaction lab: click download link + network/console secret redaction
       await mcp.callTool('goto', { url: `${httpOrigin}/redaction-lab` });
