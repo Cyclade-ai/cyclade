@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/mcp",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "license": "Apache-2.0",
   "description": "Local AI browser MCP server & CLI — 28.4M CPU ONNX model (0 cloud screenshots), pixel anti-prompt-injection, Commit Gate & 0-token .webmcp replay",
   "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",

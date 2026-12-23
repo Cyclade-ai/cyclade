@@ -20,6 +20,26 @@ All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engin
 
 ---
 
+## Patch v1.2.3
+
+All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engine`, and `@cyclade/mcp`) ship together at **`1.2.3`**. The **`Cyclade-1.1`** model weights on Hugging Face ([`Cyclade-AI/cyclade-1`](https://huggingface.co/Cyclade-AI/cyclade-1), tag `v1.1.0`) are **unchanged** — users already on `v1.2.0`–`v1.2.2` do **not** need to re-pull model weights (users upgrading from `v1.0.x` or `v1.1.x` should run `npx -y @cyclade/mcp@1.2.3 pull`).
+
+### Native PDF Reading Engine (Optical Anti-IPI & SSRF-Safe)
+- **Readable, structured PDFs in `Cyclade-1D` & SDK**: Adds native PDF reading across main-frame and embedded PDFs (`page.readPdf()`, `goto()`, `observe({ pdfPage, pdfOutline })`, `scroll()`, and `find()`) powered by `pdfjs-dist` + structured layout reconstruction (1–3 columns, headings, native Markdown tables, lists, links, form fields, bookmarks/outline, and page navigation).
+- **Zero-trust PDF security**: Enforces full Anti-SSRF validation (DNS/IPv4/IPv6/redirect confinement), authenticated session cookie/header inheritance without leaking secrets, optical Anti-IPI filtering (micro-font, transparent/white-on-white, off-page, clipping, and BiDi/directive scrubbing), and tainted-secret redaction across headers, links, fields, and errors.
+
+### Security Hardening (Commit Gate, Dialogs, Redaction, Downloads & Anti-IPI)
+- **Multilingual Commit Gate & secret redaction**: Closes remaining FR/multilingual Commit Gate gaps (`"Tout supprimer"`, `"Vider la corbeille"`, `"Transmettre"` + `"Commentaire"`), lifts the `"Code postal"` + `"Valider"` false-positive block, unifies URL/string/JSON secret redaction across `@cyclade/cdp-core` and `@cyclade/mcp`, and neutralizes prompt-injection payloads in `--download-dir` filename headers.
+- **Native dialog prompt visibility & host approval relay**: Surfaces Anti-IPI-filtered and secret-scrubbed `confirm()` / `prompt()` questions (`formatSafeDialogMessage`, strictly excluded from opaque receipts) while keeping autonomous MCP strictly fail-closed (`dismissed`); adds programmatic host `onDialog` approval relay and a `--commit-gate-ui` Peek `dialog_gate` approval card.
+- **Native form control Anti-IPI hardening**: Extends `isAriaProseAbuse` to `INPUT`, `SELECT`, and `LABEL`, and strips unrendered `aria-label` text on `<label>`-wrapped hidden checkboxes/radios while preserving `guardNameHints` for Commit Gate.
+
+### Perception, Handle Integrity & `.webmcp` Reliability
+- **Painted icon controls with Anti-IPI & Commit Gate**: Surfaces painted `<input type="image" aria-label>`, `<div role="button" aria-label>`, `<a aria-label>` icon links, and textless clickable `<span>` controls (`+`/`-`) while stripping unrendered `aria-label`/`alt` text from `Cyclade-1D`, blocking transparent-over-text `1×1` PNG decoys (`foreignTextOverlapControls`), excluding native checkbox `<label>`s from `graphicOnly`, and keeping Commit Gate armed via `guardNameHints`.
+- **Fail-closed stale `@handle` protection**: Adds monotonic element-bound MCP handles (`createMcpHandleRegistry` with opaque SHA-256 `atomHandleIdentityFingerprint` parity on `_noVisibleChange` sync and `reserveChars` `maxChars` budget accounting) plus SDK `StaleHandleError` / `verifyHandleIdentityLive` checking live DOM connectivity, tag, `href` (with exact SHA-256 for `>2048`-char URLs and `#fragment` tracking), `aria-label`, `formaction`, input metadata, and exact SHA-256 text hashes (`rawTextHashes`) for ellipsis-clipped controls.
+- **Strict `.webmcp` incomplete extraction & `fields` diagnostics**: Recovers single-result heading titles inside `<main>` (without crossing into `<nav>`/`LEFT_RAIL`), fails closed (`ok: false`) on incomplete extractions (e.g., `4` prices / `0` names or empty scalars) while honoring `required: false`, optional-by-nature roles, and genuine 0-result pages; clarifies `fields` errors on unlabeled inputs to guide agents directly to single-field `type()`.
+
+---
+
 ## Patch v1.2.2
 
 All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engine`, and `@cyclade/mcp`) ship together at **`1.2.2`**. The **`Cyclade-1.1`** model weights on Hugging Face ([`Cyclade-AI/cyclade-1`](https://huggingface.co/Cyclade-AI/cyclade-1), tag `v1.1.0`) are **unchanged** — users already on `v1.2.0` or `v1.2.1` do **not** need to re-pull model weights (users upgrading from `v1.0.x` or `v1.1.x` should run `npx -y @cyclade/mcp@1.2.2 pull`).

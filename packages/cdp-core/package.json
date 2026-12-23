@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/cdp-core",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "license": "Apache-2.0",
   "description": "Zero-Electron WebSocket Chrome DevTools Protocol (CDP) client, HeadlessBrowser launcher & anti-SSRF network guard for Node.js",
   "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",
