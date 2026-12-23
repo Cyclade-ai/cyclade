@@ -27,6 +27,7 @@ export interface RawNodeInfo {
   dimmedAction?: boolean;
   graphicOnly?: boolean;
   isolatedSprite?: boolean;
+  foreignTextOverlap?: boolean;
   buttonGlyph?: Rect;
   toolbarGlyph?: Rect;
   tileCaption?: boolean;

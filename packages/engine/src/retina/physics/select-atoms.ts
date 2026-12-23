@@ -5,6 +5,7 @@ import {
   controlGroups,
   defaultSubmitterIds,
   dimmedActions,
+  foreignTextOverlapControls,
   guardNameHints,
   isolatedSprites,
   labelTargetIds,
@@ -523,6 +524,7 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     if (r.pickerOwner) pickerOwners.set(atom, r.pickerOwner);
     if (r.graphicOnly) unnamedGraphicControls.add(atom);
     if (r.isolatedSprite) isolatedSprites.add(atom);
+    if (r.foreignTextOverlap) foreignTextOverlapControls.add(atom);
     if (r.buttonGlyph) buttonGlyphs.set(atom, r.buttonGlyph);
     if (r.toolbarGlyph) toolbarGlyphs.set(atom, r.toolbarGlyph);
     if (r.symbolAction) symbolActions.add(atom);

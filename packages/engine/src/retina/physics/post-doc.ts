@@ -14,6 +14,7 @@ import {
 } from "./css-optics";
 import type { DocFullState } from "./doc-helpers";
 import { buildLabelActionBinder, resolveLabelledByGuardHints } from "./guard-hints";
+import { createForeignTextOverlapChecker, hasCssBgUrl, hasVisualIconGraphic } from "./icon-graphics";
 import type { RawNodeInfo } from "./raw-types";
 
 export function finalizeDocCandidates(d: DocFullState): void {
@@ -596,13 +597,42 @@ export function finalizeDocCandidates(d: DocFullState): void {
         childrenByParent[leaf.ni]?.length || leaf.isClickable || leaf.hasListener) return;
     return leaf.bid;
   };
+  const isLargeMediaImageRaw = (r: RawNodeInfo): boolean =>
+    r.tag === 'IMG' && Boolean(r.imgSrc) && r.docRect[2] >= 48 && r.docRect[3] >= 48 && r.mediaKind !== 'icon';
   const rawImgByParent = new Map<number, RawNodeInfo>();
+  const iconLinkParents = new Set<number>();
+  for (const r of raws) {
+    if (r.tag === 'A' && r.isImgLinkOnly) iconLinkParents.add(r.ni);
+  }
+  const mergeGuardHints = (dst: RawNodeInfo, srcHints: readonly string[] | undefined) => {
+    if (!srcHints || srcHints.length === 0) return;
+    const cur = dst.guardNameHints ? [...dst.guardNameHints] : [];
+    for (const h of srcHints) {
+      if (h && !cur.some((x) => x.toLowerCase() === h.toLowerCase())) cur.push(h);
+    }
+    if (cur.length > 0) dst.guardNameHints = cur.slice(0, 6);
+  };
   for (const r of raws) {
     if (r.tag === 'IMG' && r.imgSrc) {
-      let cur = r.parentIdx;
-      for (let d = 0; d < 2 && cur >= 0; d++) {
-        if (!rawImgByParent.has(cur)) rawImgByParent.set(cur, r);
-        cur = parentOf(cur);
+      if (isLargeMediaImageRaw(r)) {
+        let cur = r.parentIdx;
+        for (let d = 0; d < 2 && cur >= 0; d++) {
+          if (!rawImgByParent.has(cur)) rawImgByParent.set(cur, r);
+          cur = parentOf(cur);
+        }
+      } else {
+        // Small icon <img> inside an icon-only <a>: propagate its alt/title into the <a>'s internal guardNameHints
+        // (for Commit Gate escalation) while the <a> itself stays the sole visible handle.
+        let cur = r.parentIdx;
+        for (let d = 0; d < 2 && cur >= 0; d++) {
+          const parentRaw = rawByNi[cur];
+          if (iconLinkParents.has(cur) && parentRaw) {
+            const imgHint = (r.nameHint || '').trim();
+            mergeGuardHints(parentRaw, r.guardNameHints ?? (imgHint ? [imgHint] : undefined));
+            break;
+          }
+          cur = parentOf(cur);
+        }
       }
     }
   }
@@ -705,6 +735,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
         Math.abs(x + w / 2 - bx - bw / 2) > 1 || Math.abs(y + h / 2 - by - bh / 2) > 1) return;
     if (isolatedSprite(r, new Set([glyph, caption]), true)) return [x - scrollX, y - scrollY, w, h];
   };
+  const hasForeignTextOverlap = createForeignTextOverlapChecker(d);
   for (const r of raws) {
     if (clippedCellLabels.has(r.ni) || clippedLinkInnerNodes.has(r.ni)) continue;
     if (r.pointerNone && !r.text && !r.nameHint && !r.imgSrc) {
@@ -712,56 +743,6 @@ export function finalizeDocCandidates(d: DocFullState): void {
       // empty. Keep the disabled native control as evidence of that state.
       if (r.tag !== 'BUTTON' || !r.disabled || !r.isDropdown || !r.menuTrigger) continue;
     }
-    const hasCssBgUrl = (ni: number): boolean => {
-      const bi = styleAt(ni, 22);
-      return Boolean(bi && bi !== 'none' && bi.includes('url('));
-    };
-    const hasPaintedPseudoIcon = (k: number): boolean => {
-      const kr = niRect[k];
-      const validPseudoDim = Boolean(
-        kr &&
-          ((kr[2] >= 4 && kr[3] >= 4) ||
-            (kr[2] >= 8 && kr[3] >= 2) ||
-            (kr[3] >= 8 && kr[2] >= 2)),
-      );
-      if (!kr || !validPseudoDim || kr[2] > 64 || kr[3] > 64) return false;
-      const kd = styleAt(k, 0);
-      const kv = styleAt(k, 1);
-      if (kd === 'none' || kv === 'hidden' || kv === 'collapse') return false;
-      if (effOpacity(k) < 0.25) return false;
-      if (hasCssBgUrl(k)) return true;
-      const kmask = styleAt(k, 34);
-      if (kmask && kmask !== 'none') return true;
-      if (pxNum(styleAt(k, 12)) > 0 || pxNum(styleAt(k, 13)) > 0 || pxNum(styleAt(k, 14)) > 0 || pxNum(styleAt(k, 15)) > 0) {
-        return true;
-      }
-      if (snapshotRgba(styleAt(k, 11))[3] >= 0.5) return true;
-      if ((niLayoutText[k] || '').trim().length > 0) return true;
-      return false;
-    };
-    const hasVisualIconGraphic = (ni: number): boolean => {
-      if (hasCssBgUrl(ni)) return true;
-      const kids = childrenByParent[ni];
-      if (!kids || kids.length === 0 || kids.length > 4) return false;
-      for (const k of kids) {
-        const kt = tagOf(k);
-        if (kt === 'SVG') return true;
-        if (kt === '::BEFORE' || kt === '::AFTER') {
-          if (hasPaintedPseudoIcon(k)) return true;
-        }
-        if (kt === 'IMG') {
-          const kr = niRect[k];
-          if (kr && kr[2] >= 12 && kr[3] >= 12) return true;
-        }
-        if (kt === 'SPAN' || kt === 'I' || kt === 'DIV') {
-          if (hasCssBgUrl(k)) return true;
-          const gk = childrenByParent[k];
-          if (gk && gk.length <= 2 && gk.some((g) => tagOf(g) === 'SVG' || hasCssBgUrl(g) || ((tagOf(g) === '::BEFORE' || tagOf(g) === '::AFTER') && hasPaintedPseudoIcon(g)))) return true;
-        }
-      }
-      return false;
-    };
-
     const isNativeControl = NATIVE_INPUT_TAGS.has(r.tag) || r.tag === 'SELECT' || r.tag === 'BUTTON' || r.tag === 'A' || r.tag === 'SUMMARY' || (r.tag === 'LABEL' && NATIVE_CHECK_TYPES.has(r.inputType));
     const isRoleControl =
       r.roleAttr === 'button' ||
@@ -782,9 +763,9 @@ export function finalizeDocCandidates(d: DocFullState): void {
     const hasDirectText = (directTextByParent[r.ni]?.length ?? 0) > 0;
     const isEditableControl = r.editable && r.docRect[2] >= 24 && r.docRect[3] >= 16 && rectArea(r.docRect) < vpArea * 0.65;
     const smallControl =
-      (isNativeControl || isRoleControl || r.hasListener || r.cursorPointer) &&
-      r.docRect[2] >= 14 && r.docRect[2] <= 96 && r.docRect[3] >= 14 && r.docRect[3] <= 96;
-    const graphic = smallControl && hasVisualIconGraphic(r.ni);
+      (isNativeControl || isRoleControl || r.hasListener || r.cursorPointer || r.isClickable) &&
+      r.docRect[2] >= 12 && r.docRect[2] <= 96 && r.docRect[3] >= 12 && r.docRect[3] <= 96;
+    const graphic = smallControl && hasVisualIconGraphic(d, r.ni);
     if (smallControl && r.tag === 'BUTTON' && r.text && r.text.length <= 52) {
       r.buttonGlyph = buttonGlyph(r);
       if (!r.buttonGlyph) {
@@ -804,25 +785,52 @@ export function finalizeDocCandidates(d: DocFullState): void {
     if (!r.text && r.nameHint && !r.externalLabelBids?.length &&
         (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button') &&
         Math.min(r.docRect[2], r.docRect[3]) >= 12 && Math.max(r.docRect[2], r.docRect[3]) <= 24 &&
-        hasCssBgUrl(r.ni) && isolatedSprite(r)) {
+        hasCssBgUrl(d, r.ni) && isolatedSprite(r)) {
       r.isolatedSprite = true;
       r.graphicOnly = true;
     }
-    if (graphic && !r.text && !r.externalLabelBids?.length &&
-        (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button' || r.cursorPointer || r.hasListener)) r.graphicOnly = true;
     const isZeroTextIconBtn = r.toolbarGlyph || smallControl &&
       (graphic ||
-        ((r.tag === 'BUTTON' || r.roleAttr === 'button' || (r.tag === 'A' && (r.hasListener || r.cursorPointer))) &&
+        ((r.tag === 'BUTTON' || r.roleAttr === 'button' || (r.tag === 'A' && (r.hasListener || r.cursorPointer || r.isClickable))) &&
           r.docRect[2] >= 20 &&
           r.docRect[3] >= 20 &&
           (r.optique.isSolidFill || r.optique.hasBorder)));
+    const isUnpaintedTextlessAction =
+      !r.text &&
+      !r.editable &&
+      !r.externalLabelBids?.length &&
+      !r.buttonCaption &&
+      !r.isDropdown &&
+      !NATIVE_INPUT_TAGS.has(r.tag) &&
+      r.tag !== 'SELECT' &&
+      r.tag !== 'TEXTAREA' &&
+      r.tag !== 'IMG' &&
+      r.tag !== 'VIDEO' &&
+      r.tag !== 'LABEL' &&
+      (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button' || r.hasListener || r.cursorPointer || r.isClickable);
+    if (
+      ((graphic || isZeroTextIconBtn) &&
+        !r.text &&
+        !r.externalLabelBids?.length &&
+        (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button' || r.cursorPointer || r.hasListener || r.isClickable)) ||
+      (isUnpaintedTextlessAction && r.nameHint.length > 0)
+    ) {
+      r.graphicOnly = true;
+    }
+    if (
+      r.optique.ownBgAlpha < 0.95 &&
+      (r.graphicOnly || (r.tag === 'INPUT' && r.inputType === 'image')) &&
+      hasForeignTextOverlap(r)
+    ) {
+      r.foreignTextOverlap = true;
+    }
     const isVisualPillSwitch =
-      (r.hasListener || r.cursorPointer) &&
+      (r.hasListener || r.cursorPointer || r.isClickable) &&
       r.childCount <= 2 &&
       r.docRect[2] >= 16 && r.docRect[2] <= 76 && r.docRect[3] >= 14 && r.docRect[3] <= 44 &&
       (r.optique.isSolidFill || r.optique.hasBorder) &&
       r.optique.borderRadius >= 6;
-    const isCustomClickable = (r.hasListener || r.cursorPointer) && r.childCount <= 4 && (r.text.length > 0 || r.nameHint.length > 0) && rectArea(r.docRect) < vpArea * 0.45;
+    const isCustomClickable = (r.hasListener || r.cursorPointer || r.isClickable) && r.childCount <= 4 && (r.text.length > 0 || r.nameHint.length > 0) && rectArea(r.docRect) < vpArea * 0.45;
     const isLeafText = (hasDirectText || Boolean(r.preBlockId)) && r.text.length > 0 && r.childCount <= 3;
     const isRichTableCell = inlineRichTableCellNis.has(r.ni) && r.text.length > 0;
     const isLabelWithText = r.tag === 'LABEL' && r.text.length > 0 && r.childCount <= 4;
@@ -858,21 +866,46 @@ export function finalizeDocCandidates(d: DocFullState): void {
 
     if (!isIconBtn && !isCustomClickable && !isEditableControl && !isZeroTextIconBtn && !isVisualPillSwitch && !isLeafText && !isRichTableCell && !isLabelWithText && !isEditorialBlock && !isSemanticMetric && !isMediaImage && !isInformativeImg) continue;
 
-    // Éviter le doublon d'un <a> image-seule quand son enfant <img> porte déjà le href et l'imgSrc
-    if (r.isImgLinkOnly && rawImgByParent.has(r.ni)) continue;
+    // Éviter le doublon d'un <a> image-seule quand son enfant <img> photo (>= 48×48) est conservé,
+    // en propageant `guardNameHints` et `isClickable` (même sous `cursor:default`) vers l'<img> survivant.
+    if (r.isImgLinkOnly && rawImgByParent.has(r.ni)) {
+      const childImg = rawImgByParent.get(r.ni)!;
+      childImg.isClickable = true;
+      mergeGuardHints(childImg, r.guardNameHints);
+      continue;
+    }
+    // Ne pas émettre une petite icône <img> (< 48×48) en doublon d'un <a> icône-seule déjà conservé (anti-fuite `alt`).
+    if (r.tag === 'IMG' && !isLargeMediaImageRaw(r)) {
+      const p1 = r.parentIdx;
+      const p2 = p1 >= 0 ? parentOf(p1) : -1;
+      if ((p1 >= 0 && iconLinkParents.has(p1)) || (p2 >= 0 && iconLinkParents.has(p2))) continue;
+    }
 
-    // Éviter le doublon d'un <span>/<b>/<i> interne à l'intérieur d'un <button>/<a> déjà retenu
-    // (texte identique, icône vide, ou enfant de formatage inline dont le texte est déjà contenu dans le `<a>`/`<button>` parent de la même cellule).
-    if (!isNativeControl && !isRoleControl && !r.hasListener && !isMediaImage && r.parentIdx >= 0) {
+    // Éviter le doublon d'un <span>/<b>/<i> interne à l'intérieur d'un contrôle interactif parent déjà retenu
+    // (texte identique, icône/décoration sans texte, ou enfant de formatage inline dans une même cellule).
+    if (!isNativeControl && !isRoleControl && !isMediaImage && r.parentIdx >= 0) {
       const p = rawByNi[r.parentIdx];
-      if (
-        p &&
-        (INTERACTIVE_TAGS.has(p.tag) || p.roleAttr === 'button' || p.roleAttr === 'link') &&
-        ((p.text === r.text && r.text.length > 0) || (!r.text && !r.nameHint && !p.text))
-      ) {
-        continue;
+      if (p) {
+        const parentIsInteractive =
+          INTERACTIVE_TAGS.has(p.tag) ||
+          p.roleAttr === 'button' ||
+          p.roleAttr === 'link' ||
+          p.hasListener ||
+          p.cursorPointer ||
+          p.isClickable;
+        if (r.hasListener && parentIsInteractive && p.guardNameHints?.length) {
+          mergeGuardHints(r, p.guardNameHints);
+        }
+        if (
+          !r.hasListener &&
+          parentIsInteractive &&
+          ((p.text === r.text && r.text.length > 0) || (!r.text && !r.nameHint))
+        ) {
+          continue;
+        }
       }
       if (
+        !r.hasListener &&
         r.tableCell &&
         r.text.length > 0 &&
         /^(?:SPAN|B|STRONG|EM|I|SMALL|SUP|SUB|U|MARK|TIME|CODE|ABBR)$/.test(r.tag)

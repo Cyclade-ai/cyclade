@@ -38,6 +38,7 @@ export interface AtomEvidence {
   menuTriggers?: true;
   unnamedGraphicControls?: true;
   isolatedSprites?: true;
+  foreignTextOverlap?: true;
   symbolActions?: true;
   dimmedActions?: true;
   rowChecks?: true;

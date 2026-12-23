@@ -505,6 +505,7 @@ export function hasPaintedTransparentIcon(
   h: number,
   hasBorder = false,
   dpr = 1,
+  require2dSpan = false,
 ): boolean {
   const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   if (
@@ -512,27 +513,48 @@ export function hasPaintedTransparentIcon(
     y < 0 ||
     x + w > img.width ||
     y + h > img.height ||
-    Math.min(w, h) < Math.round(14 * scale) ||
+    Math.min(w, h) < Math.round((hasBorder ? 14 : 12) * scale) ||
     Math.max(w, h) > Math.round(128 * scale)
   ) {
     return false;
   }
-  const { rgb, width } = img;
+  const { rgb, width, height } = img;
   const minDim = Math.min(w, h);
+  const tinyFullBleed = !hasBorder && minDim <= Math.round(16 * scale);
   const pad = hasBorder
     ? Math.max(3, Math.round(minDim * 0.16))
-    : minDim <= 22
-      ? 1
-      : Math.max(2, Math.round(minDim * 0.10));
+    : tinyFullBleed
+      ? 0
+      : minDim <= Math.round(22 * scale)
+        ? Math.max(1, Math.round(scale))
+        : Math.max(2, Math.round(minDim * 0.10));
   if (w - 2 * pad < 6 || h - 2 * pad < 6) return false;
   const rim: number[] = [];
-  for (let j = pad; j < h - pad; j++) {
-    for (let i = pad; i < w - pad; i++) {
-      if (i !== pad && j !== pad && i !== w - pad - 1 && j !== h - pad - 1) continue;
-      // Exclude the 4 extreme corners on bordered circular buttons where a rounded 1px stroke touches the inset corner.
-      if (hasBorder && (i <= pad + 1 || i >= w - pad - 2) && (j <= pad + 1 || j >= h - pad - 2)) continue;
-      const k = ((j + y) * width + i + x) * 3;
-      rim.push((rgb[k] * 54 + rgb[k + 1] * 183 + rgb[k + 2] * 19) >> 8);
+  if (tinyFullBleed) {
+    // Sample 1px outside the tiny <=16px full-bleed SVG icon so the icon's own strokes don't pollute the rim median.
+    const ox0 = Math.max(0, x - 1), oy0 = Math.max(0, y - 1);
+    const ox1 = Math.min(width - 1, x + w), oy1 = Math.min(height - 1, y + h);
+    for (let px = ox0; px <= ox1; px++) {
+      for (const py of [oy0, oy1]) {
+        const k = (py * width + px) * 3;
+        rim.push((rgb[k] * 54 + rgb[k + 1] * 183 + rgb[k + 2] * 19) >> 8);
+      }
+    }
+    for (let py = oy0 + 1; py < oy1; py++) {
+      for (const px of [ox0, ox1]) {
+        const k = (py * width + px) * 3;
+        rim.push((rgb[k] * 54 + rgb[k + 1] * 183 + rgb[k + 2] * 19) >> 8);
+      }
+    }
+  } else {
+    for (let j = pad; j < h - pad; j++) {
+      for (let i = pad; i < w - pad; i++) {
+        if (i !== pad && j !== pad && i !== w - pad - 1 && j !== h - pad - 1) continue;
+        // Exclude the 4 extreme corners on bordered circular buttons where a rounded 1px stroke touches the inset corner.
+        if (hasBorder && (i <= pad + 1 || i >= w - pad - 2) && (j <= pad + 1 || j >= h - pad - 2)) continue;
+        const k = ((j + y) * width + i + x) * 3;
+        rim.push((rgb[k] * 54 + rgb[k + 1] * 183 + rgb[k + 2] * 19) >> 8);
+      }
     }
   }
   if (rim.length < 12) return false;
@@ -547,8 +569,11 @@ export function hasPaintedTransparentIcon(
   let fg = 0;
   let total = 0;
   let minFx = Infinity, maxFx = -Infinity, minFy = Infinity, maxFy = -Infinity;
-  for (let j = pad + 1; j < h - pad - 1; j++) {
-    for (let i = pad + 1; i < w - pad - 1; i++) {
+  const innerStart = tinyFullBleed ? 0 : pad + 1;
+  const innerEndY = tinyFullBleed ? h : h - pad - 1;
+  const innerEndX = tinyFullBleed ? w : w - pad - 1;
+  for (let j = innerStart; j < innerEndY; j++) {
+    for (let i = innerStart; i < innerEndX; i++) {
       const k = ((j + y) * width + i + x) * 3;
       const luma = (rgb[k] * 54 + rgb[k + 1] * 183 + rgb[k + 2] * 19) >> 8;
       total++;
@@ -562,12 +587,144 @@ export function hasPaintedTransparentIcon(
     }
   }
   if (total < 16 || fg < 5) return false;
+  if (tinyFullBleed) {
+    // Reject through-lines (e.g. an empty 12×12 <svg> sitting over a continuous page border line):
+    // if contrasting pixels touch BOTH opposite outer edges at the same row or column, it is background bleed.
+    const oxL = x - 1, oxR = x + w, oyT = y - 1, oyB = y + h;
+    if (oxL >= 0 && oxR < width) {
+      for (let py = y; py < y + h; py++) {
+        const kL = (py * width + oxL) * 3;
+        const kR = (py * width + oxR) * 3;
+        const lL = (rgb[kL] * 54 + rgb[kL + 1] * 183 + rgb[kL + 2] * 19) >> 8;
+        const lR = (rgb[kR] * 54 + rgb[kR + 1] * 183 + rgb[kR + 2] * 19) >> 8;
+        if (Math.abs(lL - med) >= 36 && Math.abs(lR - med) >= 36) return false;
+      }
+    }
+    if (oyT >= 0 && oyB < height) {
+      for (let px = x; px < x + w; px++) {
+        const kT = (oyT * width + px) * 3;
+        const kB = (oyB * width + px) * 3;
+        const lT = (rgb[kT] * 54 + rgb[kT + 1] * 183 + rgb[kT + 2] * 19) >> 8;
+        const lB = (rgb[kB] * 54 + rgb[kB + 1] * 183 + rgb[kB + 2] * 19) >> 8;
+        if (Math.abs(lT - med) >= 36 && Math.abs(lB - med) >= 36) return false;
+      }
+    }
+  }
   const spanX = maxFx - minFx + 1;
   const spanY = maxFy - minFy + 1;
-  const hasGlyphSpan = (spanX >= 4 && spanY >= 4) || (spanX >= 7 && spanY >= 2 && fg >= 8);
+  const hasGlyphSpan = tinyFullBleed || require2dSpan
+    ? spanX >= Math.round(4 * scale) && spanY >= Math.round(4 * scale)
+    : (spanX >= 4 && spanY >= 4) || (spanX >= 7 && spanY >= 2 && fg >= 8);
   if (!hasGlyphSpan) return false;
   const ratio = fg / total;
   return ratio >= 0.012 && ratio <= 0.65;
+}
+
+/**
+ * Verifies that a CSS `background-image` or solid-badge icon control (`<div role="button">`,
+ * `<a aria-label>`, `<button>`) paints genuine 2D high-contrast pixels inside its box on a clean
+ * outer surround (rejecting uniform `#ececec`/white decoys AND transparent boxes over page text).
+ */
+export function hasPaintedBgIcon(
+  img: DecodedRgbImage,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  hasBorder = false,
+  dpr = 1,
+  borderWidthCss = 0,
+): boolean {
+  const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const { rgb, width: imgW, height: imgH } = img;
+  // Run the 4-sided clean outer perimeter check FIRST so a transparent 1×1 PNG floating over
+  // running text or a border line can NEVER shortcut through `hasPaintedTransparentIcon`.
+  const topRim: number[] = [], botRim: number[] = [], leftRim: number[] = [], rightRim: number[] = [];
+  const ox0 = Math.max(0, x - 1), oy0 = Math.max(0, y - 1);
+  const ox1 = Math.min(imgW - 1, x + w), oy1 = Math.min(imgH - 1, y + h);
+  for (let px = ox0; px <= ox1; px++) {
+    const oT = (oy0 * imgW + px) * 3;
+    topRim.push((rgb[oT] * 54 + rgb[oT + 1] * 183 + rgb[oT + 2] * 19) >> 8);
+    const oB = (oy1 * imgW + px) * 3;
+    botRim.push((rgb[oB] * 54 + rgb[oB + 1] * 183 + rgb[oB + 2] * 19) >> 8);
+  }
+  for (let py = oy0 + 1; py < oy1; py++) {
+    const oL = (py * imgW + ox0) * 3;
+    leftRim.push((rgb[oL] * 54 + rgb[oL + 1] * 183 + rgb[oL + 2] * 19) >> 8);
+    const oR = (py * imgW + ox1) * 3;
+    rightRim.push((rgb[oR] * 54 + rgb[oR + 1] * 183 + rgb[oR + 2] * 19) >> 8);
+  }
+  const outerRim = [...topRim, ...botRim, ...leftRim, ...rightRim];
+  if (outerRim.length >= 12) {
+    const sortedOuter = [...outerRim].sort((a, b) => a - b);
+    const outerMed = sortedOuter[sortedOuter.length >> 1];
+    const sideClean = (arr: number[]) => arr.filter((v) => Math.abs(v - outerMed) <= 16).length;
+    if (sideClean(outerRim) < outerRim.length * 0.90) return false;
+    // Reject text/line bleed cutting across BOTH opposite outer edges (e.g. transparent decoy over running text)
+    const leftDirty = leftRim.length - sideClean(leftRim);
+    const rightDirty = rightRim.length - sideClean(rightRim);
+    const topDirty = topRim.length - sideClean(topRim);
+    const botDirty = botRim.length - sideClean(botRim);
+    if ((leftDirty >= 2 && rightDirty >= 2) || (topDirty >= 2 && botDirty >= 2)) return false;
+  }
+  if (hasPaintedTransparentIcon(img, x, y, w, h, hasBorder, dpr)) return true;
+
+  const borderPx = hasBorder ? Math.max(Math.ceil((borderWidthCss || 1) * scale) + 1, Math.round(2 * scale)) : 0;
+  const padX = Math.max(borderPx, Math.max(1, Math.round(w * 0.08)));
+  const padY = Math.max(borderPx, Math.max(1, Math.round(h * 0.08)));
+  const x0 = Math.max(0, x + padX);
+  const y0 = Math.max(0, y + padY);
+  const x1 = Math.min(imgW, x + w - padX);
+  const y1 = Math.min(imgH, y + h - padY);
+  if (x1 - x0 < 6 || y1 - y0 < 6) return false;
+  const lumas: number[] = [];
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+  const rowIds: number[] = [];
+  const colIds: number[] = [];
+  const sxStep = Math.max(1, Math.floor((x1 - x0) / 12));
+  const syStep = Math.max(1, Math.floor((y1 - y0) / 12));
+  for (let py = y0, rIdx = 0; py < y1; py += syStep, rIdx++) {
+    const row = py * imgW;
+    for (let px = x0, cIdx = 0; px < x1; px += sxStep, cIdx++) {
+      const o = (row + px) * 3;
+      rs.push(rgb[o]);
+      gs.push(rgb[o + 1]);
+      bs.push(rgb[o + 2]);
+      lumas.push((rgb[o] * 54 + rgb[o + 1] * 183 + rgb[o + 2] * 19) >> 8);
+      rowIds.push(rIdx);
+      colIds.push(cIdx);
+    }
+  }
+  const n = lumas.length;
+  if (n < 12) return false;
+  const sortedL = [...lumas].sort((u, v) => u - v);
+  const spread = sortedL[Math.floor(n * 0.90)] - sortedL[Math.floor(n * 0.10)];
+  const sR = [...rs].sort((u, v) => u - v);
+  const sG = [...gs].sort((u, v) => u - v);
+  const sB = [...bs].sort((u, v) => u - v);
+  const mid = n >> 1;
+  const medR = sR[mid], medG = sG[mid], medB = sB[mid];
+  const dRows = new Set<number>();
+  const dCols = new Set<number>();
+  let hits = 0;
+  for (let k = 0; k < n; k++) {
+    const dL = Math.abs(lumas[k] - sortedL[mid]);
+    const dr = rs[k] - medR, dg = gs[k] - medG, db = bs[k] - medB;
+    const chromaSpan = Math.max(dr, dg, db) - Math.min(dr, dg, db);
+    if (dL >= 36 || chromaSpan >= 48) {
+      hits++;
+      dRows.add(rowIds[k]);
+      dCols.add(colIds[k]);
+    }
+  }
+  return (
+    hits >= Math.max(4, Math.ceil(n * 0.04)) &&
+    dRows.size >= 2 &&
+    dCols.size >= 2 &&
+    (spread >= 40 || hits >= Math.ceil(n * 0.08))
+  );
 }
 
 export function measureIconShape(

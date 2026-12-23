@@ -1,5 +1,6 @@
 import {
   buttonGlyphs,
+  foreignTextOverlapControls,
   hiddenInputValues,
   isolatedSprites,
   paintedCrosses,
@@ -9,6 +10,7 @@ import {
 } from "../control-identity";
 import {
   hasCleanIconRim,
+  hasPaintedBgIcon,
   hasPaintedOpaqueIcon,
   hasPaintedTransparentIcon,
   iconForeground,
@@ -274,13 +276,20 @@ export function auditSpecialControlAtom(
         const sprite = isolatedSprites.has(a);
         const needsShapeCheck = sprite || a.optique.ownBgAlpha < 0.95;
         const shape = needsShapeCheck ? measureIconShape(img, a, ...box, dpr) : undefined;
+        const foreignTextOverlap = a.optique.ownBgAlpha < 0.95 && foreignTextOverlapControls.has(a);
         const transparentSvgOk =
+          !foreignTextOverlap &&
           !sprite &&
           a.optique.ownBgAlpha < 0.95 &&
           a.childCount > 0 &&
           !a.hasBgImage &&
           ((hasCleanIconRim(img, ...box, dpr) && Boolean(shape && supportedShape(shape))) ||
-            hasPaintedTransparentIcon(img, ...box, Boolean(a.optique.hasBorder), dpr));
+            (!a.isImgLinkOnly && hasPaintedTransparentIcon(img, ...box, Boolean(a.optique.hasBorder), dpr)) ||
+            (w >= 12 &&
+              w <= 96 &&
+              h >= 12 &&
+              h <= 96 &&
+              hasPaintedBgIcon(img, ...box, Boolean(a.optique.hasBorder), dpr, a.optique.borderWidth || 0)));
         // CSS background-image sprite toggle switch (e.g. `<div role="button" aria-pressed="true">`
         // with a 70×31 track/knob sprite): still strips unpainted `aria-label` unconditionally, and
         // stays visible ONLY when rendered interior pixels prove strong luminance contrast (p90-p10 >= 45).
@@ -320,11 +329,23 @@ export function auditSpecialControlAtom(
             }
           }
         }
-        if (a.optique.opacity < 0.9 || a.pointerNone ||
-            (sprite ? !shape || !supportedShape(shape) :
+        // CSS background-image icon button/link (e.g. `<div role="button" aria-label>` or `<a aria-label>`,
+        // including 12–24px isolated sprites): ALWAYS strips unpainted `aria-label` from 1D, and stays visible
+        // ONLY on verified 2D interior contrast surrounded by a clean outer rim.
+        const paintedBgIconOk =
+          !foreignTextOverlap &&
+          Boolean(a.hasBgImage) &&
+          !paintedBgToggleOk &&
+          w >= 12 &&
+          w <= 96 &&
+          h >= 12 &&
+          h <= 96 &&
+          hasPaintedBgIcon(img, ...box, Boolean(a.optique.hasBorder), dpr, a.optique.borderWidth || 0);
+        if (a.optique.opacity < 0.9 || a.pointerNone || foreignTextOverlap ||
+            (sprite ? !((shape && supportedShape(shape)) || paintedBgIconOk) :
               a.optique.ownBgAlpha >= 0.95
                 ? !(iconForeground(img, a, ...box, dpr) || hasPaintedOpaqueIcon(img, a, ...box, dpr))
-                : (!transparentSvgOk && !paintedBgToggleOk))) {
+                : (!transparentSvgOk && !paintedBgToggleOk && !paintedBgIconOk))) {
           a.opticallyInvisible = true;
         } else if (shape && shape.crossedStrokes) paintedCrosses.add(a);
       } else if (a.zPlane >= 1) {
@@ -355,7 +376,8 @@ export function auditSpecialControlAtom(
         const visW = cx1 - cx0;
         const visH = cy1 - cy0;
         let imageVisible = false;
-        if (a.optique.opacity >= 0.9 && !a.pointerNone && visW >= 8 && visH >= 8) {
+        const imgForeignTextOverlap = a.optique.ownBgAlpha < 0.95 && foreignTextOverlapControls.has(a);
+        if (!imgForeignTextOverlap && a.optique.opacity >= 0.9 && !a.pointerNone && visW >= 8 && visH >= 8) {
           champ.security.pixelAuditedNodes += 1;
           const box: [number, number, number, number] = [
             Math.round(vx * sx),
@@ -365,15 +387,18 @@ export function auditSpecialControlAtom(
           ];
           const dpr = Math.max(1, (sx + sy) * 0.5);
           if (
-            hasPaintedTransparentIcon(img, ...box, Boolean(a.optique.hasBorder), dpr) ||
+            hasPaintedTransparentIcon(img, ...box, Boolean(a.optique.hasBorder), dpr, true) ||
             (a.optique.ownBgAlpha >= 0.95 && hasPaintedOpaqueIcon(img, a, ...box, dpr))
           ) {
             imageVisible = true;
           } else {
-            const x0 = Math.max(0, Math.min(imgW - 1, Math.round((cx0 + Math.min(4, visW * 0.15)) * sx)));
-            const y0 = Math.max(0, Math.min(imgH - 1, Math.round((cy0 + Math.min(4, visH * 0.15)) * sy)));
-            const x1 = Math.max(x0 + 1, Math.min(imgW, Math.round((cx1 - Math.min(4, visW * 0.15)) * sx)));
-            const y1 = Math.max(y0 + 1, Math.min(imgH, Math.round((cy1 - Math.min(4, visH * 0.15)) * sy)));
+            const bInset = a.optique.hasBorder ? Math.max(1, Math.ceil(a.optique.borderWidth || 1)) + 1 : 0;
+            const inX = Math.max(bInset, Math.min(2, visW * 0.08));
+            const inY = Math.max(bInset, Math.min(2, visH * 0.08));
+            const x0 = Math.max(0, Math.min(imgW - 1, Math.round((cx0 + inX) * sx)));
+            const y0 = Math.max(0, Math.min(imgH - 1, Math.round((cy0 + inY) * sy)));
+            const x1 = Math.max(x0 + 1, Math.min(imgW, Math.round((cx1 - inX) * sx)));
+            const y1 = Math.max(y0 + 1, Math.min(imgH, Math.round((cy1 - inY) * sy)));
             const sw = x1 - x0;
             const sh = y1 - y0;
             if (sw >= 4 && sh >= 4) {

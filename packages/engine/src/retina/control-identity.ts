@@ -49,6 +49,7 @@ export const dialogQuestions = atomFieldView('dialogQuestion');
 export const menuTriggers = atomFlagView('menuTriggers');
 export const unnamedGraphicControls = atomFlagView('unnamedGraphicControls');
 export const isolatedSprites = atomFlagView('isolatedSprites');
+export const foreignTextOverlapControls = atomFlagView('foreignTextOverlap');
 export const buttonGlyphs = atomFieldView('buttonGlyph');
 export const toolbarGlyphs = atomFieldView('toolbarGlyph');
 export const paintedChevrons = atomFieldView('paintedChevron');
