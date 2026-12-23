@@ -625,12 +625,13 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       : 0;
     const isMainContent = isInsideMainContent(ni);
     const isBreadcrumb = tag === 'A' && isInsideBreadcrumb(ni);
+    const isInlineRichList = inlineList || (tag === 'LI' && tableCellText.handled && tableCellText.text.length > 0);
     const isProseBlock =
       !isInteractiveTag &&
       !isDropdown &&
       !isToggle &&
       text.length >= 28 &&
-      (PROSE_BLOCK_TAGS.has(tag) || inlineList || ((tag === 'LI' || tag === 'DD') && text.length >= 60 && (isMainContent || directTxt.length >= 20))) &&
+      (PROSE_BLOCK_TAGS.has(tag) || isInlineRichList || ((tag === 'LI' || tag === 'DD') && text.length >= 60 && (isMainContent || directTxt.length >= 20))) &&
       !isInsideBreadcrumb(ni);
     const hasChevronCue =
       (isClickable || isBtnLike || tag === 'SELECT' || roleAttr === 'combobox') &&
