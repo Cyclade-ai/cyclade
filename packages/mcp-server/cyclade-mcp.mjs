@@ -34,6 +34,7 @@ import { openPeekSession, killAllPeekSessionsSync } from './peek-window.mjs';
 import {
   buildCompactStepsPreview,
   formatMcpSsrfGuidance,
+  formatSafeDialogMessage,
   formatSafeDownloadDisplayName,
   formatTlsErrorHint,
   isLoopbackUrl,
@@ -503,7 +504,7 @@ function receiptError(code) {
 }
 
 function conditionReceipt(res, engine, action, dialogs = []) {
-  const dlgLine = formatDialogSummary(dialogs);
+  const dlgLine = formatDialogSummary(dialogs, { includeMessage: false });
   const dlgPrefix = dlgLine ? `${dlgLine}\n` : '';
   if (!res?.until) {
     const errRec = receiptError('ACTION_UNVERIFIED');
@@ -577,11 +578,15 @@ function extractWorldMeta(world, engine) {
 
 /**
  * Formats native JS dialogs observed during a tool call into a strictly Anti-IPI-safe
- * single-line header. NEVER includes raw attacker-authored `dialog.message` or `promptText`.
+ * single-line header. Clean, short site questions (<= 120 chars, redacted & bracket-neutralized)
+ * are surfaced quoted on non-receipt responses; any message carrying prompt-injection directives,
+ * `#`/`[@N` 1D forgery, or BiDi/homoglyph obfuscation is completely suppressed.
  */
-function formatDialogSummary(dialogs) {
+function formatDialogSummary(dialogs, opts = {}) {
   if (!Array.isArray(dialogs) || dialogs.length === 0) return '';
-  const counts = new Map();
+  const includeMessage = opts.includeMessage !== false;
+  const taintedSecrets = opts.taintedSecrets || null;
+  const groups = new Map();
   for (const d of dialogs) {
     const rawType = typeof d?.dialogType === 'string' ? d.dialogType : 'dialog';
     const kind =
@@ -590,9 +595,19 @@ function formatDialogSummary(dialogs) {
         : 'dialog';
     const outcome = kind === 'alert' ? 'acknowledged' : d?.accepted ? 'accepted' : 'dismissed';
     const label = `${kind} (${outcome})`;
-    counts.set(label, (counts.get(label) || 0) + 1);
+    const safeMsg = includeMessage ? formatSafeDialogMessage(d?.message, taintedSecrets) : '';
+    const existing = groups.get(label);
+    if (existing) {
+      existing.count += 1;
+      if (safeMsg && !existing.msg) existing.msg = safeMsg;
+    } else {
+      groups.set(label, { count: 1, msg: safeMsg });
+    }
   }
-  const parts = Array.from(counts.entries()).map(([label, n]) => (n > 1 ? `${n}x ${label}` : label));
+  const parts = Array.from(groups.entries()).map(([label, { count, msg }]) => {
+    if (count > 1) return `${count}x ${label}`;
+    return msg ? `${label} — "${msg}"` : label;
+  });
   return parts.length ? `# dialog: ${parts.join(', ')}` : '';
 }
 
@@ -1094,6 +1109,7 @@ export function createCycladeMcpController(options = {}) {
       ? path.resolve(options.downloadDir.trim())
       : undefined;
   const hostOnCommitGate = typeof options.onCommitGate === 'function' ? options.onCommitGate : undefined;
+  const hostOnDialog = typeof options.onDialog === 'function' ? options.onDialog : undefined;
   const notify = typeof options.notify === 'function' ? options.notify : () => {};
 
   const sessionTrace = new CausalTraceBuffer(200);
@@ -1169,6 +1185,72 @@ export function createCycladeMcpController(options = {}) {
     };
   }
 
+  function attachEffectiveDialogHandler(targetPage) {
+    if (!targetPage || typeof targetPage.setDialogHandler !== 'function') return;
+    if (hostOnDialog) {
+      targetPage.setDialogHandler(
+        async (ev) => {
+          if (ev.dialogType === 'alert' || ev.dialogType === 'beforeunload') return true;
+          if (cancelled()) return false;
+          activeGateWaitHook?.(true);
+          try {
+            const url = targetPage.world?.url || targetPage.cdp?.lastUrl || '';
+            const decision = await hostOnDialog({ ...ev, url });
+            if (cancelled()) return false;
+            if (typeof decision === 'boolean') return decision;
+            if (decision && typeof decision === 'object') {
+              return {
+                accept: Boolean(decision.accept),
+                ...(typeof decision.promptText === 'string' ? { promptText: decision.promptText } : {}),
+              };
+            }
+            return false;
+          } catch {
+            return false;
+          } finally {
+            activeGateWaitHook?.(false);
+          }
+        },
+        { timeoutMs: 120_000 },
+      );
+      return;
+    }
+    if (!commitGateUi) return;
+    targetPage.setDialogHandler(
+      async (ev) => {
+        if (ev.dialogType === 'alert' || ev.dialogType === 'beforeunload') return true;
+        if (!targetPage.cdp || cancelled()) return false;
+        let chromeBinary = '';
+        try { chromeBinary = findChromiumBinary() || ''; } catch {}
+        activeGateWaitHook?.(true);
+        try {
+          const res = await openPeekSession(targetPage.cdp, {
+            mode: 'dialog_gate',
+            dialogType: ev.dialogType === 'prompt' ? 'prompt' : 'confirm',
+            dialogMessage: String(ev.message || ''),
+            defaultPrompt: typeof ev.defaultPrompt === 'string' ? ev.defaultPrompt : '',
+            reason: `Native ${ev.dialogType === 'prompt' ? 'prompt()' : 'confirm()'} dialog`,
+            detail: redactSensitiveUrl(targetPage.world?.url || targetPage.cdp?.lastUrl || ''),
+            chromeBinary,
+            waitForDone: true,
+            timeoutMs: 120_000,
+            signal: activeCallSignal || lifetime.signal,
+          });
+          if (!res.approved || cancelled()) return false;
+          if (ev.dialogType === 'prompt') {
+            return { accept: true, promptText: typeof res.promptText === 'string' ? res.promptText : '' };
+          }
+          return true;
+        } catch {
+          return false;
+        } finally {
+          activeGateWaitHook?.(false);
+        }
+      },
+      { timeoutMs: 125_000 },
+    );
+  }
+
   function pageOptions() {
     const onCommitGate = buildEffectiveCommitGateHandler();
     return {
@@ -1228,6 +1310,7 @@ export function createCycladeMcpController(options = {}) {
           }
           browser = conn.browser;
           page = conn.page;
+          attachEffectiveDialogHandler(page);
           const ti = await page.cdp.send('Target.getTargetInfo', {}, 1500).catch(() => null);
           const initTid = ti?.targetInfo?.targetId ? String(ti.targetInfo.targetId) : String(targets[0]?.id || '');
           activeRemoteTargetId = initTid || null;
@@ -1266,6 +1349,7 @@ export function createCycladeMcpController(options = {}) {
             throw new Error('The installed engine did not enable the HTTP policy.');
           }
           page = await browser.newPage(pOpts);
+          attachEffectiveDialogHandler(page);
           if (disposed) {
             await browser.close().catch(() => {});
             browser = null;
@@ -1360,6 +1444,7 @@ export function createCycladeMcpController(options = {}) {
       let conn = null;
       try {
         conn = await CycladeBrowser.connectPage(opened.webSocketDebuggerUrl, { ...pageOptions(), engine: options.engine });
+        attachEffectiveDialogHandler(conn.page);
         if (typeof conn.page?.registerTaintedSecret === 'function') {
           for (const sec of priorTainted) conn.page.registerTaintedSecret(sec);
         }
@@ -1472,6 +1557,7 @@ export function createCycladeMcpController(options = {}) {
         },
         pageOptions(),
       );
+      attachEffectiveDialogHandler(popupPage);
       if (typeof popupPage.registerTaintedSecret === 'function') {
         for (const sec of priorTainted) popupPage.registerTaintedSecret(sec);
       }
@@ -2167,7 +2253,7 @@ export function createCycladeMcpController(options = {}) {
         if (readCells) {
           const result = await pg.readCells(args.read, name === 'goto' ? { open: args.url } : {});
           const readDialogs = collectPageDialogs(pg, page);
-          const readDlgLine = formatDialogSummary(readDialogs);
+          const readDlgLine = formatDialogSummary(readDialogs, { includeMessage: false });
           if (cancelled()) return cancellation();
           if (!result.ok) {
             const errRec = receiptError('CELLS_' + result.reason.toUpperCase());
@@ -2212,7 +2298,10 @@ export function createCycladeMcpController(options = {}) {
           });
           if (res.blocked === 'disabled') {
             const disabledDialogs = collectPageDialogs(pg, page);
-            const disabledDlgLine = formatDialogSummary(disabledDialogs);
+            const disabledDlgLine = formatDialogSummary(disabledDialogs, {
+              includeMessage: !receipt,
+              taintedSecrets: typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined,
+            });
             const disabledDlgPrefix = disabledDlgLine ? `${disabledDlgLine}\n` : '';
             if (receipt) {
               const errRec = receiptError('DISABLED');
@@ -2242,7 +2331,9 @@ export function createCycladeMcpController(options = {}) {
           if (clickDownloads.length > 0) res = { ...res, _downloads: clickDownloads };
           if (res.copiedText && args.until === undefined) {
             const meta = extractWorldMeta(res.world, browser?.engine);
-            const dlgLine = formatDialogSummary(clickDialogs);
+            const dlgLine = formatDialogSummary(clickDialogs, {
+              taintedSecrets: typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined,
+            });
             const dlLine = formatDownloadSummary(clickDownloads, explicitDownloadDir);
             const preLines = [dlgLine, dlLine].filter(Boolean);
             const dlgPrefix = preLines.length ? `${preLines.join('\n')}\n` : '';
@@ -2296,7 +2387,7 @@ export function createCycladeMcpController(options = {}) {
                 ...('settle_ms' in args && { settleMs: args.settle_ms }),
               });
               const fieldDialogs = collectPageDialogs(pg, page);
-              const fieldDlgLine = formatDialogSummary(fieldDialogs);
+              const fieldDlgLine = formatDialogSummary(fieldDialogs, { includeMessage: false });
               const fieldDlgPrefix = fieldDlgLine ? `${fieldDlgLine}\n` : '';
               if (cancelled()) return cancellation();
               const { capture_ms, model_perception_ms, scene12, potion_loaded, http_status } =
@@ -2310,7 +2401,7 @@ export function createCycladeMcpController(options = {}) {
               };
             } catch (error) {
               const fieldErrDialogs = collectPageDialogs(pg, page);
-              const fieldErrDlgLine = formatDialogSummary(fieldErrDialogs);
+              const fieldErrDlgLine = formatDialogSummary(fieldErrDialogs, { includeMessage: false });
               const fieldErrDlgPrefix = fieldErrDlgLine ? `${fieldErrDlgLine}\n` : '';
               if (cancelled()) return cancellation();
               if (SsrfBlockedError && error instanceof SsrfBlockedError) {
@@ -2402,7 +2493,9 @@ export function createCycladeMcpController(options = {}) {
           }
           const found = await pg.find(qStr, occ);
           const findDialogs = collectPageDialogs(pg, page);
-          const findDlgLine = formatDialogSummary(findDialogs);
+          const findDlgLine = formatDialogSummary(findDialogs, {
+            taintedSecrets: typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined,
+          });
           const findDlgPrefix = findDlgLine ? `${findDlgLine}\n` : '';
           const meta = extractWorldMeta(found.world, browser?.engine);
           const safeQuery = redactTaintedText(found.query, pg.getTaintedSecrets());
@@ -2462,6 +2555,7 @@ export function createCycladeMcpController(options = {}) {
                   let conn = null;
                   try {
                     conn = await CycladeBrowser.connectPage(parentTarget.webSocketDebuggerUrl, { ...pageOptions(), engine: options.engine });
+                    attachEffectiveDialogHandler(conn.page);
                     if (typeof conn.page?.registerTaintedSecret === 'function') {
                       for (const sec of priorTainted) conn.page.registerTaintedSecret(sec);
                     }
@@ -2743,6 +2837,7 @@ export function createCycladeMcpController(options = {}) {
                 ? {
                     createPage: async () => {
                       const fp = await browser.newPage(flowPageOpts());
+                      attachEffectiveDialogHandler(fp);
                       spawnedFlowPages.push(fp);
                       return fp;
                     },
@@ -2934,7 +3029,10 @@ export function createCycladeMcpController(options = {}) {
         if (downloadHeader) {
           prefix = `${downloadHeader}\n` + prefix;
         }
-        const dialogHeader = formatDialogSummary(actionDialogs);
+        const dialogHeader = formatDialogSummary(actionDialogs, {
+          includeMessage: !receipt,
+          taintedSecrets: typeof page?.getTaintedSecrets === 'function' ? page.getTaintedSecrets() : pg?.getTaintedSecrets?.(),
+        });
         if (dialogHeader) {
           prefix = `${dialogHeader}\n` + prefix;
         }
@@ -2964,9 +3062,9 @@ export function createCycladeMcpController(options = {}) {
         };
       } catch (err) {
         const errDialogs = collectPageDialogs(pg, page);
-        const errDlgLine = formatDialogSummary(errDialogs);
-        const errDlgPrefix = errDlgLine ? `${errDlgLine}\n` : '';
         const errTainted = typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
+        const errDlgLine = formatDialogSummary(errDialogs, { includeMessage: !receipt, taintedSecrets: errTainted });
+        const errDlgPrefix = errDlgLine ? `${errDlgLine}\n` : '';
         const scrubErr = (s) => (errTainted && errTainted.size > 0 && typeof redactTaintedText === 'function' ? redactTaintedText(s, errTainted) : s);
         if (err?.code === 'SUBMISSION_CHANGED') {
           return { isError: true, content: [{ type: 'text', text:
@@ -3019,7 +3117,9 @@ export function createCycladeMcpController(options = {}) {
           const why = ambiguous ? 'AMBIGUOUS_TARGET: ' + err.candidates.length + ' prior matches.' : 'TARGET_NOT_FOUND: No matching target.';
           const focus = scrubErr(String(err.target)).slice(0, 160);
           const fresh = await pg?.observe({ focus, maxChars: 2400 }).catch(() => null);
-          const postErrDlg = formatDialogSummary([...errDialogs, ...collectPageDialogs(pg, page)]);
+          const postErrDlg = formatDialogSummary([...errDialogs, ...collectPageDialogs(pg, page)], {
+            taintedSecrets: errTainted,
+          });
           const postErrDlgPrefix = postErrDlg ? `${postErrDlg}\n` : '';
           if (cancelled()) return cancellation();
           const meta = extractWorldMeta(fresh?.world, browser?.engine);

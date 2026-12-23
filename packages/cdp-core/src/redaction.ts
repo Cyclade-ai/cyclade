@@ -10,7 +10,7 @@ export const SENSITIVE_SECRET_KEY_RE =
   /^(?:token|auth|auth_?header|session|jsessionid|phpsessid|aspsessionid|connect\.sid|access_?token|id_?token|refresh_?token|auth_?token|session_?token|csrf_?token|xsrf_?token|oauth_?token|bearer_?token|api_?key|apikey|api_?secret|secret_?key|private_?key|client_?secret|secret|password|passwd|jwt|session_?id|x-api-key|x_api_key|sig|signature)$/i;
 
 const INLINE_SECRET_KV_RE =
-  /(^|[?&;#!,/\s,"'{])(token|auth|auth_?header|session|jsessionid|phpsessid|aspsessionid|connect\.sid|access_?token|id_?token|refresh_?token|auth_?token|session_?token|csrf_?token|xsrf_?token|oauth_?token|bearer_?token|api_?key|apikey|api_?secret|secret_?key|private_?key|client_?secret|secret|password|passwd|jwt|session_?id|x-api-key|x_api_key|sig|signature)(["']?\s*[:=]\s*)(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s&;?#!,}"'\r\n]{1,512}))/gi;
+  /(^|[?&;#!,/\s,"'{])(token|auth|auth_?header|session|jsessionid|phpsessid|aspsessionid|connect\.sid|access_?token|id_?token|refresh_?token|auth_?token|session_?token|csrf_?token|xsrf_?token|oauth_?token|bearer_?token|api_?key|apikey|api_?secret|secret_?key|private_?key|client_?secret|secret|password|passwd|jwt|session_?id|x-api-key|x_api_key|sig|signature)(["']?\s*(?:[:=]|%3[dD])\s*)(?:"([^"\r\n]{1,512})"|'([^'\r\n]{1,512})'|([^\s&;?#!,}"'\r\n]{1,512}))/gi;
 
 const BEARER_TOKEN_RE = /\b(Bearer(?:%20|\+|\s)+)[A-Za-z0-9._~+/=%-]{16,}/gi;
 const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;

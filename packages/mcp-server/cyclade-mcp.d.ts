@@ -62,6 +62,14 @@ export interface CycladeMcpControllerOptions {
   geolocation?: { latitude: number; longitude: number; accuracy?: number };
   proxy?: { server: string; username?: string; password?: string; bypass?: string };
   onCommitGate?: CommitGateHandler;
+  /** Optional host-side callback for native JS `confirm()` / `prompt()` dialogs (never controlled by LLM arguments). */
+  onDialog?: (dialog: {
+    dialogType: string;
+    message: string;
+    defaultPrompt?: string;
+    url: string;
+  }) => boolean | { accept: boolean; promptText?: string } | Promise<boolean | { accept: boolean; promptText?: string }>;
+  downloadDir?: string;
   webmcpDir?: string;
   overlaysDir?: string;
   notify?: (method: string, params?: Record<string, unknown>) => void;

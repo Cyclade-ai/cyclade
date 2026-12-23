@@ -652,11 +652,15 @@ export function handleCdpEvent(
       const customFn = host.dialogHandler;
       // Custom handler timeout or throw MUST always fail-closed (`false`) for `confirm`/`prompt`.
       const failClosedAccept = dialogType === 'alert';
+      const timeoutMs =
+        typeof host.dialogTimeoutMs === 'number' && Number.isFinite(host.dialogTimeoutMs) && host.dialogTimeoutMs >= 500
+          ? Math.min(180_000, Math.round(host.dialogTimeoutMs))
+          : 5000;
       let dialogTimer: ReturnType<typeof setTimeout> | undefined;
       void Promise.race([
         Promise.resolve().then(() => customFn({ dialogType, message, defaultPrompt })),
         new Promise<boolean>((r) => {
-          dialogTimer = setTimeout(() => r(failClosedAccept), 5000);
+          dialogTimer = setTimeout(() => r(failClosedAccept), timeoutMs);
           dialogTimer.unref?.();
         }),
       ])

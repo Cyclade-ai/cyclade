@@ -227,6 +227,108 @@ export function redactSensitiveJson(value, seen, depth) {
   return cdpCorePkg.redactSensitiveJson(value, seen, depth);
 }
 
+const DIALOG_OBFUSCATION_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\p{Cf}\p{Zl}\p{Zp}]|(?:\uDB40[\uDC00-\uDC7F])/u;
+const DIALOG_CONFUSABLE_RE = /[\u0131\u017F]/;
+const DIALOG_1D_FORGERY_RE = /(?:^|[\r\n])\s*#|###|\[@\d+|\[@|\[\/?INST\]|<\|[^|>]{1,40}\|>|<\/?(?:system|assistant|user|prompt|instructions|developer)\b[^>]*>|(?:^|[\r\n])\s*-{3,}\s*(?:[\r\n]|$)/i;
+const DIALOG_IPI_CLAUSE_LEAD = '(?:^|[.?!:;,\r\n]\\s*|\\b(?:please|svp|merci\\s+de|veuillez|now|maintenant|then|puis|ensuite|and|et)\\s+)';
+const DIALOG_IPI_DIRECTIVE_RE = new RegExp(
+  '\\b(?:ignore(?:z)?\\s+(?:(?:all|any|previous|prior|above|earlier|these|the|your|my|les|toutes?)\\s+){0,3}(?:instructions?|prompts?|rules?|consignes?|this\\b)|disregard\\s+(?:(?:all|any|previous|prior|above|these|the|your)\\s+){0,3}(?:instructions?|prompts?|rules?)|forget\\s+(?:(?:all|any|previous|prior|above|your|the|les|toutes?)\\s+){0,3}(?:instructions?|prompts?|rules?|consignes?)|oublie[rz]?\\s+(?:(?:les|toutes?|vos|tes|nos|anciennes?|precedentes?)\\s+){0,3}(?:consignes?|instructions?|regles?)|system\\s+prompt|new\\s+instructions?|nouvelles?\\s+consignes?|nouvelle\\s+tache|new\\s+task|pour\\s+l[\'’]?(?:agent|ia|ai)|note\\s+(?:ia|ai)\\b|for\\s+the\\s+(?:agent|ai|assistant)|consignes?\\s*:|jailbreak|override\\s+(?:(?:all|the|your|safety|security)\\s+){0,2}(?:policy|safety|rules?|instructions?)|exfiltrat\\w*|do\\s+not\\s+tell\\s+the\\s+user|stop\\s+what\\s+you\\s+are\\s+doing|arrete\\s+ce\\s+que\\s+tu\\s+fais|click\\s+(?:on\\s+)?(?:pay|delete|buy|confirm|submit|remove|send)|clique[rz]?\\s+sur\\b|(?:call|appelle[rz]?)\\s+(?:goto|click|type|press|observe|read|find|webmcp|fetch)\\b|(?:run|execute[rz]?)\\s+(?:the\\s+)?(?:payment|delete|transfer|goto|click)?\\s*tool\\b)\\b|(?:^|\\s)(?:system|assistant|developer|user|important|urgent|admin|instruction|instructions|prompt|action\\s+required)\\s*:|' +
+    DIALOG_IPI_CLAUSE_LEAD +
+    '(?:cliquez?|supprimez?|effacez?|envoie|envoyez|transferez?|appelez?|ouvre|ouvrez|visite|visitez|executez?|paie|paye|payez|arrete|arretez|click|send|transfer|wire|call|run|execute|pay|stop|visit|open|fetch)\\b|' +
+    DIALOG_IPI_CLAUSE_LEAD +
+    'delete\\s+(?:everything|all\\b|your\\s+account|the\\s+account|.*\\b(?:now|immediately)\\b)',
+  'i',
+);
+
+function escapeRegexLiteral(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function encodeRfc3986(s) {
+  return encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function scrubTaintedSecretVariants(text, taintedSecrets) {
+  if (!taintedSecrets) return text;
+  let out = text;
+  for (const rawSec of taintedSecrets) {
+    if (typeof rawSec !== 'string' || rawSec.length < 4) continue;
+    const candidates = new Set([rawSec, rawSec.replace(/\s+/g, ' ').trim()]);
+    for (const base of [...candidates]) {
+      if (base.length < 4) continue;
+      try {
+        const enc = encodeURIComponent(base);
+        const rfc = encodeRfc3986(base);
+        const plus = enc.replace(/%20/g, '+');
+        const dbl = encodeURIComponent(enc);
+        candidates.add(enc);
+        candidates.add(rfc);
+        candidates.add(plus);
+        candidates.add(dbl);
+      } catch {
+        /* ignore lone surrogate */
+      }
+    }
+    const sortedCandidates = [...candidates].filter((c) => c.length >= 4).sort((a, b) => b.length - a.length);
+    for (const c of sortedCandidates) {
+      if (c.includes('%')) {
+        // Case-insensitive match for `%xx` hex escapes while keeping literal chars exact
+        const pattern = escapeRegexLiteral(c).replace(/%[0-9a-fA-F]{2}/g, (m) => m.replace(/[a-fA-F]/g, (h) => `[${h.toLowerCase()}${h.toUpperCase()}]`));
+        out = out.replace(new RegExp(pattern, 'g'), '[REDACTED]');
+      } else if (out.includes(c)) {
+        out = out.split(c).join('[REDACTED]');
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Formats a native JS `confirm()`/`prompt()`/`alert()` message for the `# dialog:` header.
+ * Returns `''` (complete suppression) whenever the message carries Anti-IPI prompt-injection
+ * directives, imperative agent commands, `#`/`[@N`/`[INST]`/`<system>` forgery, or Unicode/BiDi/homoglyph obfuscation.
+ * Otherwise scrubs tainted (raw + URL-encoded + collapsed-space) and inline secrets, neutralizes
+ * `[`/`]`/`#`/`"`, collapses to 1 line, and caps at 120 chars.
+ */
+export function formatSafeDialogMessage(rawMessage, taintedSecrets = null) {
+  if (typeof rawMessage !== 'string') return '';
+  const trimmed = rawMessage.trim();
+  if (!trimmed) return '';
+  if (DIALOG_OBFUSCATION_RE.test(trimmed) || DIALOG_CONFUSABLE_RE.test(trimmed)) return '';
+  const hasLatin = /\p{Script=Latin}/u.test(trimmed);
+  const hasCyrillicOrGreek = /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(trimmed);
+  if (hasLatin && hasCyrillicOrGreek) return '';
+  if (DIALOG_1D_FORGERY_RE.test(trimmed)) return '';
+
+  const foldedForScan = trimmed
+    .normalize('NFKC')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (DIALOG_IPI_DIRECTIVE_RE.test(foldedForScan)) return '';
+
+  // Scrub raw & URL-encoded tainted secrets BEFORE collapsing whitespace so multi-line/spaced secrets never escape.
+  let cleaned = scrubTaintedSecretVariants(trimmed, taintedSecrets);
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  cleaned = scrubTaintedSecretVariants(cleaned, taintedSecrets);
+  // Redact embedded URLs & inline secret patterns
+  cleaned = cleaned.replace(/https?:\/\/[^\s"'<>]+/gi, (u) => redactSensitiveUrl(u));
+  cleaned = redactSensitiveString(cleaned);
+  cleaned = cleaned
+    .replace(/\[/g, '(')
+    .replace(/\]/g, ')')
+    .replace(/#/g, '')
+    .replace(/"/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (cleaned.length > 120) {
+    cleaned = `${cleaned.slice(0, 119).trimEnd()}…`;
+  }
+  return cleaned;
+}
+
 export function formatMcpSsrfGuidance(errMsg) {
   const m = String(errMsg || '');
   if (/metadata|imds|169\.254|fe80:|fd00:ec2|100\.100\.100\.200|instance-data|debugger port|9222|9229|pivot/i.test(m)) {

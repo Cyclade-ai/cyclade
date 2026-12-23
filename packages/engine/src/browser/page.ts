@@ -1017,8 +1017,11 @@ export class CycladePage {
     }));
   }
 
-  setDialogHandler(handler: 'accept' | 'dismiss' | DialogHandler | null): void {
-    this.cdp.setDialogHandler(handler);
+  setDialogHandler(
+    handler: 'accept' | 'dismiss' | DialogHandler | null,
+    opts?: { timeoutMs?: number },
+  ): void {
+    this.cdp.setDialogHandler(handler, opts);
   }
 
   /** Consumes native JS dialogs observed since the last call (messages redacted for tainted secrets, SDK host use). */

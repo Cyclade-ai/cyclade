@@ -346,6 +346,7 @@ export interface CdpHost {
   readonly transport: CdpTransport;
   acceptDialogs: boolean;
   dialogHandler: DialogHandler | null;
+  dialogTimeoutMs: number;
   dialogs: DialogRecord[];
   console: ConsoleEntry[];
   network: NetEntry[];

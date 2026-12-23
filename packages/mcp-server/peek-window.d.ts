@@ -26,9 +26,12 @@ export interface OpenNativeLoginWindowResult {
 }
 
 export interface OpenPeekSessionOptions {
-  mode?: 'screencast' | 'commit_gate';
+  mode?: 'screencast' | 'commit_gate' | 'dialog_gate';
   reason?: string;
   detail?: string;
+  dialogType?: 'confirm' | 'prompt';
+  dialogMessage?: string;
+  defaultPrompt?: string;
   timeoutMs?: number;
   chromeBinary?: string;
   launchChromeApp?: boolean;
@@ -40,10 +43,11 @@ export interface OpenPeekSessionResult {
   url: string;
   authUrl?: string;
   oneTimeToken?: string;
-  status: 'open' | 'user_done' | 'approved' | 'rejected' | 'window_closed' | 'timeout' | 'aborted';
+  status: 'open' | 'user_done' | 'approved' | 'rejected' | 'window_closed' | 'timeout' | 'aborted' | 'launch_error';
   approved: boolean;
+  promptText?: string;
   launchedApp: boolean;
-  donePromise?: Promise<{ status: string; approved: boolean }>;
+  donePromise?: Promise<{ status: string; approved: boolean; promptText?: string }>;
   close?: () => Promise<void>;
 }
 

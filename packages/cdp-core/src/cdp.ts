@@ -102,6 +102,7 @@ export class CdpSession {
   private unsubDetach: (() => void) | null = null;
   acceptDialogs = false;
   private dialogHandler: DialogHandler | null = null;
+  dialogTimeoutMs = 5000;
   dialogs: DialogRecord[] = [];
   private readonly consumedDialogs = new WeakSet<DialogRecord>();
   console: ConsoleEntry[] = [];
@@ -164,7 +165,8 @@ export class CdpSession {
   }
 
   dispatchMouse(type: string, x: number, y: number, extra: Record<string, unknown> = {}): Promise<unknown> {
-    return this.send('Input.dispatchMouseEvent', { type, x, y, ...extra });
+    const timeoutMs = this.dialogHandler ? Math.max(15_000, this.dialogTimeoutMs + 5_000) : undefined;
+    return this.send('Input.dispatchMouseEvent', { type, x, y, ...extra }, timeoutMs);
   }
 
   private get gone(): boolean {
@@ -290,17 +292,24 @@ export class CdpSession {
     }
   }
 
-  setDialogHandler(handler: 'accept' | 'dismiss' | DialogHandler | null): void {
+  setDialogHandler(
+    handler: 'accept' | 'dismiss' | DialogHandler | null,
+    opts?: { timeoutMs?: number },
+  ): void {
     if (handler === 'accept') {
       this.acceptDialogs = true;
       this.dialogHandler = null;
+      this.dialogTimeoutMs = 5000;
     } else if (handler === 'dismiss' || handler === null) {
       this.acceptDialogs = false;
       this.dialogHandler = null;
+      this.dialogTimeoutMs = 5000;
     } else {
       // Fail-closed baseline whenever a custom handler is attached so timeouts/errors never auto-accept.
       this.acceptDialogs = false;
       this.dialogHandler = handler;
+      const rawMs = typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 5000;
+      this.dialogTimeoutMs = Math.min(180_000, Math.max(500, Math.round(rawMs)));
     }
   }
 
@@ -898,7 +907,11 @@ export class CdpSession {
 
   sendTo(sessionId: string, method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<unknown> {
     if (this.gone) return Promise.reject(new Error("l'onglet est fermé — plus rien à piloter ici"));
-    return this.cdpRace(this.transport.sendCommand(method, params, sessionId), `${method}@oopif`, timeoutMs);
+    const effTimeout =
+      timeoutMs === undefined && this.dialogHandler && method.startsWith('Input.dispatch')
+        ? Math.max(15_000, this.dialogTimeoutMs + 5_000)
+        : timeoutMs;
+    return this.cdpRace(this.transport.sendCommand(method, params, sessionId), `${method}@oopif`, effTimeout);
   }
 
   private cdpRace<T>(p: Promise<T>, label: string, timeoutMs = 15_000, principale = false): Promise<T> {
@@ -969,7 +982,11 @@ export class CdpSession {
           : `CDP ${method}: page is unresponsive — still loading or frozen`,
       );
     }
-    const p = this.cdpRace(this.transport.sendCommand(method, params), method, timeoutMs, true);
+    const effTimeout =
+      timeoutMs === undefined && this.dialogHandler && method.startsWith('Input.dispatch')
+        ? Math.max(15_000, this.dialogTimeoutMs + 5_000)
+        : timeoutMs;
+    const p = this.cdpRace(this.transport.sendCommand(method, params), method, effTimeout, true);
     p.then(
       () => {
         if (!libre) this.vivante = true;

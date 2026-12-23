@@ -160,20 +160,42 @@ function renderBootstrapHtml(authUrl, oneTimeToken) {
 
 function renderPeekHtml(nonce, opts) {
   const isCommitGate = opts.mode === 'commit_gate';
+  const isDialogGate = opts.mode === 'dialog_gate';
+  const isApprovalGate = isCommitGate || isDialogGate;
   const safeReason = escapeHtml(opts.reason || 'Human verification / login / Commit Gate');
   const safeDetail = escapeHtml(opts.detail || '');
-  const badgeText = isCommitGate ? 'Cyclade Commit Gate · Approval Required' : 'Cyclade Peek · Live CDP Takeover';
+  const badgeText = isDialogGate
+    ? 'Cyclade Dialog Gate · Approval Required'
+    : isCommitGate
+      ? 'Cyclade Commit Gate · Approval Required'
+      : 'Cyclade Peek · Live CDP Takeover';
 
-  const buttonsHtml = isCommitGate
-    ? `<button id="reject" class="btn-secondary">Block</button>
-       <button id="approve" class="btn-magenta">Approve Action</button>`
-    : `<button id="done" class="btn-magenta">Done — Resume Agent</button>`;
+  const buttonsHtml = isDialogGate
+    ? `<button id="reject" class="btn-secondary">Cancel / Dismiss</button>
+       <button id="approve" class="btn-magenta">Accept / OK</button>`
+    : isCommitGate
+      ? `<button id="reject" class="btn-secondary">Block</button>
+         <button id="approve" class="btn-magenta">Approve Action</button>`
+      : `<button id="done" class="btn-magenta">Done — Resume Agent</button>`;
+
+  const safeDialogType = escapeHtml(opts.dialogType === 'prompt' ? 'window.prompt()' : 'window.confirm()');
+  const safeDialogMsg = escapeHtml(String(opts.dialogMessage || '').slice(0, 2000));
+  const safeDefaultPrompt = escapeHtml(String(opts.defaultPrompt || '').slice(0, 512));
+  const isPromptDialog = isDialogGate && opts.dialogType === 'prompt';
+  const mainHtml = isDialogGate
+    ? `<section class="dialog-card" role="dialog" aria-modal="true">
+         <div class="dialog-kind">${safeDialogType}</div>
+         <blockquote class="dialog-msg">${safeDialogMsg || '(empty dialog message)'}</blockquote>
+         ${isPromptDialog ? `<label class="prompt-label" for="promptInput">Response text (optional — never pre-submitted automatically)</label><input id="promptInput" class="prompt-input" type="text" value="" placeholder="${safeDefaultPrompt}" autocomplete="off" />` : ''}
+         <p class="dialog-note">Native browser dialog intercepted outside page DOM. Closing this window cancels the dialog.</p>
+       </section>`
+    : `<canvas id="view" width="1280" height="800" tabindex="0"></canvas>`;
 
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>${isCommitGate ? 'Cyclade — Commit Gate' : 'Cyclade — Live Peek'}</title>
+<title>${isDialogGate ? 'Cyclade — Dialog Gate' : isCommitGate ? 'Cyclade — Commit Gate' : 'Cyclade — Live Peek'}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #f8fafc; color: #0f172a; font-family: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
@@ -187,8 +209,14 @@ function renderPeekHtml(nonce, opts) {
   button:hover { filter: brightness(0.94); }
   .btn-magenta { background: #D4136E; color: #ffffff; }
   .btn-secondary { background: #e2e8f0; color: #0f172a; }
-  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; overflow: hidden; background: #f1f5f9; }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 18px; overflow: auto; background: #f1f5f9; }
   canvas { max-width: 100%; max-height: 100%; border-radius: 10px; border: 1px solid #cbd5e1; background: #ffffff; cursor: crosshair; outline: none; box-shadow: 0 10px 30px rgba(15,23,42,.08); }
+  .dialog-card { max-width: 620px; width: 100%; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 24px; box-shadow: 0 10px 30px rgba(15,23,42,.08); display: flex; flex-direction: column; gap: 14px; }
+  .dialog-kind { font-size: 12px; font-weight: 700; letter-spacing: .04em; color: #D4136E; text-transform: uppercase; }
+  .dialog-msg { background: #f8fafc; border-left: 3px solid #D4136E; padding: 14px 16px; border-radius: 6px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #0f172a; }
+  .prompt-label { font-size: 12px; font-weight: 600; color: #334155; }
+  .prompt-input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; color: #0f172a; }
+  .dialog-note { font-size: 12px; color: #64748b; }
 </style>
 </head>
 <body>
@@ -203,60 +231,68 @@ function renderPeekHtml(nonce, opts) {
   </div>
 </header>
 <main>
-  <canvas id="view" width="1280" height="800" tabindex="0"></canvas>
+  ${mainHtml}
 </main>
 <script nonce="${escapeHtml(nonce)}">
-  const canvas = document.getElementById('view');
-  const ctx = canvas.getContext('2d');
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  let metaW = 1280, metaH = 800;
+  const canvas = document.getElementById('view');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    let metaW = 1280, metaH = 800;
 
-  ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.type === 'frame' && msg.data) {
-      const img = new Image();
-      img.onload = () => {
-        if (msg.deviceWidth && msg.deviceHeight) { metaW = msg.deviceWidth; metaH = msg.deviceHeight; }
-        if (canvas.width !== img.width || canvas.height !== img.height) {
-          canvas.width = img.width;
-          canvas.height = img.height;
-        }
-        ctx.drawImage(img, 0, 0);
-      };
-      img.src = 'data:image/jpeg;base64,' + msg.data;
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'frame' && msg.data) {
+        const img = new Image();
+        img.onload = () => {
+          if (msg.deviceWidth && msg.deviceHeight) { metaW = msg.deviceWidth; metaH = msg.deviceHeight; }
+          if (canvas.width !== img.width || canvas.height !== img.height) {
+            canvas.width = img.width;
+            canvas.height = img.height;
+          }
+          ctx.drawImage(img, 0, 0);
+        };
+        img.src = 'data:image/jpeg;base64,' + msg.data;
+      }
+    };
+
+    function mapCoords(e) {
+      const r = canvas.getBoundingClientRect();
+      const x = Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * metaW);
+      const y = Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * metaH);
+      return { x, y };
     }
-  };
 
-  function mapCoords(e) {
-    const r = canvas.getBoundingClientRect();
-    const x = Math.round(((e.clientX - r.left) / Math.max(1, r.width)) * metaW);
-    const y = Math.round(((e.clientY - r.top) / Math.max(1, r.height)) * metaH);
-    return { x, y };
+    canvas.addEventListener('mousedown', (e) => {
+      canvas.focus();
+      const { x, y } = mapCoords(e);
+      ws.send(JSON.stringify({ type: 'mouse', event: 'mousePressed', x, y, button: e.button === 2 ? 'right' : 'left' }));
+    });
+    canvas.addEventListener('mouseup', (e) => {
+      const { x, y } = mapCoords(e);
+      ws.send(JSON.stringify({ type: 'mouse', event: 'mouseReleased', x, y, button: e.button === 2 ? 'right' : 'left' }));
+    });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const { x, y } = mapCoords(e);
+      ws.send(JSON.stringify({ type: 'wheel', x, y, deltaX: e.deltaX, deltaY: e.deltaY }));
+    }, { passive: false });
+    canvas.addEventListener('keydown', (e) => {
+      e.preventDefault();
+      ws.send(JSON.stringify({ type: 'key', key: e.key, code: e.code, keyCode: e.keyCode }));
+    });
   }
-
-  canvas.addEventListener('mousedown', (e) => {
-    canvas.focus();
-    const { x, y } = mapCoords(e);
-    ws.send(JSON.stringify({ type: 'mouse', event: 'mousePressed', x, y, button: e.button === 2 ? 'right' : 'left' }));
-  });
-  canvas.addEventListener('mouseup', (e) => {
-    const { x, y } = mapCoords(e);
-    ws.send(JSON.stringify({ type: 'mouse', event: 'mouseReleased', x, y, button: e.button === 2 ? 'right' : 'left' }));
-  });
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const { x, y } = mapCoords(e);
-    ws.send(JSON.stringify({ type: 'wheel', x, y, deltaX: e.deltaX, deltaY: e.deltaY }));
-  }, { passive: false });
-  canvas.addEventListener('keydown', (e) => {
-    e.preventDefault();
-    ws.send(JSON.stringify({ type: 'key', key: e.key, code: e.code, keyCode: e.keyCode }));
-  });
 
   const doneBtn = document.getElementById('done');
   if (doneBtn) doneBtn.addEventListener('click', () => { ws.send(JSON.stringify({ type: 'done' })); window.close(); });
   const approveBtn = document.getElementById('approve');
-  if (approveBtn) approveBtn.addEventListener('click', () => { ws.send(JSON.stringify({ type: 'approve' })); window.close(); });
+  const promptInput = document.getElementById('promptInput');
+  if (approveBtn) approveBtn.addEventListener('click', () => {
+    const payload = { type: 'approve' };
+    if (promptInput) payload.promptText = String(promptInput.value || '');
+    ws.send(JSON.stringify(payload));
+    window.close();
+  });
   const rejectBtn = document.getElementById('reject');
   if (rejectBtn) rejectBtn.addEventListener('click', () => { ws.send(JSON.stringify({ type: 'reject' })); window.close(); });
 </script>
@@ -323,12 +359,23 @@ export async function openPeekSession(cdp, opts = {}) {
 
   const mode = opts.mode || 'screencast';
   const isCommitGate = mode === 'commit_gate';
+  const isDialogGate = mode === 'dialog_gate';
+  const isApprovalGate = isCommitGate || isDialogGate;
   const reason = opts.reason || 'Human login / 2FA / Commit Gate';
   const detail = opts.detail || '';
+  const dialogType = opts.dialogType === 'prompt' ? 'prompt' : 'confirm';
+  const dialogMessage = typeof opts.dialogMessage === 'string' ? opts.dialogMessage : '';
+  const defaultPrompt = typeof opts.defaultPrompt === 'string' ? opts.defaultPrompt : '';
   const timeoutMs = Math.min(300_000, Math.max(5_000, opts.timeoutMs ?? 120_000));
   const launchChromeApp = opts.launchChromeApp !== false;
-  const signal = opts.signal;
+  const shouldWaitForDone = opts.waitForDone !== undefined ? Boolean(opts.waitForDone) : isApprovalGate;
+  const chromeBinary = typeof opts.chromeBinary === 'string' ? opts.chromeBinary.trim() : '';
+  if (launchChromeApp && shouldWaitForDone && !chromeBinary) {
+    // Fail closed immediately on headless hosts with no Chrome/Edge binary instead of hanging for 120s.
+    return { url: '', status: 'launch_error', approved: false, launchedApp: false };
+  }
 
+  const signal = opts.signal;
   if (signal?.aborted) {
     return { url: '', status: 'aborted', approved: false, launchedApp: false };
   }
@@ -406,7 +453,7 @@ export async function openPeekSession(cdp, opts = {}) {
       }
       const nonce = crypto.randomBytes(16).toString('base64');
       res.writeHead(200, securityHeaders(serverPort, nonce));
-      res.end(renderPeekHtml(nonce, { mode, reason, detail }));
+      res.end(renderPeekHtml(nonce, { mode, reason, detail, dialogType, dialogMessage, defaultPrompt }));
       return;
     }
 
@@ -440,12 +487,20 @@ export async function openPeekSession(cdp, opts = {}) {
         try {
           const msg = JSON.parse(String(raw));
           if (msg.type === 'done') {
-            // SECURITY: In commit_gate mode, `done` MUST NOT approve an irreversible action.
-            if (!isCommitGate) resolveDone({ status: 'user_done', approved: true });
+            // SECURITY: In commit_gate / dialog_gate mode, `done` MUST NOT approve an irreversible action.
+            if (!isApprovalGate) resolveDone({ status: 'user_done', approved: true });
             return;
           }
-          if (msg.type === 'approve') { resolveDone({ status: 'approved', approved: true }); return; }
+          if (msg.type === 'approve') {
+            const promptText =
+              isDialogGate && dialogType === 'prompt' && typeof msg.promptText === 'string'
+                ? msg.promptText.slice(0, 4096)
+                : undefined;
+            resolveDone({ status: 'approved', approved: true, ...(promptText !== undefined ? { promptText } : {}) });
+            return;
+          }
           if (msg.type === 'reject') { resolveDone({ status: 'rejected', approved: false }); return; }
+          if (isDialogGate) return;
           if (msg.type === 'mouse') {
             await cdp.send('Input.dispatchMouseEvent', {
               type: msg.event,
@@ -491,7 +546,7 @@ export async function openPeekSession(cdp, opts = {}) {
   fs.writeFileSync(launchHtmlPath, renderBootstrapHtml(authUrl, oneTimeToken), { encoding: 'utf8', mode: 0o600 });
   safeChmodSync(launchHtmlPath, 0o600);
 
-  const unsub = typeof cdp.onEvent === 'function'
+  const unsub = !isDialogGate && typeof cdp?.onEvent === 'function'
     ? cdp.onEvent((method, params) => {
         if (method !== 'Page.screencastFrame' || !params) return;
         const p = params;
@@ -508,31 +563,36 @@ export async function openPeekSession(cdp, opts = {}) {
       })
     : () => {};
 
-  await cdp.send('Page.startScreencast', {
-    format: 'jpeg',
-    quality: 74,
-    maxWidth: 1280,
-    maxHeight: 800,
-  }).catch(() => {});
+  if (!isDialogGate && typeof cdp?.send === 'function') {
+    await cdp.send('Page.startScreencast', {
+      format: 'jpeg',
+      quality: 74,
+      maxWidth: 1280,
+      maxHeight: 800,
+    }).catch(() => {});
+  }
 
   let child = null;
-  if (launchChromeApp && typeof opts.chromeBinary === 'string' && opts.chromeBinary) {
+  let spawnFailed = false;
+  if (launchChromeApp && chromeBinary) {
     try {
       fs.mkdirSync(peekProfileDir, { recursive: true, mode: 0o700 });
       child = spawn(
-        opts.chromeBinary,
+        chromeBinary,
         buildPeekBrowserArgs({
           url: pathToFileURL(launchHtmlPath).href,
           userDataDir: peekProfileDir,
-          windowSize: '1140,800',
-          chromeBinary: opts.chromeBinary,
+          windowSize: isDialogGate ? '720,420' : '1140,800',
+          chromeBinary,
           ignoreHTTPSErrors: false,
         }),
         { stdio: 'ignore', detached: process.platform !== 'win32', windowsHide: false },
       );
-      child.once('exit', () => resolveDone({ status: 'window_closed', approved: !isCommitGate }));
+      child.once('error', () => resolveDone({ status: 'launch_error', approved: false }));
+      child.once('exit', () => resolveDone({ status: 'window_closed', approved: !isApprovalGate }));
     } catch {
       child = null;
+      spawnFailed = true;
     }
   }
 
@@ -564,7 +624,9 @@ export async function openPeekSession(cdp, opts = {}) {
     ACTIVE_PEEK_HANDLES.delete(sessionHandle);
     signal?.removeEventListener('abort', onAbort);
     try { unsub(); } catch {}
-    await cdp.send('Page.stopScreencast', {}).catch(() => {});
+    if (!isDialogGate && typeof cdp?.send === 'function') {
+      await cdp.send('Page.stopScreencast', {}).catch(() => {});
+    }
     for (const ws of sockets) {
       try { ws.terminate(); } catch {}
     }
@@ -582,8 +644,11 @@ export async function openPeekSession(cdp, opts = {}) {
     }
   };
 
-  const shouldWaitForDone = opts.waitForDone !== undefined ? Boolean(opts.waitForDone) : isCommitGate;
   if (shouldWaitForDone) {
+    if (spawnFailed) {
+      await close();
+      return { url: baseUrl, status: 'launch_error', approved: false, launchedApp: false };
+    }
     let timer;
     const decision = await Promise.race([
       donePromise,
@@ -595,12 +660,12 @@ export async function openPeekSession(cdp, opts = {}) {
       if (timer) clearTimeout(timer);
     });
     await close();
-    return { url: baseUrl, ...decision, launchedApp: Boolean(child) };
+    return { url: baseUrl, ...decision, launchedApp: Boolean(child) && decision.status !== 'launch_error' };
   }
 
   const autoTimer = setTimeout(() => { close().catch(() => {}); }, timeoutMs);
   autoTimer.unref?.();
   donePromise.then(() => { clearTimeout(autoTimer); close().catch(() => {}); });
 
-  return { url: baseUrl, authUrl, oneTimeToken, status: 'open', approved: !isCommitGate, launchedApp: Boolean(child), donePromise, close };
+  return { url: baseUrl, authUrl, oneTimeToken, status: 'open', approved: !isApprovalGate, launchedApp: Boolean(child), donePromise, close };
 }
