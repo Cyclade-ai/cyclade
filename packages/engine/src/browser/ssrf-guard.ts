@@ -266,6 +266,35 @@ export function installPreSocketNavigationGuard(
   return Promise.all([navP, sockP]).then(() => undefined);
 }
 
+/**
+ * Checks whether a `blob:http(s)://...` URL is a strictly same-origin passive PDF (`application/pdf`).
+ * NEVER unlocks `data:`, cross-origin `blob:`, `blob:null`, or active `blob:` HTML/SVG/JS documents.
+ */
+export async function isSameOriginBlobPdf(
+  candidateUrl: string,
+  baseOriginUrl: string,
+  mainFrameUrl: string | undefined,
+  mainFrameMime: string | undefined,
+  allowLocalhost: boolean,
+  navGuardOpts: NavigationGuardOptions,
+): Promise<string | null> {
+  if (!candidateUrl.startsWith('blob:') || !baseOriginUrl) return null;
+  if (mainFrameUrl !== candidateUrl || String(mainFrameMime || '').toLowerCase() !== 'application/pdf') {
+    return null;
+  }
+  try {
+    const inner = new URL(candidateUrl.slice(5));
+    const base = new URL(baseOriginUrl.startsWith('blob:') ? baseOriginUrl.slice(5) : baseOriginUrl);
+    if ((inner.protocol !== 'http:' && inner.protocol !== 'https:') || inner.origin !== base.origin) {
+      return null;
+    }
+    await assertSafeNavigationUrlWithDns(inner.origin, base.href, allowLocalhost, navGuardOpts);
+    return inner.origin;
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyLivePopupUrls(
   cdp: CdpSession,
   openerUrl: string,
@@ -286,15 +315,26 @@ export async function verifyLivePopupUrls(
     .send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, 1_200)
     .catch(() => null)) as { result?: { value?: string } } | null;
   addCandidate(mainUrlsToCheck, landedRes?.result?.value);
-  type CdpFrameTreeNode = { frame?: { url?: string }; childFrames?: CdpFrameTreeNode[] };
+  type CdpFrameTreeNode = { frame?: { url?: string; mimeType?: string }; childFrames?: CdpFrameTreeNode[] };
   const frameTree = (await cdp
     .send('Page.getFrameTree', {}, 1_200)
     .catch(() => null)) as { frameTree?: CdpFrameTreeNode } | null;
-  addCandidate(mainUrlsToCheck, frameTree?.frameTree?.frame?.url);
+  const mainFrameUrl = frameTree?.frameTree?.frame?.url;
+  const mainFrameMime = frameTree?.frameTree?.frame?.mimeType;
+  addCandidate(mainUrlsToCheck, mainFrameUrl);
   const collectChildFrameUrls = (children: CdpFrameTreeNode[] | undefined, depth = 0): void => {
     if (!Array.isArray(children) || depth > 16) return;
     for (const child of children) {
-      addCandidate(childUrlsToCheck, child?.frame?.url);
+      const u = child?.frame?.url;
+      // Ignore Chromium's internal built-in PDF viewer extension frame when main frame is application/pdf
+      if (
+        typeof u === 'string' &&
+        u.startsWith('chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/') &&
+        String(mainFrameMime || '').toLowerCase() === 'application/pdf'
+      ) {
+        continue;
+      }
+      addCandidate(childUrlsToCheck, u);
       collectChildFrameUrls(child?.childFrames, depth + 1);
     }
   };
@@ -307,6 +347,18 @@ export async function verifyLivePopupUrls(
   }
   let lastValidMainUrl = '';
   for (const candidateUrl of mainUrlsToCheck) {
+    const blobOrigin = await isSameOriginBlobPdf(
+      candidateUrl,
+      openerUrl,
+      mainFrameUrl,
+      mainFrameMime,
+      Boolean(opts.allowLocalhost),
+      navGuardOpts,
+    );
+    if (blobOrigin) {
+      lastValidMainUrl = blobOrigin;
+      continue;
+    }
     await assertSafeNavigationUrlWithDns(
       candidateUrl,
       openerUrl,

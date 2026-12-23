@@ -359,10 +359,11 @@ describe('v1.2.2 Step 7 (Lot 3B) — PDF, Downloads, TLS, Redaction, DX & Versio
     const mcpMod = await import(mcpPath);
     const mcp = mcpMod.createCycladeMcpController({ allowLocalhost: true });
     try {
-      // 1. Direct PDF document -> # [PDF_DOCUMENT] and NO Chrome PDF Viewer extension OOPIF controls
+      // 1. Direct PDF document -> # [PDF_DOCUMENT] with natively readable page content and NO Chrome PDF Viewer OOPIF chrome
       const pdfRes = await mcp.callTool('goto', { url: `${httpOrigin}/sample.pdf` });
       assert.equal(pdfRes.isError, false);
-      assert.match(pdfRes.content[0].text, /# \[PDF_DOCUMENT\] Native PDF viewer cannot be read as DOM text\./);
+      assert.match(pdfRes.content[0].text, /^# \[PDF_DOCUMENT\]/m);
+      assert.match(pdfRes.content[0].text, /## PDF PAGE 1\/1/);
       assert.doesNotMatch(pdfRes.content[0].text, /\| oopif\]/, 'Chrome PDF Viewer OOPIF chrome must be filtered out');
 
       // 2. Embedded PDF iframe -> # [EMBEDDED_PDF] and NO Chrome PDF Viewer extension OOPIF controls

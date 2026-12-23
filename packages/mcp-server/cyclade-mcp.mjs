@@ -275,14 +275,33 @@ function projectionOptions(args) {
   if (args.max_chars !== undefined && (!Number.isInteger(args.max_chars) || args.max_chars < 1200 || args.max_chars > 28000)) {
     throw new Error('max_chars must be an integer from 1200 to 28000.');
   }
-  return { focus: args.focus, maxChars: args.max_chars };
+  if (args.pdf_page !== undefined && (!Number.isInteger(args.pdf_page) || args.pdf_page < 1 || args.pdf_page > 10000)) {
+    throw new Error('pdf_page must be an integer from 1 to 10000.');
+  }
+  if (args.pdf_outline !== undefined && typeof args.pdf_outline !== 'boolean') {
+    throw new Error('pdf_outline must be a boolean.');
+  }
+  return {
+    focus: args.focus,
+    maxChars: args.max_chars,
+    ...(args.pdf_page !== undefined ? { pdfPage: args.pdf_page } : {}),
+    ...(args.pdf_outline ? { pdfOutline: true } : {}),
+  };
 }
 
 export const TOOLS = [
   {
     name: 'observe',
-    description: 'Read 1D view (or read table cells).',
-    inputSchema: { type: 'object', properties: { ...projectionProperties, read: { type: 'object' } } },
+    description: 'Read 1D view (or read table cells / PDF page).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...projectionProperties,
+        read: { type: 'object' },
+        pdf_page: { type: 'integer', minimum: 1 },
+        pdf_outline: { type: 'boolean' },
+      },
+    },
   },
   {
     name: 'goto',

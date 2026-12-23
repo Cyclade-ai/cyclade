@@ -3,6 +3,7 @@ import type { Cyclade1OnnxEngine } from '../brain/cyclade1';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
 import type { CommitGateRequest } from '../hands/hands';
 import type { Cyclade1DView, Project1DOptions } from '../lens/project1d';
+import type { PagePdfManager } from '../pdf/pdf-cdp-fetch';
 import type { SsrfBlockedError } from './errors';
 import type { PassiveNetworkObserver } from './network';
 import type { NavigationGuardOptions } from './security';
@@ -22,6 +23,7 @@ export interface PageRuntimeHost {
   readonly cdp: CdpSession;
   readonly engine: Cyclade1OnnxEngine;
   readonly network: PassiveNetworkObserver;
+  readonly pdfManager: PagePdfManager;
   readonly opts: CycladePageOptions;
   readonly navGuardOpts: NavigationGuardOptions;
   readonly taintedSecrets: Set<string>;

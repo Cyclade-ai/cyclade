@@ -631,6 +631,38 @@ export async function executeScroll(
   const vh = world?.viewport.height ?? 800;
   const vw = world?.viewport.width ?? 1280;
 
+  // Main-frame PDF pagination: scroll(down/up/top/bottom) and `toY` flip pages cleanly from the cached OpenPdfDocument
+  if (world?.pdf && !world.pdf.embedded && mergedOpts.target === undefined && mergedOpts.region === undefined) {
+    const turned =
+      effToY !== undefined
+        ? host.pdfManager.jumpToPage(Math.floor(Math.max(0, effToY) / Math.max(1, vh)) + 1)
+        : host.pdfManager.turnPage(
+            direction,
+            effAmount !== undefined && effAmount > 0
+              ? Math.max(1, Math.min(20, Math.round(effAmount / Math.max(1, vh * 0.85))))
+              : 1,
+          );
+    if (turned) {
+      const obs = await host.observe({ pdfPage: turned.page });
+      const pdfScroll: ScrollResult = {
+        scrollY: (turned.page - 1) * vh,
+        docHeight: turned.numPages * vh,
+        moved: turned.moved,
+        scrollScope: 'document',
+      };
+      host.opts.trace?.record({
+        kind: 'scroll',
+        url: urlBefore || obs.world.url,
+        afterUrl: obs.world.url,
+        scrollDirection: direction,
+        scrollY: pdfScroll.scrollY,
+        succeeded: true,
+      });
+      host.notifyDone('scroll', t0, true, `${direction} (pdf p.${turned.page}/${turned.numPages})`);
+      return { ok: true, ...pdfScroll, ...obs };
+    }
+  }
+
   let anchorPoint: [number, number] | null = host.lastInteractedPoint;
   let explicitTarget = false;
   if (world && mergedOpts.target !== undefined) {

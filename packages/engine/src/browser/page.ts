@@ -29,6 +29,13 @@ import {
 } from '../hands/hands';
 import { redactTaintedText, type Cyclade1DView, type Project1DOptions } from '../lens/project1d';
 import {
+  PagePdfManager,
+  renderPdfPageMarkdown,
+  type PdfPageLayout,
+  type PdfReadOptions,
+  type PdfReadResult,
+} from '../pdf';
+import {
   CausalTraceBuffer,
   compileTraceToWebMcp,
   type CompileTraceOptions,
@@ -88,6 +95,7 @@ import { assertSafeNavigationUrlWithDns, type NavigationGuardOptions } from './s
 import {
   buildNavGuardOptions,
   installPreSocketNavigationGuard,
+  isSameOriginBlobPdf,
   verifyLivePopupUrls,
 } from './ssrf-guard';
 import { validateTextWait, type TextWaitEvidence, type TextWaitOptions } from './text-wait';
@@ -115,6 +123,7 @@ export class CycladePage {
   readonly id: string;
   readonly cdp: CdpSession;
   readonly network: PassiveNetworkObserver;
+  private readonly pdfManager = new PagePdfManager();
   private readonly engine: Cyclade1OnnxEngine;
   private readonly closeFn: () => Promise<void>;
   private readonly opts: CycladePageOptions;
@@ -175,6 +184,7 @@ export class CycladePage {
       get cdp() { return self.cdp; },
       get engine() { return self.engine; },
       get network() { return self.network; },
+      get pdfManager() { return self.pdfManager; },
       get opts() { return self.opts; },
       get navGuardOpts() { return self.navGuardOpts; },
       get taintedSecrets() { return self.taintedSecrets; },
@@ -277,18 +287,41 @@ export class CycladePage {
       throw new NavigationError(failed.url, failed.error);
     }
     if (landedUrl && landedUrl !== 'about:blank') {
-      try {
-        await assertSafeNavigationUrlWithDns(
+      // Allow post-action (click/press/type, NEVER direct goto) same-origin `blob:` navigation
+      // strictly when the main frame's Chromium MIME type is passive `application/pdf`.
+      let allowedSameOriginBlobPdf = false;
+      if (actionName !== 'goto' && landedUrl.startsWith('blob:') && prevUrl) {
+        const ft = (await this.cdp.send('Page.getFrameTree', {}, 1_500).catch(() => null)) as {
+          frameTree?: { frame?: { url?: string; mimeType?: string } };
+        } | null;
+        const mainFrame = ft?.frameTree?.frame;
+        const blobOrigin = await isSameOriginBlobPdf(
           landedUrl,
           prevUrl,
+          mainFrame?.url,
+          mainFrame?.mimeType,
           Boolean(this.opts.allowLocalhost),
           this.navGuardOpts,
         );
-      } catch (err) {
-        this.guardOriginUrl = '';
-        await this.cdp.send('Page.navigate', { url: 'about:blank' }, 3_000).catch(() => {});
-        this.notifyDone(actionName, t0, false, landedUrl);
-        throw err;
+        if (blobOrigin) {
+          allowedSameOriginBlobPdf = true;
+          this.guardOriginUrl = blobOrigin;
+        }
+      }
+      if (!allowedSameOriginBlobPdf) {
+        try {
+          await assertSafeNavigationUrlWithDns(
+            landedUrl,
+            prevUrl,
+            Boolean(this.opts.allowLocalhost),
+            this.navGuardOpts,
+          );
+        } catch (err) {
+          this.guardOriginUrl = '';
+          await this.cdp.send('Page.navigate', { url: 'about:blank' }, 3_000).catch(() => {});
+          this.notifyDone(actionName, t0, false, landedUrl);
+          throw err;
+        }
       }
     }
     return landedUrl;
@@ -681,6 +714,7 @@ export class CycladePage {
           {
             cdp: this.cdp,
             lastView: this.lastView,
+            pdfManager: this.pdfManager,
             taintedSecrets: this.taintedSecrets,
             taintedBackendIds: this.taintedBackendIds,
             guardPolicy: (a, t, v) => this.guardPolicy(a, t, v),
@@ -774,6 +808,111 @@ export class CycladePage {
     this.checkAborted();
     const r = (await this.cdp.send('Page.printToPDF', { printBackground: true })) as { data?: string };
     return Buffer.from(r?.data || '', 'base64');
+  }
+
+  /**
+   * Reads the currently open main-frame or embedded PDF document using Cyclade's optical
+   * Anti-IPI PDF engine (zero extra network requests on cached PDFs, SSRF-safe on `no-store`).
+   */
+  async readPdf(opts: PdfReadOptions = {}): Promise<PdfReadResult> {
+    return this.actionMutex.run(async () => {
+      this.checkAborted();
+      const frameMimes = await this.cdp.resolveFrameMimes().catch(() => ({ mainMime: '', hasEmbeddedPdf: false }));
+      const mainPdf = frameMimes.mainMime === 'application/pdf' || frameMimes.mainMime.startsWith('application/pdf;');
+      const embeddedPdf = !mainPdf && frameMimes.hasEmbeddedPdf;
+      const st = await this.pdfManager.syncForObservation(this.cdp, this.navGuardOpts, mainPdf, embeddedPdf, {
+        allowLocalhost: Boolean(this.opts.allowLocalhost),
+        ...(opts.page !== undefined ? { pdfPage: opts.page } : {}),
+        ...(opts.outline ? { pdfOutline: true } : {}),
+        ...(opts.allowInvisibleOcr ? { allowInvisibleOcr: true } : {}),
+      });
+      const doc = this.pdfManager.getActiveDoc();
+      const redactStr = (s: string): string => redactTaintedText(s, this.taintedSecrets);
+      const redactLayout = (lay: PdfPageLayout): PdfPageLayout =>
+        this.taintedSecrets.size === 0
+          ? lay
+          : {
+              ...lay,
+              blocks: lay.blocks.map((b) => ({
+                ...b,
+                text: redactStr(b.text),
+                ...(b.rows ? { rows: b.rows.map((r) => r.map(redactStr)) } : {}),
+                ...(b.items ? { items: b.items.map(redactStr) } : {}),
+              })),
+              links: lay.links.map((l) => ({ label: redactStr(l.label), url: redactStr(l.url) })),
+              fields: lay.fields.map((f) => ({ ...f, name: redactStr(f.name), value: redactStr(f.value) })),
+            };
+      if (!st || st.error || !doc) {
+        return {
+          ok: false,
+          url: redactStr(st?.url ?? this.lastWorld?.url ?? ''),
+          title: null,
+          numPages: 0,
+          activePage: 1,
+          embedded: st?.embedded ?? false,
+          error: st?.error ?? 'fetch_failed',
+          errorMessage: redactStr(st?.errorMessage ?? 'No PDF document is currently open on this page.'),
+          text: '',
+          antiIpiFilteredCount: 0,
+        };
+      }
+      const rawOutline = opts.outline ? await doc.getOutline() : st.outline;
+      const outline = rawOutline.map((o) => ({ ...o, title: redactStr(o.title) }));
+      const rawHits = opts.query ? await doc.search(opts.query, { allowInvisibleOcr: opts.allowInvisibleOcr }) : undefined;
+      const hits = rawHits?.map((h) => ({ ...h, snippet: redactStr(h.snippet) }));
+      const safeUrl = redactStr(doc.url);
+      const safeTitle = doc.title ? redactStr(doc.title) : null;
+      if (Array.isArray(opts.pages) && opts.pages.length > 0) {
+        const wanted = [...new Set(opts.pages.filter((p) => Number.isInteger(p) && p >= 1 && p <= doc.numPages))].slice(0, 20);
+        const pageList: Array<{ page: number; text: string; layout: PdfPageLayout }> = [];
+        let filteredTotal = 0;
+        for (const p of wanted) {
+          const lay = await doc.getPageLayout(p, { allowInvisibleOcr: opts.allowInvisibleOcr });
+          if (lay) {
+            filteredTotal += lay.antiIpi.filteredRuns;
+            pageList.push({
+              page: p,
+              layout: redactLayout(lay),
+              text: renderPdfPageMarkdown(lay, doc.numPages, { taintedValues: this.taintedSecrets }),
+            });
+          }
+        }
+        return {
+          ok: true,
+          url: safeUrl,
+          title: safeTitle,
+          numPages: doc.numPages,
+          activePage: doc.activePage,
+          embedded: doc.embedded,
+          pages: pageList,
+          text: pageList.map((p) => `## PDF PAGE ${p.page}/${doc.numPages}\n${p.text}`).join('\n\n'),
+          ...(outline ? { outline } : {}),
+          ...(hits ? { hits } : {}),
+          antiIpiFilteredCount: filteredTotal,
+        };
+      }
+      const lay = st.layout ?? (await doc.getPageLayout(doc.activePage, { allowInvisibleOcr: opts.allowInvisibleOcr })) ?? undefined;
+      const text = lay
+        ? renderPdfPageMarkdown(lay, doc.numPages, {
+            taintedValues: this.taintedSecrets,
+            outline,
+            showFullOutline: opts.outline,
+          })
+        : '';
+      return {
+        ok: true,
+        url: safeUrl,
+        title: safeTitle,
+        numPages: doc.numPages,
+        activePage: doc.activePage,
+        embedded: doc.embedded,
+        ...(lay ? { layout: redactLayout(lay) } : {}),
+        text,
+        ...(outline ? { outline } : {}),
+        ...(hits ? { hits } : {}),
+        antiIpiFilteredCount: lay?.antiIpi.filteredRuns ?? 0,
+      };
+    }, [this.opts.signal]);
   }
 
   networkJson(
@@ -986,6 +1125,7 @@ export class CycladePage {
 
   async close(): Promise<void> {
     this.actionMutex.cancelAll('CycladePage closed');
+    await this.pdfManager.close().catch(() => {});
     this.taintedSecrets.clear();
     this.taintedBackendIds.clear();
     this.network.detach();

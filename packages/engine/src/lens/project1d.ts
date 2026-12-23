@@ -34,6 +34,7 @@ import {
 } from './control-format';
 import { apply2DEnclosureAndProseFusion, productPairs } from './fusion';
 import { collapseStructuralMapPins, partitionMacroRegions, renderFlowRegion, xyCut2DTo1D } from './layout';
+import { renderPdfPageMarkdown } from '../pdf/pdf-layout';
 
 export { redactTaintedText, type Cyclade1DView, type Project1DOptions };
 
@@ -47,6 +48,89 @@ export function projectWorldTo1D(
   const focus = typeof opts.focus === 'string' ? opts.focus.trim().slice(0, 160) : '';
   const requested = Math.floor(opts.maxChars ?? (focus ? 2400 : 12_000));
   const maxChars = Number.isNaN(requested) ? 12_000 : Math.min(28_000, Math.max(1200, requested));
+
+  // Native main-frame PDF projection: clean, token-efficient Cyclade-1D view with Anti-IPI-audited
+  // layout (1-3 cols, headings, native Markdown tables, lists, links, fields, outline & pagination).
+  if (world.pdf && !world.pdf.embedded) {
+    const nowPdf = new Date();
+    const todayPdf = `${nowPdf.getFullYear()}-${String(nowPdf.getMonth() + 1).padStart(2, '0')}-${String(nowPdf.getDate()).padStart(2, '0')}`;
+    const pdf = world.pdf;
+    const safeUrl = sanitizeDisplayUrl(redactTaintedText(world.url || pdf.url, opts.taintedValues));
+    const safeTitle = pdf.title
+      ? cleanInline(pdf.title, 72, opts.taintedValues)
+      : world.title
+        ? cleanInline(world.title, 72, opts.taintedValues)
+        : '';
+    const headerLines: string[] = [];
+    headerLines.push(`# [PDF_DOCUMENT] ${safeTitle ? JSON.stringify(safeTitle) : '(untitled)'} | ${safeUrl}`);
+    if (pdf.error) {
+      headerLines.push(`# viewport: ${world.viewport.width}x${world.viewport.height} | today: ${todayPdf}`);
+      headerLines.push(`# [PDF_DOCUMENT] ${cleanInline(pdf.errorMessage || 'PDF could not be read.', 160, opts.taintedValues)}`);
+      const errText = redactTaintedText(headerLines.join('\n'), opts.taintedValues);
+      return {
+        text: errText,
+        scene12: world.scene12,
+        sceneConf: Math.round(world.sceneConf * 100) / 100,
+        visibleNodes: 0,
+        totalNodes: world.nodes.length,
+        interactiveCount: 0,
+        blockingOverlay: false,
+        scrollPctStart: 0,
+        scrollPctEnd: 100,
+        screensBelow: 0,
+        screensAbove: 0,
+        tokenEstimate: Math.ceil(errText.length / 4),
+        ...(world.pageSignals?.httpStatus !== undefined ? { httpStatus: world.pageSignals.httpStatus } : {}),
+      };
+    }
+
+    const totalPages = Math.max(1, pdf.numPages);
+    const curPage = Math.max(1, Math.min(totalPages, pdf.activePage));
+    const colDesc = pdf.layout ? `${pdf.layout.columns}-col` : '1-col';
+    const linksPart = pdf.layout && pdf.layout.links.length > 0 ? ` | links: ${pdf.layout.links.length}` : '';
+    const antiIpiPart = pdf.antiIpiFilteredCount > 0 ? ` | anti_ipi_filtered: ${pdf.antiIpiFilteredCount}` : '';
+    headerLines.push(
+      `# viewport: ${world.viewport.width}x${world.viewport.height} | pdf: page ${curPage}/${totalPages} (${colDesc})${linksPart}${antiIpiPart} | today: ${todayPdf} | scroll(down/up/top/bottom) · find(query) · observe({pdf_page,pdf_outline})`,
+    );
+    if (pdf.outline.length > 0 && !pdf.showFullOutline) {
+      const preview = pdf.outline
+        .slice(0, 6)
+        .map((o) => `${cleanInline(o.title, 40, opts.taintedValues)}${o.page !== null ? ` (p.${o.page})` : ''}`)
+        .join(' · ');
+      const extra = pdf.outline.length > 6 ? ` (+${pdf.outline.length - 6} more)` : '';
+      headerLines.push(`# outline: ${preview}${extra}`);
+    }
+    const headerBlock = redactTaintedText(headerLines.join('\n'), opts.taintedValues);
+    const sectionHeader = `\n\n## PDF PAGE ${curPage}/${totalPages}\n`;
+    const bodyBudget = Math.max(200, maxChars - headerBlock.length - sectionHeader.length);
+    const bodyMd = pdf.layout
+      ? renderPdfPageMarkdown(pdf.layout, totalPages, {
+          maxChars: bodyBudget,
+          taintedValues: opts.taintedValues,
+          embedded: false,
+          outline: pdf.outline,
+          showFullOutline: pdf.showFullOutline,
+        })
+      : `(page ${curPage}/${totalPages} unavailable)`;
+    const text = `${headerBlock}${sectionHeader}${bodyMd}`.trim();
+    const scrollPctStart = Math.round(((curPage - 1) / totalPages) * 100);
+    const scrollPctEnd = Math.round((curPage / totalPages) * 100);
+    return {
+      text,
+      scene12: world.scene12,
+      sceneConf: Math.round(world.sceneConf * 100) / 100,
+      visibleNodes: pdf.layout?.blocks.length ?? 0,
+      totalNodes: world.nodes.length,
+      interactiveCount: 0,
+      blockingOverlay: false,
+      scrollPctStart,
+      scrollPctEnd,
+      screensBelow: Math.max(0, totalPages - curPage),
+      screensAbove: Math.max(0, curPage - 1),
+      tokenEstimate: Math.ceil(text.length / 4),
+      ...(world.pageSignals?.httpStatus !== undefined ? { httpStatus: world.pageSignals.httpStatus } : {}),
+    };
+  }
   const includeOffscreen = Boolean(opts.includeOffscreen);
   const vw = Math.max(1, world.viewport.width);
   const vh = Math.max(1, world.viewport.height);
@@ -264,7 +348,14 @@ export function projectWorldTo1D(
   if (world.pageSignals?.pdfDocument) {
     out.push('# [PDF_DOCUMENT] Native PDF viewer cannot be read as DOM text.');
   } else if (world.pageSignals?.embeddedPdf) {
-    out.push('# [EMBEDDED_PDF] Page contains an embedded PDF viewer whose text cannot be read as DOM text.');
+    if (world.pdf?.embedded && !world.pdf.error && world.pdf.numPages > 0) {
+      const eTitle = world.pdf.title ? ` ${JSON.stringify(cleanInline(world.pdf.title, 60, opts.taintedValues))}` : '';
+      out.push(`# [EMBEDDED_PDF]${eTitle} page ${world.pdf.activePage}/${world.pdf.numPages} (use observe({pdf_page}) to flip pages)`);
+    } else if (world.pdf?.embedded && world.pdf.error) {
+      out.push(`# [EMBEDDED_PDF] ${cleanInline(world.pdf.errorMessage || 'Embedded PDF could not be read.', 140, opts.taintedValues)}`);
+    } else {
+      out.push('# [EMBEDDED_PDF] Page contains an embedded PDF viewer whose text cannot be read as DOM text.');
+    }
   }
   if (world.pageSignals?.antiBot?.blocked) {
     const ab = world.pageSignals.antiBot;
@@ -498,6 +589,21 @@ export function projectWorldTo1D(
   };
   appendRail(leftRailIds, '## LEFT_RAIL');
   appendRail(rightRailIds, '## RIGHT_RAIL');
+  if (world.pdf?.embedded && !world.pdf.error && world.pdf.layout) {
+    const embBudget = Math.min(4_000, Math.max(600, Math.floor(maxChars * 0.45)));
+    const embMd = renderPdfPageMarkdown(world.pdf.layout, Math.max(1, world.pdf.numPages), {
+      maxChars: embBudget,
+      taintedValues: opts.taintedValues,
+      embedded: true,
+    });
+    if (embMd) {
+      sections.push({
+        area: 'main',
+        title: `## EMBEDDED_PDF (page ${world.pdf.activePage}/${Math.max(1, world.pdf.numPages)})`,
+        lines: embMd.split('\n').map((line) => ({ text: line, ids: [] })),
+      });
+    }
+  }
   appendBar(footerIds, false);
 
   // 3. Radar hors-écran (`above_fold` + `below_fold` plafonné à 5 × 36 chars)

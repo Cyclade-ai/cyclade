@@ -45,3 +45,4 @@ Third-Party Notices & Attributions
 3. Runtime Dependencies
    - onnxruntime-node (Microsoft, MIT License)
    - ws (Einar Otto Stangvik & contributors, MIT License)
+   - unpdf (UnJS / Johann Schopplich, MIT License; bundles Mozilla PDF.js, Apache-2.0 License)

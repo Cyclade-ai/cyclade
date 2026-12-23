@@ -4,11 +4,13 @@ import { performScroll } from '../hands/hands';
 import { isOneTimeCode, normalizeLabel } from '../labels';
 import { visibleCodeLines } from '../lens/code-lines';
 import { projectWorldTo1D, redactTaintedText, type Cyclade1DView } from '../lens/project1d';
+import type { PagePdfManager } from '../pdf/pdf-cdp-fetch';
 import type { ObserveOptions, PageActionOutcome } from './types';
 
 export interface FindInPageHost {
   cdp: CdpSession;
   lastView: Cyclade1DView | null;
+  pdfManager?: PagePdfManager;
   taintedSecrets: ReadonlySet<string>;
   taintedBackendIds: ReadonlySet<number>;
   guardPolicy: (action: string, target?: string, value?: unknown) => Promise<void>;
@@ -21,7 +23,7 @@ export type FindInPageResult = PageActionOutcome & {
   query: string;
   totalMatches: number;
   currentMatch: number;
-  matches: Array<{ y: number; text: string }>;
+  matches: Array<{ y: number; text: string; page?: number }>;
   occludedByOverlay?: boolean;
   occludedCount?: number;
   lowOpacityBelowFold?: number;
@@ -43,6 +45,68 @@ export async function executeFindInPage(
   if (!q) {
     const obs = await host.observe();
     return { ok: false, query: q, totalMatches: 0, currentMatch: 0, matches: [], ...obs };
+  }
+
+  // Native PDF search (main-frame PDF + embedded fallback): searches up to 200 Anti-IPI-filtered pages
+  // and jumps straight to the requested occurrence's page.
+  const searchPdfDoc = async (): Promise<FindInPageResult | null> => {
+    const doc = host.pdfManager?.getActiveDoc();
+    if (!doc) return null;
+    const hits = await doc.search(q);
+    const fallbackView = () =>
+      host.lastView ??
+      projectWorldTo1D(world, {
+        taintedValues: host.taintedSecrets,
+        taintedBackendIds: host.taintedBackendIds,
+      });
+    if (hits.length === 0) {
+      host.notifyDone('find', t0, false, q);
+      return {
+        ok: false,
+        query: q,
+        totalMatches: 0,
+        currentMatch: 0,
+        matches: [],
+        world,
+        view1d: fallbackView(),
+      };
+    }
+    const idx = Math.max(1, Math.round(occurrence || 1));
+    if (idx > hits.length) {
+      host.notifyDone('find', t0, false, q);
+      return {
+        ok: false,
+        query: q,
+        totalMatches: hits.length,
+        currentMatch: 0,
+        matches: [],
+        world,
+        view1d: fallbackView(),
+      };
+    }
+    const targetHit = hits[idx - 1];
+    doc.activePage = targetHit.page;
+    const obs = await host.observe({ pdfPage: targetHit.page });
+    const publicMatches = hits.slice(0, 12).map((h) => ({
+      y: h.page,
+      page: h.page,
+      text: `p.${h.page}: ${redactTaintedText(h.snippet, host.taintedSecrets)}`,
+    }));
+    host.notifyDone('find', t0, true, `${q} (pdf p.${targetHit.page}, ${idx}/${hits.length})`);
+    return {
+      ok: true,
+      query: q,
+      totalMatches: hits.length,
+      currentMatch: idx,
+      matches: publicMatches,
+      occludedByOverlay: false,
+      ...obs,
+    };
+  };
+
+  if (world.pdf && !world.pdf.embedded) {
+    const pdfRes = await searchPdfDoc();
+    if (pdfRes) return pdfRes;
   }
   const qLow = normalizeLabel(q);
   let indexed: CycladeWorld | undefined;
@@ -375,6 +439,11 @@ export async function executeFindInPage(
 
   fullMatches.sort((a, b) => Number(!!b.exact) - Number(!!a.exact) || a.y - b.y || a.x - b.x);
   if (fullMatches.length === 0) {
+    // Fallback to embedded PDF search when the host HTML DOM has 0 matches
+    if (world.pdf?.embedded && host.pdfManager?.getActiveDoc()) {
+      const embRes = await searchPdfDoc();
+      if (embRes && embRes.ok) return embRes;
+    }
     const obs = { world, view1d: host.lastView ?? (await host.observe()).view1d };
     const overlayOcc = world.occludedByOverlayCount ?? 0;
     const occludedByOverlay = Boolean(world.blockingOverlay || overlayOcc > 0);
@@ -403,7 +472,12 @@ export async function executeFindInPage(
       currentMatch: 0,
       matches: [],
       world,
-      view1d: host.lastView ?? projectWorldTo1D(world),
+      view1d:
+        host.lastView ??
+        projectWorldTo1D(world, {
+          taintedValues: host.taintedSecrets,
+          taintedBackendIds: host.taintedBackendIds,
+        }),
     };
   }
   const target = fullMatches[idx - 1];

@@ -103,3 +103,18 @@ export {
   type DecodedRgbImage,
   type LiveFovealCropBatch,
 } from './retina/foveal-crops';
+export type {
+  PdfAntiIpiReason,
+  PdfAntiIpiStats,
+  PdfBlock,
+  PdfBlockType,
+  PdfFormField,
+  PdfLink,
+  PdfLoadErrorKind,
+  PdfOutlineItem,
+  PdfPageLayout,
+  PdfReadOptions,
+  PdfReadResult,
+  PdfSearchHit,
+  PdfWorldState,
+} from './pdf/types';

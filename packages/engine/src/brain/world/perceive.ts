@@ -42,6 +42,7 @@ import type {
   CycladeWorld,
   TemporalActionMemory,
 } from "../world-types";
+import type { PdfWorldState } from "../../pdf/types";
 import { detectPageSignals } from "./page-signals";
 import { buildWorldEdgesAndLabels } from "./world-edges";
 
@@ -54,6 +55,7 @@ export async function perceiveCycladeWorld(
     httpStatus?: number | null;
     incremental?: boolean;
     pdf?: { mainPdf?: boolean; embeddedPdf?: boolean };
+    pdfState?: PdfWorldState;
     prepared?: { prediction: Cyclade1Perception; captureMs: number; documentKey: string };
   },
 ): Promise<CycladeWorld> {
@@ -432,6 +434,9 @@ export async function perceiveCycladeWorld(
       Boolean(pageSignals?.consentWall) === Boolean(prev.world.pageSignals?.consentWall) &&
       Boolean(pageSignals?.pdfDocument) === Boolean(prev.world.pageSignals?.pdfDocument) &&
       Boolean(pageSignals?.embeddedPdf) === Boolean(prev.world.pageSignals?.embeddedPdf) &&
+      (opts?.pdfState?.activePage ?? 0) === (prev.world.pdf?.activePage ?? 0) &&
+      Boolean(opts?.pdfState?.showFullOutline) === Boolean(prev.world.pdf?.showFullOutline) &&
+      (opts?.pdfState?.url ?? '') === (prev.world.pdf?.url ?? '') &&
       retina.nativeWebMcp.length === prev.world.nativeWebMcp.length;
     let anyDelta = false;
     let anyCtrlChanged = false;
@@ -524,6 +529,7 @@ export async function perceiveCycladeWorld(
     loading,
     security: retina.champ.security,
     ...(pageSignals ? { pageSignals } : {}),
+    ...(opts?.pdfState ? { pdf: opts.pdfState } : {}),
     nativeWebMcp: retina.nativeWebMcp,
     // Include work overlapped with navigation, even on a tensor mismatch.
     inferMs: perc.inferMs + iconCheckMs + (prepared?.prediction.inferMs ?? 0),

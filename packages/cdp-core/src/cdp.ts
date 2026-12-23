@@ -43,6 +43,7 @@ import {
   waitSettledDom as waitSettledDomImpl,
 } from './cdp/navigation';
 import {
+  CHROME_PDF_VIEWER_EXT_PREFIX,
   OOPIF_PROBE_MS,
   type CdpHost,
   type CdpNetworkTap,
@@ -405,6 +406,82 @@ export class CdpSession {
       }
     }
     return { mainMime: this.mainFrameMimeType, hasEmbeddedPdf: this.hasEmbeddedPdf() };
+  }
+
+  /**
+   * Resolves all frames currently hosting an `application/pdf` document (main frame,
+   * same-origin child `<iframe>`/`<embed>`/`<object>` frames, and cross-origin OOPIFs),
+   * while excluding Chrome's internal PDF viewer UI extension.
+   */
+  async resolvePdfFrames(): Promise<Array<{ frameId: string; url: string; sessionId?: string; main: boolean }>> {
+    if (this.gone || this.detached || !this.vivante) return [];
+    const results: Array<{ frameId: string; url: string; sessionId?: string; main: boolean }> = [];
+    const seen = new Set<string>();
+    const isPdfMime = (m: unknown): boolean => {
+      if (typeof m !== 'string') return false;
+      const low = m.toLowerCase();
+      return low === 'application/pdf' || low.startsWith('application/pdf;');
+    };
+    const walk = (
+      node: {
+        frame?: { id?: string; parentId?: string; url?: string; urlFragment?: string; mimeType?: string };
+        childFrames?: unknown[];
+      } | undefined,
+      sessionId?: string,
+    ): void => {
+      if (!node) return;
+      const f = node.frame;
+      if (f?.id && f.url && isPdfMime(f.mimeType) && !f.url.startsWith(CHROME_PDF_VIEWER_EXT_PREFIX)) {
+        const key = `${sessionId ?? ''}:${f.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const frag = typeof f.urlFragment === 'string' && f.urlFragment.startsWith('#') ? f.urlFragment : '';
+          results.push({
+            frameId: f.id,
+            url: f.url + frag,
+            ...(sessionId ? { sessionId } : {}),
+            main: !sessionId && !f.parentId,
+          });
+        }
+      }
+      if (Array.isArray(node.childFrames)) {
+        for (const c of node.childFrames) {
+          walk(c as { frame?: { id?: string; parentId?: string; url?: string; mimeType?: string }; childFrames?: unknown[] }, sessionId);
+        }
+      }
+    };
+
+    try {
+      const tree = (await this.cdpRace(
+        this.transport.sendCommand('Page.getFrameTree', {}),
+        'Page.getFrameTree',
+        1200,
+        true,
+      )) as { frameTree?: { frame?: { id?: string; parentId?: string; url?: string; mimeType?: string }; childFrames?: unknown[] } };
+      if (tree?.frameTree) {
+        this.ingestFrameTreeMimes(tree.frameTree);
+        walk(tree.frameTree);
+      }
+    } catch {
+      /* non-fatal */
+    }
+
+    // Check non-extension OOPIF sessions for cross-origin embedded PDFs when none found in main tree
+    const oopifs = this.oopifSessions();
+    if (results.length === 0 && oopifs.length > 0) {
+      for (const { sessionId: sid } of oopifs) {
+        if (this.pdfViewerOopifSessions.has(sid)) continue;
+        try {
+          const tree = (await this.sendTo(sid, 'Page.getFrameTree', {}, 700)) as {
+            frameTree?: { frame?: { id?: string; parentId?: string; url?: string; mimeType?: string }; childFrames?: unknown[] };
+          };
+          if (tree?.frameTree) walk(tree.frameTree, sid);
+        } catch {
+          /* ignore transient OOPIF detach */
+        }
+      }
+    }
+    return results;
   }
 
   private async readInitialFrame(): Promise<void> {

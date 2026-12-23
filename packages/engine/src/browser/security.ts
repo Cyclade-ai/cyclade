@@ -311,17 +311,23 @@ function matchesAllowedPrivateIp(ip: string, rawList?: readonly string[] | Reado
   return false;
 }
 
+/** Unwraps `blob:http(s)://...` to its underlying HTTP(S) origin URL so SSRF pivot checks NEVER lose origin tracking on same-origin Blob PDF pages. */
+function parseEffectiveOriginUrl(rawUrl: string): URL | null {
+  const s = String(rawUrl || '').trim();
+  if (!s || s === 'about:blank' || s === 'about:srcdoc' || s.startsWith('data:')) return null;
+  const unwrapped = s.startsWith('blob:') ? s.slice(5) : s;
+  try {
+    const parsed = new URL(unwrapped);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Returns `true` when `currentUrl` is a public-internet origin (so pivoting to private/intranet targets MUST be blocked even under `allowPrivateNetwork: true`). */
 function isCurrentUrlPublicInternet(currentUrl: string): boolean {
-  const cur = String(currentUrl || '').trim();
-  if (!cur || cur === 'about:blank' || cur === 'about:srcdoc' || cur.startsWith('data:')) return false;
-  let curUrl: URL;
-  try {
-    curUrl = new URL(cur);
-  } catch {
-    return false;
-  }
-  if (curUrl.protocol !== 'http:' && curUrl.protocol !== 'https:') return false;
+  const curUrl = parseEffectiveOriginUrl(currentUrl);
+  if (!curUrl) return false;
   const curHost = normalizeHost(curUrl.hostname);
   if (!curHost) return false;
   if (isPrivateHost(curHost) || isIntranetHost(curHost) || isLoopbackHostName(curHost) || isKnownPrivateDnsHost(curHost)) {
@@ -366,30 +372,21 @@ export function assertSafeNavigationUrl(
   }
   // Tier 1: Loopback (`127/8`, `localhost`, `*.localhost`, `::1`) — strictly controlled by `allowLocalhost`, NEVER by `allowPrivateNetwork`
   if (isLoopbackHostName(host)) {
+    const effectiveCur = parseEffectiveOriginUrl(currentUrl);
     if (allowLocalhost && isLoopbackHost(host)) {
-      const cur = (currentUrl || '').trim();
-      if (!cur || cur === 'about:blank' || cur.startsWith('data:')) {
+      if (!effectiveCur) {
         return;
       }
-      let curUrl: URL | null = null;
-      try {
-        curUrl = new URL(cur);
-      } catch {
-        curUrl = null;
+      if (effectiveCur.origin === u.origin) return;
+      if (isLoopbackHost(effectiveCur.hostname) && opts?.allowedLoopbackOrigins?.has(u.origin)) {
+        return;
       }
-      if (curUrl && (curUrl.protocol === 'http:' || curUrl.protocol === 'https:')) {
-        if (curUrl.origin === u.origin) return;
-        if (isLoopbackHost(curUrl.hostname) && opts?.allowedLoopbackOrigins?.has(u.origin)) {
-          return;
-        }
-        throw new SsrfBlockedError(
-          urlStr,
-          `cross-origin localhost pivot blocked (${curUrl.origin} -> ${u.origin})`,
-        );
-      }
-      return;
+      throw new SsrfBlockedError(
+        urlStr,
+        `cross-origin localhost pivot blocked (${effectiveCur.origin} -> ${u.origin})`,
+      );
     }
-    const gate = allowedTarget(urlStr, currentUrl || '');
+    const gate = allowedTarget(urlStr, effectiveCur ? effectiveCur.href : currentUrl || '');
     if (!gate.ok) {
       throw new SsrfBlockedError(urlStr, gate.reason || 'loopback host blocked');
     }
@@ -397,11 +394,7 @@ export function assertSafeNavigationUrl(
   }
   // Tier 2: Corporate Intranet (RFC1918, ULA, CGNAT, `.local`/`.internal`/`.corp`/`.lan`/`.home.arpa`, single-label intranet hostnames)
   if (isIntranetHost(host)) {
-    const cur = (currentUrl || '').trim();
-    let curUrl: URL | null = null;
-    if (cur && cur !== 'about:blank' && !cur.startsWith('data:')) {
-      try { curUrl = new URL(cur); } catch { curUrl = null; }
-    }
+    const curUrl = parseEffectiveOriginUrl(currentUrl);
     // Same-origin continuation on an already-authorized private page stays allowed
     if (curUrl && curUrl.origin === u.origin) {
       return;
@@ -422,7 +415,8 @@ export function assertSafeNavigationUrl(
     );
   }
   // Tier 3: Public hostname / non-intranet special-use IPs (e.g. TEST-NET 192.0.2.x, 2001:db8::) — fail closed!
-  const gate = allowedTarget(urlStr, currentUrl || '');
+  const effectiveCurT3 = parseEffectiveOriginUrl(currentUrl);
+  const gate = allowedTarget(urlStr, effectiveCurT3 ? effectiveCurT3.href : currentUrl || '');
   if (!gate.ok) {
     throw new SsrfBlockedError(urlStr, gate.reason || 'blocked');
   }

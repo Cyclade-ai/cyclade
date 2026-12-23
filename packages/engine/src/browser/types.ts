@@ -106,6 +106,10 @@ export interface ObserveOptions extends Project1DOptions {
   incremental?: boolean;
   /** Maximum visual atoms extracted by Retina (default `512`). */
   maxAtomes?: number;
+  /** Jump to a 1-based page number when observing a main-frame or embedded PDF. */
+  pdfPage?: number;
+  /** Include the full PDF table of contents / outline in the 1D view. */
+  pdfOutline?: boolean;
 }
 
 export type ViewRequest = Pick<Project1DOptions, 'focus' | 'maxChars'>;

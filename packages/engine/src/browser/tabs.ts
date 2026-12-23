@@ -370,9 +370,23 @@ export class CycladeBrowser {
     const blockedPorts = this.getBlockedLocalPorts();
     const openerUrl = openerPage?.getCurrentKnownUrl() ?? '';
     if (info.url && info.url !== 'about:blank' && info.url !== 'about:srcdoc') {
+      // If a popup opens a same-origin `blob:http(s)://...` URL, verify its inner origin now and
+      // let `verifyPopupNavigationSafe` below enforce `mimeType === 'application/pdf'` fail-closed!
+      let precheckUrl = info.url;
+      if (info.url.startsWith('blob:') && openerUrl) {
+        try {
+          const inner = new URL(info.url.slice(5));
+          const base = new URL(openerUrl.startsWith('blob:') ? openerUrl.slice(5) : openerUrl);
+          if ((inner.protocol === 'http:' || inner.protocol === 'https:') && inner.origin === base.origin) {
+            precheckUrl = inner.origin;
+          }
+        } catch {
+          /* fall through to assertSafeNavigationUrlWithDns which blocks malformed blob URLs */
+        }
+      }
       try {
         await assertSafeNavigationUrlWithDns(
-          info.url,
+          precheckUrl,
           openerUrl,
           Boolean(mergedPageOpts.allowLocalhost),
           buildNavGuardOptions(mergedPageOpts, blockedPorts),

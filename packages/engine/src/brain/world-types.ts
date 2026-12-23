@@ -5,6 +5,7 @@
  */
 
 import type { ValidationIssue } from '../shared/validation-constraints';
+import type { PdfWorldState } from '../pdf/types';
 import type { AtomeVisuel, PerceptualSecurityStats, VisualViewportRect } from '../retina/physics-types';
 import type { NativeWebMcpTool, RetinaFrame } from '../retina/capture-probes';
 import type {
@@ -182,6 +183,8 @@ export interface CycladeWorld {
   readonly security?: PerceptualSecurityStats;
   /** Deterministic observational telemetry (HTTP status, WAF/anti-bot challenge, consent-or-pay wall). Never mutates `scene12`. */
   readonly pageSignals?: PageSignals;
+  /** Native PDF state (main-frame or embedded PDF), populated via optical Anti-IPI PDF engine. */
+  readonly pdf?: PdfWorldState;
   readonly nativeWebMcp: readonly NativeWebMcpTool[];
   readonly inferMs: number;
   readonly captureMs: number;

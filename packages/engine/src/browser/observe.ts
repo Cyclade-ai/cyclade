@@ -68,10 +68,19 @@ export async function observeWithPaint(
       : { mainMime: '', hasEmbeddedPdf: false };
   const mainPdf = frameMimes.mainMime === 'application/pdf' || frameMimes.mainMime.startsWith('application/pdf;');
   const embeddedPdf = !mainPdf && frameMimes.hasEmbeddedPdf;
+  const pdfState = await host.pdfManager
+    .syncForObservation(host.cdp, host.navGuardOpts, mainPdf, embeddedPdf, {
+      pageUrl: retina.url,
+      allowLocalhost: Boolean(host.opts.allowLocalhost),
+      ...(projOpts?.pdfPage !== undefined ? { pdfPage: projOpts.pdfPage } : {}),
+      ...(projOpts?.pdfOutline ? { pdfOutline: true } : {}),
+    })
+    .catch(() => undefined);
   const world = await perceiveCycladeWorld(host.engine, retina, prev, {
     httpStatus: host.cdp.lastMainDocStatus,
     incremental: projOpts?.incremental !== false,
     ...(mainPdf || embeddedPdf ? { pdf: { mainPdf, embeddedPdf } } : {}),
+    ...(pdfState ? { pdfState } : {}),
     prepared: table?.documentKey === retina.documentKey ? table : undefined,
   });
   if (table && !world.perception.reused) pausePrediction(host.cdp);
