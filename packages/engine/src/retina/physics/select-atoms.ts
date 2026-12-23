@@ -5,8 +5,11 @@ import {
   controlGroups,
   defaultSubmitterIds,
   dimmedActions,
+  guardNameHints,
   isolatedSprites,
+  labelTargetIds,
   menuTriggers,
+  paintClipVpRects,
   pendingButtonCaptions,
   pendingShadowLabels,
   pickerLabelBids,
@@ -194,6 +197,8 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
   // centrale, les prix sous le pli, les photos produits ou la barre de pagination à y=5000 px !
   let selectedRaws = atomCandidates;
   let incompleteVisibleTable = false;
+  let incompleteVisibleTables: Set<number> | undefined;
+  let incompleteVisibleTableHeaders: Set<number> | undefined;
   if (atomCandidates.length > maxAtomes) {
     const PRICE_CUR_RE = /(?:€|\$|£|¥|\bCHF\b|\bEUR\b|\bUSD\b)/;
     const COUNTER_RE = /\b\d[\d\s\u00a0.,]*\s*(?:results?|r[ée]sultats?|products?|produits?|items?|annonces?|offres?|articles?|[ée]tablissements?|h[ôo]tels?|logements?|livres?|books?)\b/i;
@@ -232,7 +237,13 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     const scoreBase = (r: RawNodeInfo): number => {
       let sc = 0;
       const t = (r.text || r.nameHint).trim();
-      const inVp = r.vpRect[1] + r.vpRect[3] > vvOy && r.vpRect[1] < vvY1 && r.vpRect[0] + r.vpRect[2] > vvOx && r.vpRect[0] < vvX1;
+      const visRect = r.paintClipVpRect ?? r.vpRect;
+      const inVp =
+        !r.scrollClippedOut &&
+        visRect[1] + visRect[3] > vvOy &&
+        visRect[1] < vvY1 &&
+        visRect[0] + visRect[2] > vvOx &&
+        visRect[0] < vvX1;
       if (inVp) sc += 1.5;
       if (r.isClickable) sc += 2.0;
       if (r.frameDepth > 0 && (r.isClickable || r.editable || NATIVE_INPUT_TAGS.has(r.tag) || r.tag === 'SELECT')) sc += 4.0;
@@ -299,21 +310,47 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     // Reserve 35% for the viewport. Prefer the remaining visible cells to
     // offscreen rows and report any omissions before resolving exact records.
     {
-      const inVpNow = atomCandidates.filter(
-        (r) =>
-          !picked.has(r) &&
-          r.vpRect[1] + r.vpRect[3] > vvOy &&
-          r.vpRect[1] < vvY1 &&
-          r.vpRect[0] + r.vpRect[2] > vvOx &&
-          r.vpRect[0] < vvX1,
-      );
+      const inVpNow = atomCandidates.filter((r) => {
+        if (picked.has(r) || r.scrollClippedOut) return false;
+        const vr = r.paintClipVpRect ?? r.vpRect;
+        return vr[1] + vr[3] > vvOy && vr[1] < vvY1 && vr[0] + vr[2] > vvOx && vr[0] < vvX1;
+      });
       takeFrom(inVpNow, Math.round(maxAtomes * 0.35));
       const cells = inVpNow.filter(r => r.tableCell && !r.frameDepth && !picked.has(r));
       if (cells.length) {
-        incompleteVisibleTable = cells.length > maxAtomes - picked.size;
-        // If a complete view is impossible keep the normal stratified sample
-        // for navigation, including headings and out-of-view controls.
-        if (!incompleteVisibleTable) takeFrom(cells, cells.length);
+        if (cells.length > maxAtomes - picked.size) {
+          // Group unpicked visible cells by table ID so small visible tables can still be completed
+          // without starving downstream strata (headings/pagination/media), while oversized tables
+          // stay recorded per-table in `incompleteVisibleTables` (plus backward-compatible boolean).
+          const byTable = new Map<number, RawNodeInfo[]>();
+          for (const c of cells) {
+            const tid = c.tableCell!.table;
+            let list = byTable.get(tid);
+            if (!list) {
+              list = [];
+              byTable.set(tid, list);
+            }
+            list.push(c);
+          }
+          const reserveForDownstream = Math.round(maxAtomes * 0.35);
+          const sortedTables = [...byTable.entries()].sort((a, b) => a[1].length - b[1].length);
+          for (const [tid, list] of sortedTables) {
+            const avail = maxAtomes - reserveForDownstream - picked.size;
+            if (list.length <= avail) {
+              takeFrom(list, list.length);
+            } else {
+              incompleteVisibleTable = true;
+              (incompleteVisibleTables ??= new Set<number>()).add(tid);
+              if (list.some((c) => c.tableCell!.columnHeader)) {
+                (incompleteVisibleTableHeaders ??= new Set<number>()).add(tid);
+              }
+            }
+          }
+        } else {
+          // If a complete view is impossible keep the normal stratified sample
+          // for navigation, including headings and out-of-view controls.
+          takeFrom(cells, cells.length);
+        }
       }
     }
     // Strate 2 : Pagination, CTA solides & dropdowns sur TOUT le document (jusqu'à 10 %)
@@ -356,8 +393,16 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
 
   // ── Construction des AtomeVisuel ──
   const atomes: AtomeVisuel[] = selectedRaws.map((r, idx) => {
-    const inViewport = r.vpRect[0] + r.vpRect[2] > vvOx && r.vpRect[1] + r.vpRect[3] > vvOy && r.vpRect[0] < vvX1 && r.vpRect[1] < vvY1;
-    const offscreenBelow = !inViewport && r.vpRect[1] >= vvY1;
+    const vpTest = r.paintClipVpRect ?? r.vpRect;
+    const inViewport =
+      !r.scrollClippedOut &&
+      vpTest[2] >= 2 &&
+      vpTest[3] >= 2 &&
+      vpTest[0] + vpTest[2] > vvOx &&
+      vpTest[1] + vpTest[3] > vvOy &&
+      vpTest[0] < vvX1 &&
+      vpTest[1] < vvY1;
+    const offscreenBelow = !inViewport && !r.scrollClippedOut && r.vpRect[1] >= vvY1;
     const atom: AtomeVisuel = {
       idx,
       backendId: r.bid,
@@ -389,6 +434,7 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
       ...(r.isBreadcrumb ? { isBreadcrumb: true } : {}),
       ...(r.isMainContent ? { isMainContent: true } : {}),
       ...(r.isClipped ? { isClipped: true } : {}),
+      ...(r.scrollClippedOut ? { scrollClippedOut: true } : {}),
       clickPoint: r.clickPoint,
       docRect: r.docRect,
       vpRect: r.vpRect,
@@ -461,6 +507,9 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     if (r.sensitiveSubmission) sensitiveSubmissions.set(atom, r.sensitiveSubmission);
     if (r.sensitiveEnter) sensitiveEnter.set(atom, r.sensitiveEnter);
     if (r.defaultSubmitterId) defaultSubmitterIds.set(atom, r.defaultSubmitterId);
+    if (r.labelTargetBackendId) labelTargetIds.set(atom, r.labelTargetBackendId);
+    if (r.paintClipVpRect) paintClipVpRects.set(atom, r.paintClipVpRect);
+    if (r.guardNameHints?.length) guardNameHints.set(atom, r.guardNameHints);
     if (r.group) controlGroups.set(atom, r.group);
     if (atom.isNativeCheckRadio && r.choiceName && (atom.inputType === 'radio'
         ? /^[a-zA-Z_][a-zA-Z_.-]{0,62}$/.test(r.choiceName)
@@ -569,6 +618,8 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     pageBg,
     atomes,
     ...(incompleteVisibleTable ? { incompleteVisibleTable: true } : {}),
+    ...(incompleteVisibleTables && incompleteVisibleTables.size > 0 ? { incompleteVisibleTables } : {}),
+    ...(incompleteVisibleTableHeaders && incompleteVisibleTableHeaders.size > 0 ? { incompleteVisibleTableHeaders } : {}),
     boites,
     scrim,
     plansZ,

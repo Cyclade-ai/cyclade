@@ -31,7 +31,7 @@ export function resolveWorldNode(
     );
   };
   const matchesFilters = (nd: CycladeNode): boolean => {
-    if (nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.tag.startsWith('::')) return false;
+    if (nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.scrollClippedOut || nd.atom.tag.startsWith('::')) return false;
     if (fieldsOnly && !isField(nd)) return false;
     if (wantedRegion) {
       const regOk = nd.region8 === wantedRegion || (wantedRegion === 'OVERLAY' && nd.atom.zPlane >= 1);

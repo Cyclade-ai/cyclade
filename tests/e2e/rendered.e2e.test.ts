@@ -160,7 +160,8 @@ describe('rendered text receipts', { timeout: 45000 }, () => {
     );
     assert.ok(result.world.blockingOverlay);
     assert.match(result.view1d.text, /## OVERLAY \(blocking\)/);
-    assert.doesNotMatch(result.view1d.text, /dismiss first|dismiss overlay/i);
+    assert.match(result.view1d.text, /Review terms/);
+    assert.doesNotMatch(result.view1d.text, /Account details|Invoice/);
     assert.ok((await p.waitFor(evidence('heading', 'Review terms'), brief)).ok);
     assert.equal((await p.waitFor(evidence('heading', 'Account details'), brief)).ok, false);
     await p.evaluate('inner.close()');

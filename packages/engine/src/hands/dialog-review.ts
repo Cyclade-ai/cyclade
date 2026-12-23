@@ -8,6 +8,7 @@ import {
   controlGroups,
   defaultSubmitterIds,
   dialogQuestions,
+  guardNameHints,
   paintedHeadings,
   type ControlGroup,
 } from '../retina/control-identity';
@@ -118,6 +119,26 @@ function visible(a: AtomeVisuel): boolean {
   return a.inViewport && !a.occluded && !a.opticallyInvisible && !a.ariaLabelOnly;
 }
 
+/** Dialog buttons may be icon-only controls whose accessible name lives strictly in internal `guardNameHints`. */
+function visibleDialogButton(a: AtomeVisuel): boolean {
+  return a.inViewport && !a.occluded && !a.opticallyInvisible;
+}
+
+function buttonNameCandidates(a: AtomeVisuel): string[] {
+  const out: string[] = [];
+  if (!a.ariaLabelOnly && a.texte.trim()) out.push(a.texte);
+  for (const h of guardNameHints.get(a) ?? []) {
+    if (h.trim()) out.push(h);
+  }
+  return out;
+}
+
+function sameGuardHints(a: AtomeVisuel, b: AtomeVisuel): boolean {
+  const ha = guardNameHints.get(a) ?? [];
+  const hb = guardNameHints.get(b) ?? [];
+  return ha.length === hb.length && ha.every((v, i) => v === hb[i]);
+}
+
 function indexContext(index: HeadingIndex, a: AtomeVisuel): void {
   if (!visible(a) || !a.texte) return;
   if (a.tag === 'P' || a.tag === 'DIV') {
@@ -155,7 +176,7 @@ function headingFor(index: HeadingIndex, button: AtomeVisuel): AtomeVisuel | und
 }
 
 function affirmative(a: AtomeVisuel): boolean {
-  return AFFIRM.test(a.texte.normalize('NFKC').toLowerCase().trim());
+  return buttonNameCandidates(a).some((t) => AFFIRM.test(t.normalize('NFKC').toLowerCase().trim()));
 }
 
 // A dialog may repeat the command itself instead of asking for "OK".
@@ -182,7 +203,7 @@ function repeatedCommand(index: HeadingIndex, button: AtomeVisuel, title?: Atome
 
 function needsReview(world: CycladeWorld, button: AtomeVisuel, head?: AtomeVisuel): boolean {
   if (!head) return false;
-  if (matchesDialogReview(world, head.texte, button.texte)) return true;
+  if (buttonNameCandidates(button).some((t) => matchesDialogReview(world, head.texte, t))) return true;
   if (!affirmative(button) || head.texte.length > 96 || INFORMATION.test(head.texte)) return false;
   return isResourceCommand(head.texte, true) ||
     hasExplicitWriteIntent(head.texte.replace(/[?？!！.。]+$/u, '').trim());
@@ -203,14 +224,23 @@ function responses(world: CycladeWorld): Map<CycladeNode, DialogResponse> {
     const a = n.atom;
     if (!controlGroups.get(a)?.dialog && !dialogQuestions.has(a)) continue;
     indexContext(headings, a);
-    if ((a.isNativeButton || a.roleAttr === 'button') && visible(a)) buttons.push(n);
+    if (
+      (a.isNativeButton ||
+        a.roleAttr === 'button' ||
+        (a.isClickable && !a.isEditable && !a.isNativeInput && !a.isNativeSelect && !a.isNativeCheckRadio)) &&
+      visibleDialogButton(a)
+    ) {
+      buttons.push(n);
+    }
   }
   for (const button of buttons) {
     const a = button.atom;
     const title = headingFor(headings, a);
     const followUp = pending?.has(dialogId(a) ?? '') &&
-      (affirmative(a) || NEXT.has(a.texte.normalize('NFKC').toLowerCase().trim()
-        .replace(/\s+/gu, ' ').replace(/[.!。！]$/u, '')));
+      (affirmative(a) ||
+        buttonNameCandidates(a).some((t) =>
+          NEXT.has(t.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ').replace(/[.!。！]$/u, '')),
+        ));
     if (!title && !scoped && !affirmative(a) && !followUp) continue;
     const question = repeatedCommand(headings, a, title);
     const response = { button, title, question, review: !!question || !!followUp || needsReview(world, a, title) };
@@ -310,9 +340,10 @@ export async function dialogStillMatches(
   const now = frame.champ.atomes.find((a) => sameNode(a, previous));
   if (
     !now ||
-    !visible(now) ||
+    !visibleDialogButton(now) ||
     now.disabled ||
     now.texte !== previous.texte ||
+    !sameGuardHints(now, previous) ||
     controlGroups.get(now)?.dialog !== controlGroups.get(previous)?.dialog
   )
     return false;

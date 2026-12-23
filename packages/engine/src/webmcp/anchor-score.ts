@@ -294,7 +294,7 @@ export function resolveSemanticAnchor(
     const nd = nodes[i];
     const a = nd.atom;
     if (!a || a.tag.startsWith('::')) continue;
-    if (a.opticallyInvisible || (a.occluded && !opts.includeOccluded)) continue;
+    if (a.opticallyInvisible || (a.scrollClippedOut && !opts.includeOccluded) || (a.occluded && !opts.includeOccluded)) continue;
     if (matchesRelative && !matchesRelative(i)) continue;
     if (a.vpRect[2] < 3 || a.vpRect[3] < 3) continue;
 

@@ -66,6 +66,7 @@ export class PassiveNetworkObserver {
   private readonly maxConcurrentBodyFetches = 4;
   private activeBodyFetches = 0;
   private _appRequestSeq = 0;
+  private _mutatingHttpSeq = 0;
   private _appFinishedAt = 0;
   private _clientErrorSeq = 0;
   private _appFailureSeq = 0;
@@ -92,7 +93,18 @@ export class PassiveNetworkObserver {
           // request and must keep the barrier closed.
           const tabIcon = rType === 'other' && method === 'GET' && /\/favicon\.ico(?:[?#]|$)/i.test(url);
           const isApp = !tabIcon && !STATIC_NON_APP_TYPES.has(rType);
-          if (isApp) this._appRequestSeq += 1;
+          if (isApp) {
+            this._appRequestSeq += 1;
+            const upperMethod = String(method || 'GET').toUpperCase();
+            if (
+              upperMethod === 'POST' ||
+              upperMethod === 'PUT' ||
+              upperMethod === 'PATCH' ||
+              upperMethod === 'DELETE'
+            ) {
+              this._mutatingHttpSeq += 1;
+            }
+          }
           this.inflight.set(requestId, { url, method, resourceType: rType, isApp, ts: Date.now() });
         },
         onResponse: (requestId, status, mime) => {
@@ -189,6 +201,11 @@ export class PassiveNetworkObserver {
   /** Monotonic sequence counter of non-telemetry XHR/Fetch/Document app requests observed on this page. */
   get appRequestSeq(): number {
     return this._appRequestSeq;
+  }
+
+  /** Monotonic sequence counter of non-telemetry mutating HTTP (`POST`/`PUT`/`PATCH`/`DELETE`) app requests. */
+  get mutatingHttpSeq(): number {
+    return this._mutatingHttpSeq;
   }
 
   /** Monotonic time of the latest completed application response, in ms. */

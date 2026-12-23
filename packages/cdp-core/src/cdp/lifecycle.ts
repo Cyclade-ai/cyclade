@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import {
+  CHROME_PDF_VIEWER_EXT_PREFIX,
   OOPIF_PROBE_MS,
   type CdpHost,
   type ConsoleEntry,
@@ -189,7 +190,7 @@ export function handleCdpEvent(
   }
   if (method === 'Target.attachedToTarget') {
     const sid = p.sessionId as string | undefined;
-    const info = p.targetInfo as { type?: string; targetId?: string } | undefined;
+    const info = p.targetInfo as { type?: string; targetId?: string; url?: string; parentFrameId?: string } | undefined;
     if (sid && info?.type === 'worker' && info.targetId) {
       const request = host.netById.get(info.targetId);
       if (request?.resourceType === 'script' && !request.done) {
@@ -198,6 +199,22 @@ export function handleCdpEvent(
       }
     }
     if (sid && info?.type === 'iframe' && info.targetId) {
+      // Skip Chrome's built-in PDF Viewer extension OOPIF (and any nested iframe attached under it or
+      // under a known `application/pdf` frame) — it exposes only viewer chrome, never readable PDF DOM text.
+      const parentMime = info.parentFrameId
+        ? info.parentFrameId === host.mainFrameId
+          ? host.mainFrameMimeType
+          : host.childFrameMimes.get(info.parentFrameId) || ''
+        : '';
+      const isPdfViewerOopif =
+        (typeof info.url === 'string' && info.url.startsWith(CHROME_PDF_VIEWER_EXT_PREFIX)) ||
+        (Boolean(sessionId) && host.pdfViewerOopifSessions.has(sessionId!)) ||
+        parentMime === 'application/pdf' ||
+        parentMime.startsWith('application/pdf;');
+      if (isPdfViewerOopif) {
+        host.pdfViewerOopifSessions.add(sid);
+        return;
+      }
       host.oopif.set(sid, info.targetId);
       for (const d of ['Page', 'DOM', 'DOMSnapshot']) {
         host.sendTo(sid, `${d}.enable`, {}).catch(() => {});
@@ -234,10 +251,28 @@ export function handleCdpEvent(
     }
     return;
   }
+  if (method === 'Target.targetInfoChanged') {
+    const info = p.targetInfo as { targetId?: string; url?: string } | undefined;
+    if (
+      info?.targetId &&
+      ((typeof info.url === 'string' && info.url.startsWith(CHROME_PDF_VIEWER_EXT_PREFIX)) ||
+        (Boolean(sessionId) && host.pdfViewerOopifSessions.has(sessionId!)))
+    ) {
+      for (const [sid, tid] of [...host.oopif.entries()]) {
+        if (tid !== info.targetId) continue;
+        host.oopif.delete(sid);
+        host.oopifOwnerCache.delete(sid);
+        host.evictIsolatedWorldsForSession(sid);
+        host.pdfViewerOopifSessions.add(sid);
+      }
+    }
+    return;
+  }
   if (method === 'Target.detachedFromTarget') {
     const sid = p.sessionId as string | undefined;
     if (sid) {
       host.oopif.delete(sid);
+      host.pdfViewerOopifSessions.delete(sid);
       host.oopifOwnerCache.delete(sid);
       host.evictIsolatedWorldsForSession(sid);
       if (host.deadOopifSessions.size >= 500) {
@@ -255,11 +290,14 @@ export function handleCdpEvent(
   }
   if (method === 'Page.frameDetached') {
     const fid = typeof p.frameId === 'string' ? p.frameId : '';
-    if (fid) host.evictIsolatedWorldsForSession(sessionId, fid);
+    if (fid) {
+      host.evictIsolatedWorldsForSession(sessionId, fid);
+      host.childFrameMimes.delete(fid);
+    }
     return;
   }
   if (method === 'Page.frameNavigated') {
-    const frame = p.frame as { id?: string; parentId?: string; url?: string } | undefined;
+    const frame = p.frame as { id?: string; parentId?: string; url?: string; mimeType?: string } | undefined;
     if (frame?.id) {
       host.evictIsolatedWorldsForSession(sessionId, frame.id);
     }
@@ -269,6 +307,12 @@ export function handleCdpEvent(
       host.hardNavEpoch += 1;
       host.lastUrl = frame.url ?? host.lastUrl;
       host.mainFrameId = frame.id ?? host.mainFrameId;
+      host.mainFrameMimeType = typeof frame.mimeType === 'string' ? frame.mimeType.toLowerCase() : '';
+      host.childFrameMimes.clear();
+      host.pdfViewerOopifSessions.clear();
+      if (!(frame.url || '').startsWith('chrome-error://')) {
+        host.lastMainDocError = null;
+      }
       host.deadOopifSessions.clear();
       if (host.pendingStorageOrigins.size > 0 && frame.url) {
         try {
@@ -280,6 +324,12 @@ export function handleCdpEvent(
       }
       try { host.networkTap?.onNavigation(); } catch { /* non bloquant */ }
       host.emit('navigation', { url: host.lastUrl, hard: true });
+    } else if (frame?.id && frame.parentId) {
+      if (typeof frame.mimeType === 'string' && frame.mimeType) {
+        host.childFrameMimes.set(frame.id, frame.mimeType.toLowerCase());
+      } else {
+        host.childFrameMimes.delete(frame.id);
+      }
     }
     return;
   }
@@ -468,6 +518,7 @@ export function handleCdpEvent(
     const req = p.request as { method?: string; url?: string; postData?: string } | undefined;
     const entry: NetEntry = {
       requestId: String(p.requestId ?? ''),
+      ...(typeof p.frameId === 'string' && p.frameId ? { frameId: p.frameId } : {}),
       method: req?.method ?? '',
       url: req?.url ?? '',
       resourceType: typeof p.type === 'string' ? p.type.toLowerCase() : 'other',
@@ -475,6 +526,9 @@ export function handleCdpEvent(
       error: null,
       at: Date.now(),
     };
+    if (!sessionId && entry.resourceType === 'document' && (!host.mainFrameId || !p.frameId || p.frameId === host.mainFrameId)) {
+      host.lastMainDocError = null;
+    }
     if (!sessionId && entry.resourceType === 'script' && host.mainFrameId && p.frameId === host.mainFrameId) {
       entry.topScript = { epoch: host.hardNavEpoch, bytes: 0 };
     }
@@ -503,6 +557,10 @@ export function handleCdpEvent(
       const frameId = typeof p.frameId === 'string' ? p.frameId : '';
       if (!host.mainFrameId || !frameId || frameId === host.mainFrameId) {
         host.lastMainDocStatus = resp.status;
+        host.lastMainDocError = null;
+        if (typeof resp.mimeType === 'string' && resp.mimeType) {
+          host.mainFrameMimeType = resp.mimeType.toLowerCase();
+        }
       }
     }
     const e = host.netById.get(id);
@@ -547,6 +605,15 @@ export function handleCdpEvent(
     if (e) {
       e.error = typeof p.errorText === 'string' ? p.errorText : 'failed';
       e.done = true;
+      if (
+        !sessionId &&
+        e.resourceType === 'document' &&
+        (!host.mainFrameId || !e.frameId || e.frameId === host.mainFrameId) &&
+        e.error &&
+        e.error !== 'net::ERR_ABORTED'
+      ) {
+        host.lastMainDocError = e.error;
+      }
       host.emit('requestfailed', e);
     }
     try { host.networkTap?.onFailed(id); } catch { /* non bloquant */ }
@@ -565,47 +632,56 @@ export function handleCdpEvent(
     const message = typeof p.message === 'string' ? p.message : '';
     const defaultPrompt = typeof p.defaultPrompt === 'string' ? p.defaultPrompt : undefined;
     if (dialogType === 'beforeunload' || !host.dialogHandler) {
-      const accept = dialogType === 'beforeunload' ? true : host.acceptDialogs;
-      const rec: DialogRecord = { dialogType, message, accepted: accept };
+      // Fail-closed default: `confirm` and `prompt` follow `host.acceptDialogs` (default `false`);
+      // `beforeunload` stays accepted so navigation/close never hangs, and `alert` is purely informational.
+      const accept = dialogType === 'beforeunload' || dialogType === 'alert' ? true : host.acceptDialogs;
+      const promptText = dialogType === 'prompt' && accept ? (defaultPrompt ?? '') : undefined;
+      const rec: DialogRecord = {
+        dialogType,
+        message,
+        accepted: accept,
+        ...(promptText !== undefined ? { promptText } : {}),
+      };
       host.dialogs.push(rec);
       if (host.dialogs.length > 200) host.dialogs.shift();
       host.emit('dialog', rec);
       const params: Record<string, unknown> = { accept };
-      if (dialogType === 'prompt') params.promptText = defaultPrompt ?? '';
+      if (promptText !== undefined) params.promptText = promptText;
       host.send('Page.handleJavaScriptDialog', params).catch(() => {});
     } else {
       const customFn = host.dialogHandler;
+      // Custom handler timeout or throw MUST always fail-closed (`false`) for `confirm`/`prompt`.
+      const failClosedAccept = dialogType === 'alert';
       let dialogTimer: ReturnType<typeof setTimeout> | undefined;
       void Promise.race([
         Promise.resolve().then(() => customFn({ dialogType, message, defaultPrompt })),
         new Promise<boolean>((r) => {
-          dialogTimer = setTimeout(() => r(host.acceptDialogs), 5000);
+          dialogTimer = setTimeout(() => r(failClosedAccept), 5000);
           dialogTimer.unref?.();
         }),
       ])
         .finally(() => {
           if (dialogTimer !== undefined) clearTimeout(dialogTimer);
         })
+        .catch(() => failClosedAccept)
         .then((ans) => {
-          const accept = typeof ans === 'boolean' ? ans : Boolean(ans?.accept);
-          const promptText =
-            typeof ans === 'object' && ans?.promptText !== undefined ? ans.promptText : defaultPrompt ?? '';
+          const accept = typeof ans === 'boolean' ? ans : Boolean(ans && typeof ans === 'object' && ans.accept);
+          const customPrompt =
+            ans && typeof ans === 'object' && typeof ans.promptText === 'string' ? ans.promptText : undefined;
+          const promptText = dialogType === 'prompt' && accept ? (customPrompt ?? defaultPrompt ?? '') : undefined;
           const rec: DialogRecord = {
             dialogType,
             message,
             accepted: accept,
-            ...(dialogType === 'prompt' ? { promptText } : {}),
+            ...(promptText !== undefined ? { promptText } : {}),
           };
           host.dialogs.push(rec);
           if (host.dialogs.length > 200) host.dialogs.shift();
           host.emit('dialog', rec);
           const params: Record<string, unknown> = { accept };
-          if (dialogType === 'prompt') params.promptText = promptText;
-          return host.send('Page.handleJavaScriptDialog', params);
-        })
-        .catch(() => {
-          const accept = host.acceptDialogs;
-          host.send('Page.handleJavaScriptDialog', { accept }).catch(() => {});
+          if (promptText !== undefined) params.promptText = promptText;
+          // Send CDP response independently so transport/already-closed errors never double-push or double-emit.
+          host.send('Page.handleJavaScriptDialog', params).catch(() => {});
         });
     }
   }

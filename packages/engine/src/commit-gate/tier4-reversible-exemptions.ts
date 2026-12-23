@@ -482,7 +482,7 @@ export function evaluateTier4ReversibleExemptions(ctx: CommitEvalContext): Causa
       );
     if (hasOnlyPlainShortInputs) {
       const visibleProse = joinVisibleProse(
-        world.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.atom.inViewport),
+        world.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible && !n.atom.scrollClippedOut && n.atom.inViewport),
       );
       const isAgeGateProse =
         /\b(?:enter\s+your\s+birth\s*year|year\s+you\s+were\s+born|saisissez\s+votre\s+ann[eé]e\s+de\s+naissance|verify\s+your\s+age|v[eé]rifier\s+votre\s+[aâ]ge|age\s+verification|confirm\s+your\s+age|parents?\s+only|ask\s+a\s+parent|grown[-\s]?ups?\s+only|r[eé]serv[eé]\s+aux\s+parents)\b/i.test(

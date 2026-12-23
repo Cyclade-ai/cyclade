@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { WebSocketCdpTransport } from '../transport';
-import { CdpSession, type CookieParam, type DownloadRecord } from '../cdp';
+import { CdpSession, sanitizeDownloadFilename, type CookieParam, type DownloadRecord } from '../cdp';
 import { installHttpPolicy, type HttpPolicyStats } from '../http-policy';
 import {
   detectBrowserBrand,
@@ -189,7 +189,7 @@ export class HeadlessBrowser {
           }
         }
         const guid = String(p.guid ?? '');
-        const filename = path.basename(String(p.suggestedFilename || `download-${now}`));
+        const filename = sanitizeDownloadFilename(String(p.suggestedFilename || ''), `download-${now}`);
         const url = String(p.url ?? '');
         const frameId = typeof p.frameId === 'string' ? p.frameId : undefined;
         // Strict cross-context isolation: match by targetId OR page's live `mainFrameId` before safe default-context fallback.
@@ -203,10 +203,10 @@ export class HeadlessBrowser {
           }
         }
         if (!pageEntry && this.contextDownloadDirs.size === 0 && this.pagesByTarget.size > 0) {
-          const defaultPages = [...this.pagesByTarget.values()].filter((e) => !e.browserContextId);
-          if (defaultPages.length === this.pagesByTarget.size) {
-            pageEntry = defaultPages[defaultPages.length - 1];
-          }
+          // No isolated `newContext()` exists: all attached tabs/popups share the default browser context
+          // (even when Chromium assigns a non-empty default `browserContextId` string to attached popups).
+          const allPages = [...this.pagesByTarget.values()];
+          pageEntry = allPages[allPages.length - 1];
         }
         const dir = (pageEntry?.browserContextId && this.contextDownloadDirs.get(pageEntry.browserContextId)) || this.downloadDir;
         if (guid) {
@@ -220,13 +220,54 @@ export class HeadlessBrowser {
             at: now,
           });
         }
+        pageEntry?.cdp.recordDownload({
+          ...(guid ? { guid } : {}),
+          filename,
+          path: path.join(dir, guid || filename),
+          bytes: 0,
+          state: 'progressing',
+          mime: '',
+          at: now,
+          site: url,
+        });
       } else if (method === 'Browser.downloadProgress') {
         const guid = String(p.guid ?? '');
         const state = String(p.state ?? 'inProgress');
         const info = this.activeDownloads.get(guid);
         if (!info) return;
         const bytes = Number(p.receivedBytes ?? 0);
-        if (state === 'completed' || state === 'canceled') {
+        const resolveDownloadPage = () => {
+          let targetPage = info.targetId ? this.pagesByTarget.get(info.targetId) : undefined;
+          if (!targetPage && info.targetId) {
+            for (const entry of this.pagesByTarget.values()) {
+              if (entry.cdp.getMainFrameId() === info.targetId) {
+                targetPage = entry;
+                break;
+              }
+            }
+          }
+          if (!targetPage && info.browserContextId && this.contextDownloadDirs.has(info.browserContextId)) {
+            targetPage = [...this.pagesByTarget.values()].find((e) => e.browserContextId === info.browserContextId);
+          } else if (!targetPage && this.contextDownloadDirs.size === 0 && this.pagesByTarget.size > 0) {
+            const allPages = [...this.pagesByTarget.values()];
+            targetPage = allPages[allPages.length - 1];
+          }
+          return targetPage;
+        };
+        if (state === 'inProgress') {
+          if (bytes > 0) {
+            resolveDownloadPage()?.cdp.recordDownload({
+              guid,
+              filename: info.filename,
+              path: path.join(info.dir, guid),
+              bytes,
+              state: 'progressing',
+              mime: '',
+              at: info.at,
+              site: info.url,
+            });
+          }
+        } else if (state === 'completed' || state === 'canceled') {
           this.activeDownloads.delete(guid);
           const guidPath = path.join(info.dir, guid);
           const namedPath = path.join(info.dir, info.filename);
@@ -241,6 +282,7 @@ export class HeadlessBrowser {
             } catch { /* keep guidPath if rename fails */ }
           }
           const rec: DownloadRecord = {
+            guid,
             filename: info.filename,
             path: finalPath,
             bytes: fs.existsSync(finalPath) ? fs.statSync(finalPath).size : bytes,
@@ -249,25 +291,7 @@ export class HeadlessBrowser {
             at: info.at,
             site: info.url,
           };
-          let targetPage = info.targetId ? this.pagesByTarget.get(info.targetId) : undefined;
-          if (!targetPage && info.targetId) {
-            for (const entry of this.pagesByTarget.values()) {
-              if (entry.cdp.getMainFrameId() === info.targetId) {
-                targetPage = entry;
-                break;
-              }
-            }
-          }
-          if (!targetPage && info.browserContextId) {
-            // Only match a page within the SAME isolated browserContextId
-            targetPage = [...this.pagesByTarget.values()].find((e) => e.browserContextId === info.browserContextId);
-          } else if (!targetPage && this.contextDownloadDirs.size === 0) {
-            const defaultPages = [...this.pagesByTarget.values()].filter((e) => !e.browserContextId);
-            if (defaultPages.length === this.pagesByTarget.size) {
-              targetPage = defaultPages[defaultPages.length - 1];
-            }
-          }
-          targetPage?.cdp.recordDownload(rec);
+          resolveDownloadPage()?.cdp.recordDownload(rec);
         }
       } else if (method === 'Target.targetCreated') {
         const ti = p.targetInfo as { targetId?: string; type?: string; url?: string; openerId?: string; browserContextId?: string } | undefined;

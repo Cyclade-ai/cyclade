@@ -136,7 +136,7 @@ try {
 
   // Only alter our disposable copy. Simulate an interrupted installation,
   // then a broken mirror, and finally repair just the missing contents.
-  const model = path.join(local, 'models/cyclade-1-int8.onnx');
+  const model = path.join(first.modelsDir, 'cyclade-1-int8.onnx');
   const original = fs.readFileSync(model);
   const sha256 = digest(model);
   fs.writeFileSync(model, 'partial download');

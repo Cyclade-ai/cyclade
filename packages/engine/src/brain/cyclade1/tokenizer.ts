@@ -203,7 +203,12 @@ export class Potion101JsTokenizer {
       : (dir && fs.existsSync(path.join(dir, 'potion101_vocab_32k.json'))
           ? path.join(dir, 'potion101_vocab_32k.json')
           : path.join(dir || '', 'potion101_vocab.json'));
-    if (!dir || threads < 2 || os.availableParallelism() < 4 || os.freemem() < 512 * 1024 * 1024 ||
+    // On macOS, os.freemem() reports only strictly unallocated Mach pages (excluding reclaimable
+    // inactive/file-cache pages), which routinely sits below 512 MiB on healthy 16–64 GiB Macs.
+    const lowMemory =
+      os.totalmem() < 1024 * 1024 * 1024 ||
+      (process.platform !== 'darwin' && os.freemem() < 512 * 1024 * 1024);
+    if (!dir || threads < 2 || os.availableParallelism() < 4 || lowMemory ||
         typeof __dirname === 'undefined' || !fs.existsSync(targetFile)) {
       return Promise.resolve(undefined);
     }

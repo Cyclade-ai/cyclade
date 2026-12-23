@@ -42,10 +42,12 @@ export function resolveTableCellText(
     backendIds,
     clickableSet,
     tagOf,
+    parentOf,
     directTextByParent,
     niToBox,
     niRect,
     niFrags,
+    niLayoutText,
     hasRenderedElemDescendant,
     styleAt,
     childrenByParent,
@@ -58,6 +60,10 @@ export function resolveTableCellText(
   } = d;
   const { vpArea, listeners, recordHidden, recordUnicodeStrip, snapshotRgba } = state;
 
+  const cellHasPointer = isTableCell && styleAt(ni, 5) === 'pointer';
+  const PURE_INLINE_FMT_TAGS = new Set([
+    'B', 'STRONG', 'EM', 'I', 'SPAN', 'SMALL', 'SUP', 'SUB', 'U', 'S', 'MARK', 'ABBR', 'TIME', 'CODE', 'CITE', 'Q',
+  ]);
   const isInteractiveInlineWidget = (k: number, kt: string): boolean => {
     const ka = parseAttrs(k);
     const kRole = (ka.role || '').toLowerCase();
@@ -79,7 +85,17 @@ export function resolveTableCellText(
     if (/^(?:button|link|checkbox|radio|switch|tab|menuitem|menuitemcheckbox|menuitemradio|option|combobox|textbox|searchbox|slider|spinbutton)$/.test(kRole)) {
       return true;
     }
-    if (kHasListener || clickableSet.has(k) || styleAt(k, 5) === 'pointer') return true;
+    // `cursor: pointer` inherits from clickable `<tr>`/`<td>` rows (e.g. maree.info): only treat as a distinct
+    // widget when the child itself introduces `cursor: pointer` (not inherited from the cell), owns a listener,
+    // is marked clickable by Blink (`clickableSet`, which stays false on mere inherited cursor), or is focusable (`tabindex >= 0`).
+    const tabIdxRaw = ka.tabindex?.trim();
+    const hasFocusableTabIndex = Boolean(tabIdxRaw && /^-?\d+$/.test(tabIdxRaw) && Number(tabIdxRaw) >= 0);
+    if (kHasListener || clickableSet.has(k) || hasFocusableTabIndex) return true;
+    const ownPointer = styleAt(k, 5) === 'pointer' && !cellHasPointer;
+    if (PURE_INLINE_FMT_TAGS.has(kt) && !ownPointer) {
+      return false;
+    }
+    if (ownPointer) return true;
     return false;
   };
 
@@ -124,6 +140,61 @@ export function resolveTableCellText(
       if (!isInlineOnlySubtree(k, maxDepth - 1, traverseRenderedContents)) return false;
     }
     return true;
+  };
+
+  const firstLetterNi = (childrenByParent[ni] ?? []).find((k) => tagOf(k) === '::FIRST-LETTER');
+  let firstLetterConsumed = false;
+
+  const resolveDelegatedFirstLetterRect = (
+    textNi: number,
+    raw: string,
+    rootClipScrollable: boolean,
+    requireUnclipped: boolean,
+  ): Rect | null => {
+    if (firstLetterNi === undefined || firstLetterConsumed) return null;
+    if (niToBox[textNi] === undefined) return null;
+    const ownFrags = niFrags[textNi];
+    const singleRect = niRect[textNi];
+    const frags = ownFrags ?? (singleRect ? [singleRect] : undefined);
+    // Only applies when Blink delegated the text node's entire glyph paint to `::first-letter`,
+    // leaving the `#text` node with zero-area box(es).
+    if (!frags || frags.some((fr) => fr[2] > 0 && fr[3] > 0)) return null;
+    if (perceptualHideReason(firstLetterNi)) return null;
+    const flRect = niRect[firstLetterNi];
+    if (!flRect || flRect[2] <= 0 || flRect[3] <= 0) return null;
+    const flText = (niLayoutText[firstLetterNi] || '').replace(/\s+/g, ' ').trim();
+    const txtTrim = raw.trim();
+    if (!flText || !txtTrim) return null;
+    const flMatchesText =
+      txtTrim.toLowerCase() === flText.toLowerCase() ||
+      txtTrim.toUpperCase() === flText.toUpperCase();
+    if (!flMatchesText) return null;
+    const hostNi = parentOf(textNi);
+    if (hostNi >= 0 && hostNi !== ni && niRect[hostNi] && !intersectRect(flRect, niRect[hostNi])) {
+      return null;
+    }
+    const flClip = checkAncestorOverflowClip(
+      firstLetterNi,
+      flRect,
+      styleAt(firstLetterNi, 4) || 'static',
+      rootClipScrollable,
+      requireUnclipped,
+    );
+    if (requireUnclipped) {
+      if (flClip.hidden || flClip.clipped) return null;
+      if (ctx.clipRect) {
+        const visInter = intersectRect(flRect, ctx.clipRect);
+        if (!visInter || visInter[2] < flRect[2] - 1 || visInter[3] < flRect[3] - 1) return null;
+      }
+    } else {
+      if (flClip.hidden) return null;
+      if (ctx.clipRect) {
+        const visInter = intersectRect(flRect, ctx.clipRect);
+        if (!visInter || visInter[2] < 1.5 || visInter[3] < 1.5) return null;
+      }
+    }
+    firstLetterConsumed = true;
+    return flRect;
   };
 
   const isTextNodeGeometryVisible = (
@@ -175,12 +246,18 @@ export function resolveTableCellText(
     const parts: string[] = [];
     for (let i = 0; i < ordered.length; i++) {
       const k = ordered[i];
-      if (nodeType[k] !== 3) continue;
-      const san = sanitizePerceptualText(strAt(nodeValue[k]));
-      if (san.stripped) recordUnicodeStrip(docKey, rootNi);
-      const raw = san.clean.replace(/\s+/g, ' ');
-      if (raw && (raw.trim().length === 0 || isTextNodeGeometryVisible(k, rootClipScrollable))) {
-        parts.push(raw);
+      if (nodeType[k] === 3) {
+        const san = sanitizePerceptualText(strAt(nodeValue[k]));
+        if (san.stripped) recordUnicodeStrip(docKey, rootNi);
+        const raw = san.clean.replace(/\s+/g, ' ');
+        if (raw && (raw.trim().length === 0 || isTextNodeGeometryVisible(k, rootClipScrollable))) {
+          parts.push(raw);
+        }
+      } else if (nodeType[k] === 1) {
+        const kt = tagOf(k);
+        if (kt === 'BR' || (!kt.startsWith('::') && niToBox[k] !== undefined)) {
+          if (parts.length > 0 && !/\s$/.test(parts[parts.length - 1])) parts.push(' ');
+        }
       }
     }
     return parts.join('').replace(/\s+/g, ' ').trim();
@@ -334,6 +411,9 @@ export function resolveTableCellText(
         }
         if (isTextNodeGeometryVisible(k, rootClipScrollable, requireUnclipped)) {
           pieces.push({ text: raw, rect: niRect[k], isInline: true });
+        } else {
+          const flRect = resolveDelegatedFirstLetterRect(k, raw, rootClipScrollable, requireUnclipped);
+          if (flRect) pieces.push({ text: raw, rect: flRect, isInline: true });
         }
       } else if (nodeType[k] === 1) {
         const kt = tagOf(k);
@@ -375,6 +455,7 @@ export function resolveTableCellText(
   };
 
   const collectVisibleInlineCellText = (rootNi: number, requireUnclipped = false): string => {
+    firstLetterConsumed = false;
     const collapsed = joinInlinePieces(collectVisibleInlinePieces(rootNi, 0, requireUnclipped), requireUnclipped)
       .replace(/\s+/g, ' ')
       .trim();

@@ -138,7 +138,7 @@ function rank(world: CycladeWorld, sections: ViewSection[], query: string, actio
         if (a.tag === 'H1' || (section.area === 'main' && node.role40 === 'HEADING_MAIN')) {
           priority = Math.max(priority, 170);
         }
-        if (!line.table && /^H[1-4]$/.test(a.tag)) heading = line;
+        if (!line.table && (/^H[1-6]$/.test(a.tag) || a.roleAttr === 'heading' || node.role40 === 'HEADING_SECTION')) heading = line;
         if (!line.table && Number.isFinite(node.readingScore)) {
           salience = Math.max(salience, Math.min(16, node.readingScore));
         }
@@ -157,9 +157,43 @@ function rank(world: CycladeWorld, sections: ViewSection[], query: string, actio
     }
   }
 
+  // Index inverse heading/section edges strictly over already-rendered lines in `byNode` so
+  // focusing on a heading pulls in the body lines underneath it (zero hidden-atom leakage).
+  const headedByRev = new Map<number, number[]>();
+  const textOfSectionRev = new Map<number, number[]>();
+  const addRevEdges = (srcMap: ReadonlyMap<number, number[]>, revMap: Map<number, number[]>) => {
+    for (const [childId, parents] of srcMap.entries()) {
+      if (!byNode.has(childId)) continue;
+      for (const pId of parents) {
+        if (!byNode.has(pId)) continue;
+        let arr = revMap.get(pId);
+        if (!arr) {
+          arr = [];
+          revMap.set(pId, arr);
+        }
+        arr.push(childId);
+      }
+    }
+  };
+  addRevEdges(world.edges.headedBy, headedByRev);
+  addRevEdges(world.edges.textOfSection, textOfSectionRev);
+
+  const sameCtx = (idA: number, idB: number): boolean => {
+    const a = world.nodes[idA].atom;
+    const b = world.nodes[idB].atom;
+    return (
+      a.frameId === b.frameId &&
+      a.frameSessionId === b.frameSessionId &&
+      a.zPlane === b.zPlane &&
+      a.fixedRootId === b.fixedRootId
+    );
+  };
+
   const scores = relevance(candidates, query);
   const wanted = action && normalize(query);
   const related = new Set<ViewLine>();
+  const sectionBody = new Set<ViewLine>();
+  const matchedHeadingLines = new Map<ViewLine, Candidate>();
   for (const c of candidates) {
     const match = scores[c.order] ?? 0;
     c.match = match;
@@ -169,28 +203,56 @@ function rank(world: CycladeWorld, sections: ViewSection[], query: string, actio
       c.score += exactControl ? 2300 : 1300 * match * match;
     }
     if (match < 0.7 && !c.line.ids.some(id => changes.has(id))) continue;
+    if (match >= 0.7 && !c.line.table && c.line.ids.some((id) => {
+      const n = world.nodes[id];
+      return /^H[1-6]$/.test(n.atom.tag) || n.atom.roleAttr === 'heading' || n.role40 === 'HEADING_SECTION' || n.role40 === 'HEADING_MAIN';
+    })) {
+      matchedHeadingLines.set(c.line, c);
+    }
     if (c.context && c.line.ids.length && c.context.ids.length) {
-      const a = world.nodes[c.line.ids[0]].atom;
-      const b = world.nodes[c.context.ids[0]].atom;
-      if (a.frameId === b.frameId && a.frameSessionId === b.frameSessionId &&
-          a.zPlane === b.zPlane && a.fixedRootId === b.fixedRootId) related.add(c.context);
+      if (sameCtx(c.line.ids[0], c.context.ids[0])) related.add(c.context);
     }
     // Expand only to already-rendered neighbours in the same section and
     // browsing context. Never pull a hidden atom into an otherwise safe view.
     for (const id of c.line.ids) {
-      const a = world.nodes[id].atom;
       for (const edges of [world.edges.headedBy, world.edges.textOfSection, world.edges.labeledBy, world.edges.valueOf]) {
         for (const other of edges.get(id) ?? []) {
           const peer = byNode.get(other);
           if (!peer || peer === c || peer.section !== c.section || peer.line.table) continue;
-          const b = world.nodes[other].atom;
-          if (a.frameId === b.frameId && a.frameSessionId === b.frameSessionId &&
-              a.zPlane === b.zPlane && a.fixedRootId === b.fixedRootId) related.add(peer.line);
+          if (sameCtx(id, other)) related.add(peer.line);
+        }
+      }
+      for (const revEdges of [headedByRev, textOfSectionRev]) {
+        let added = 0;
+        for (const other of revEdges.get(id) ?? []) {
+          if (added >= 24) break;
+          const peer = byNode.get(other);
+          if (!peer || peer === c || peer.section !== c.section || peer.line.table) continue;
+          if (sameCtx(id, other)) {
+            sectionBody.add(peer.line);
+            added++;
+          }
         }
       }
     }
   }
-  for (const c of candidates) if (related.has(c.line)) c.score += 100;
+  if (matchedHeadingLines.size > 0) {
+    const perHeading = new Map<ViewLine, number>();
+    for (const c of candidates) {
+      if (!c.context || c.line.table) continue;
+      const headCand = matchedHeadingLines.get(c.context);
+      if (!headCand || headCand.section !== c.section) continue;
+      if (!c.line.ids.length || !headCand.line.ids.length || !sameCtx(c.line.ids[0], headCand.line.ids[0])) continue;
+      const cnt = perHeading.get(c.context) ?? 0;
+      if (cnt >= 24) continue;
+      perHeading.set(c.context, cnt + 1);
+      sectionBody.add(c.line);
+    }
+  }
+  for (const c of candidates) {
+    if (sectionBody.has(c.line)) c.score += 260;
+    else if (related.has(c.line)) c.score += 100;
+  }
   return candidates.sort((a, b) => b.score - a.score || a.order - b.order);
 }
 
@@ -281,30 +343,51 @@ function navigationLayout(world: CycladeWorld, sections: ViewSection[]): ViewSec
   return result;
 }
 
+export interface FitViewResult {
+  text: string;
+  budget: number;
+}
+
 /** Rank only on overflow. A new section must never displace a selected reference. */
 export function fitView(
   world: CycladeWorld, sections: ViewSection[], header: string, optional: string,
   radar: string, shortRadar: string, maxChars: number, focus: string, scrub: (s: string) => string,
   action?: ActionContext,
-): string {
+  unmatchedMaxChars?: number,
+): FitViewResult {
+  let effectiveHeader = header;
+  let effectiveMaxChars = maxChars;
+  let preRanked: Candidate[] | undefined;
+  if (focus) {
+    preRanked = rank(world, sections, focus, action);
+    const hasMatch = preRanked.some((c) => (c.match ?? 0) > 0);
+    if (!hasMatch) {
+      effectiveHeader =
+        header +
+        `\n# focus ${JSON.stringify(focus)}: 0 visible matches in viewport (use find() for off-screen text)`;
+      if (unmatchedMaxChars !== undefined && unmatchedMaxChars > effectiveMaxChars) {
+        effectiveMaxChars = unmatchedMaxChars;
+      }
+    }
+  }
   const layout = navigationLayout(world, sections);
   const suffix = radar ? '\n\n' + radar : '';
-  const full = scrub(render(header + optional, sections) + suffix);
-  if (full.length <= maxChars) {
-    if (!layout) return full;
-    const grouped = scrub(render(header + optional, layout) + suffix);
-    return grouped.length <= maxChars ? grouped : full;
+  const full = scrub(render(effectiveHeader + optional, sections) + suffix);
+  if (full.length <= effectiveMaxChars) {
+    if (!layout) return { text: full, budget: effectiveMaxChars };
+    const grouped = scrub(render(effectiveHeader + optional, layout) + suffix);
+    return { text: grouped.length <= effectiveMaxChars ? grouped : full, budget: effectiveMaxChars };
   }
-  const marker = '\n... [truncated at ' + maxChars + ' chars — use focus or a larger budget]';
+  const marker = '\n... [truncated at ' + effectiveMaxChars + ' chars — use focus or a larger budget]';
   const fixed = sections.filter(s => s.area === 'overlay');
-  const reserved = header.length + fixed.reduce((size, section) => size + section.title.length + 2, 0);
-  const tail = shortRadar && reserved + shortRadar.length + marker.length + 2 <= maxChars - 180
+  const reserved = effectiveHeader.length + fixed.reduce((size, section) => size + section.title.length + 2, 0);
+  const tail = shortRadar && reserved + shortRadar.length + marker.length + 2 <= effectiveMaxChars - 180
     ? '\n\n' + shortRadar : '';
-  let room = maxChars - reserved - marker.length - tail.length;
+  let room = effectiveMaxChars - reserved - marker.length - tail.length;
   const selected = new Set<ViewLine>();
   const started = new Set<ViewSection>(fixed);
   const tables = new Set<ViewLine['table']>();
-  const ranked = rank(world, sections, focus, action);
+  const ranked = preRanked ?? rank(world, sections, focus, action);
   for (const { line, section, match, lead } of ranked) {
     // A row always pays for its own caption, column labels and separator.
     // Charge a conservative separator for bars and adjacent tables because
@@ -315,7 +398,7 @@ export function fitView(
       cost += 1 + (line.table.prefix ? line.table.prefix.length + 1 : 0);
     }
     if (line.words && (lead || match)) {
-      const limit = Math.min(room - (cost - line.text.length), Math.floor(maxChars * (match ? 0.42 : 0.14)));
+      const limit = Math.min(room - (cost - line.text.length), Math.floor(effectiveMaxChars * (match ? 0.42 : 0.14)));
       if (line.text.length > limit) {
         const shorter = excerpt(line.words, match ? focus : '', limit);
         if (shorter) {
@@ -330,10 +413,10 @@ export function fitView(
     if (line.table) tables.add(line.table);
     selected.add(line);
   }
-  const prefix = header + (room >= optional.length ? optional : '');
+  const prefix = effectiveHeader + (room >= optional.length ? optional : '');
   if (layout) {
     const grouped = scrub(render(prefix, layout, selected) + tail + marker);
-    if (grouped.length <= maxChars) return grouped;
+    if (grouped.length <= effectiveMaxChars) return { text: grouped, budget: effectiveMaxChars };
   }
-  return scrub(render(prefix, sections, selected) + tail + marker);
+  return { text: scrub(render(prefix, sections, selected) + tail + marker), budget: effectiveMaxChars };
 }

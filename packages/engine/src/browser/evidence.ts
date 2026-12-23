@@ -19,9 +19,17 @@ export interface CellQuery {
   columns: readonly string[];
 }
 
+export type CellReadHint =
+  | 'header_offscreen'
+  | 'multi_node_cell'
+  | 'duplicate_leaf_column'
+  | 'table_atom_cap'
+  | 'multiple_rows'
+  | 'no_visible_table';
+
 export type CellReadResult =
   | { ok: true; values: string[][] }
-  | { ok: false; reason: 'ambiguous' | 'missing' | 'blocked' | 'unstable' };
+  | { ok: false; reason: 'ambiguous' | 'missing' | 'blocked' | 'unstable'; hint?: CellReadHint };
 
 /** Click only in the expected initial state and verify a distinct result on the same record. */
 export interface RowChangeTarget extends CellExpectation {
@@ -344,12 +352,30 @@ function resolveTableHeaders(
   return { headerRows, leafHeads, leafLabels, groupedLabels, multiLevel: true };
 }
 
+function tableIdOf(table: VisibleTable, world: CycladeWorld): number | undefined {
+  for (const row of table.grid) {
+    for (const ids of row) {
+      for (const id of ids) {
+        const tid = world.nodes[id]?.atom.tableCell?.table;
+        if (tid !== undefined) return tid;
+      }
+    }
+  }
+  return undefined;
+}
+
 function resolveCell(
   { key, row, column }: Pick<CellExpectation, 'key' | 'row' | 'column'>,
   world: CycladeWorld,
   { tables, words, headers }: TableEvidence,
+  diag?: { hint?: CellReadHint },
 ): CellMatch | 'missing' | 'ambiguous' {
-  if (world.retina.champ.incompleteVisibleTable) return 'ambiguous';
+  const incompleteSet = world.retina.champ.incompleteVisibleTables;
+  const incompleteHeaderSet = world.retina.champ.incompleteVisibleTableHeaders;
+  if (world.retina.champ.incompleteVisibleTable && !incompleteSet) {
+    if (diag) diag.hint = 'table_atom_cap';
+    return 'ambiguous';
+  }
   const exact = (ids: number[], s: string) => ids.length === 1 && words.get(ids[0]) === clean(s);
   const cell = (ids: number[]) => world.nodes[ids[0]].atom.tableCell!;
   const aligned = (head: number[], data: number[]) => {
@@ -367,28 +393,62 @@ function resolveCell(
   const colClean = clean(column);
   let records = 0;
   let match: CellMatch | undefined;
+  let sawIncompleteUnmatchedTable = false;
+  let sawHeaderlessTable = false;
+  const provenDisjointIncompleteIds = new Set<number>();
   for (const table of tables) {
-    if (table.stacked || !table.header) continue;
+    const tid = incompleteSet ? tableIdOf(table, world) : undefined;
+    const isTableIncomplete = tid !== undefined && Boolean(incompleteSet?.has(tid));
+    if (table.stacked || !table.header) {
+      if (!table.header) sawHeaderlessTable = true;
+      if (isTableIncomplete) sawIncompleteUnmatchedTable = true;
+      continue;
+    }
     let hdr = headers.get(table);
     if (hdr === undefined) {
       hdr = resolveTableHeaders(table, world, words);
       headers.set(table, hdr);
     }
-    if (!hdr) continue;
+    if (!hdr) {
+      sawHeaderlessTable = true;
+      if (isTableIncomplete) sawIncompleteUnmatchedTable = true;
+      continue;
+    }
     const heads = hdr.leafHeads;
     const matchesHeader = (c: number, targetName: string) =>
       heads[c].length === 1 && (hdr.leafLabels[c] === targetName || hdr.groupedLabels[c] === targetName);
     const keys = heads.flatMap((_, i) => (matchesHeader(i, keyClean) ? [i] : []));
     const cols = heads.flatMap((_, i) => (matchesHeader(i, colClean) ? [i] : []));
-    if (!keys.length) continue;
+    if (!keys.length) {
+      // Only treat this incomplete table as proven disjoint when ALL of its visible header cells survived and lack `keyClean`.
+      if (isTableIncomplete && tid !== undefined && !incompleteHeaderSet?.has(tid)) {
+        provenDisjointIncompleteIds.add(tid);
+      }
+      continue;
+    }
+    // Per-table fail-closed guard: reject when THIS matching table lost visible cells to the atom cap.
+    if (isTableIncomplete) {
+      if (diag) diag.hint = 'table_atom_cap';
+      return 'ambiguous';
+    }
     for (let i = hdr.headerRows; i < table.grid.length; i++) {
       const cells = table.grid[i];
       for (const k of keys) {
-        if (cells[k].length > 1 && cells[k].some(id => words.get(id) === clean(row))) return 'ambiguous';
+        if (cells[k].length > 1 && cells[k].some(id => words.get(id) === clean(row))) {
+          if (diag) diag.hint = 'multi_node_cell';
+          return 'ambiguous';
+        }
         if (!exact(cells[k], row)) continue;
         // Count identities before filtering by the desired value. Never pick
         // a winner by dropping rows with empty or incorrect result cells.
-        if (++records > 1 || keys.length !== 1 || cols.length > 1) return 'ambiguous';
+        if (++records > 1) {
+          if (diag) diag.hint = 'multiple_rows';
+          return 'ambiguous';
+        }
+        if (keys.length !== 1 || cols.length > 1) {
+          if (diag) diag.hint = 'duplicate_leaf_column';
+          return 'ambiguous';
+        }
         if (!cols.length) continue;
         const c = cols[0];
         if (c === k) return 'ambiguous';
@@ -408,7 +468,26 @@ function resolveCell(
       }
     }
   }
+  const hasUnverifiedIncompleteTable =
+    sawIncompleteUnmatchedTable ||
+    (incompleteSet !== undefined && [...incompleteSet].some((tid) => !provenDisjointIncompleteIds.has(tid)));
+  if (hasUnverifiedIncompleteTable) {
+    if (diag) diag.hint = 'table_atom_cap';
+    return 'ambiguous';
+  }
+  if (!match && diag) {
+    if (tables.size === 0) diag.hint = 'no_visible_table';
+    else if (sawHeaderlessTable) diag.hint = 'header_offscreen';
+  }
   return match ?? 'missing';
+}
+
+function failedCellRead(reason: 'ambiguous' | 'missing' | 'blocked' | 'unstable', hint?: CellReadHint): CellReadResult {
+  const out: CellReadResult = { ok: false, reason };
+  if (hint) {
+    Object.defineProperty(out, 'hint', { value: hint, enumerable: false, configurable: true });
+  }
+  return out;
 }
 
 /** All or nothing. No joins across tables, no fallback to a field or an accessibility label. */
@@ -419,22 +498,26 @@ export function projectCells(
   secrets: ReadonlySet<string>,
 ): CellReadResult {
   if (world.pageSignals?.antiBot?.blocked || (world.pageSignals?.httpStatus ?? 0) >= 400 ||
-      world.blockingOverlay || !world.retina.cropBatch) return { ok: false, reason: 'blocked' };
+      world.blockingOverlay || !world.retina.cropBatch) return failedCellRead('blocked');
   const frame = collect(world, masked, secrets);
   const values: string[][] = [];
   let matchedTable: VisibleTable | undefined;
   for (const row of query.rows) {
     const line: string[] = [];
     for (const column of query.columns) {
-      const match = resolveCell({ key: query.key, row, column }, world, frame);
-      if (typeof match === 'string') return { ok: false, reason: match };
-      if (match.ids.length !== 1 || (matchedTable && matchedTable !== match.table)) {
-        return { ok: false, reason: 'ambiguous' };
+      const diag: { hint?: CellReadHint } = {};
+      const match = resolveCell({ key: query.key, row, column }, world, frame, diag);
+      if (typeof match === 'string') return failedCellRead(match, diag.hint);
+      if (match.ids.length !== 1) {
+        return failedCellRead('ambiguous', 'multi_node_cell');
+      }
+      if (matchedTable && matchedTable !== match.table) {
+        return failedCellRead('ambiguous');
       }
       matchedTable = match.table;
       const value = frame.words.get(match.ids[0]);
       if (!value || value.length > 160 || /[\u0000-\u001f\u007f]/u.test(value)) {
-        return { ok: false, reason: 'missing' };
+        return failedCellRead('missing');
       }
       line.push(value);
     }
@@ -523,6 +606,7 @@ function collect(
       a.frameOwnerBackendId ||
       a.frameSessionId ||
       !a.inViewport ||
+      a.scrollClippedOut ||
       a.occluded ||
       a.opticallyInvisible ||
       (world.blockingOverlay && !inOverlay(node))

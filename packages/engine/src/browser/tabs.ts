@@ -11,7 +11,7 @@ import {
   type PopupTargetInfo,
   type StorageState,
 } from '@cyclade/cdp-core';
-import { Cyclade1OnnxEngine } from '../brain/cyclade1';
+import { Cyclade1OnnxEngine, DEFAULT_MODEL_VERSION } from '../brain/cyclade1';
 import type { CycladeWorld } from '../brain/world';
 import { compileActionReviews } from './action-reviews';
 import { CycladeError } from './errors';
@@ -51,7 +51,7 @@ function loadEnginePromise(opts: {
     const home = process.env.CYCLADE_HOME?.trim() || '~/.cyclade';
     throw new CycladeError(
       'INTERNAL_ERROR',
-      `Cyclade-1 ONNX model not found (${home}/models/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run \`npx @cyclade/mcp pull\`.`,
+      `Cyclade-1 ONNX model not found (${home}/models/${DEFAULT_MODEL_VERSION}/cyclade-1-int8.onnx or CYCLADE1_ONNX_PATH). Run \`npx @cyclade/mcp pull\`.`,
     );
   }
   const potionPackDir = opts.potionPackDir ?? Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? undefined;

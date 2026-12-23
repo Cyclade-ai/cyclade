@@ -34,10 +34,14 @@ import { openPeekSession, killAllPeekSessionsSync } from './peek-window.mjs';
 import {
   buildCompactStepsPreview,
   formatMcpSsrfGuidance,
+  formatTlsErrorHint,
   isLoopbackUrl,
   isTruthyEnv,
   loadTrustedPublicKeysFromSpec,
   parsePrivateOriginsList,
+  redactSensitiveJson,
+  redactSensitiveString,
+  redactSensitiveUrl,
 } from './shared-policy.mjs';
 
 const require = createRequire(import.meta.url);
@@ -71,7 +75,7 @@ const {
   CYCLADE1_ROLE40_NAMES,
 } = enginePkg;
 const cdpCorePkg = require('@cyclade/cdp-core');
-const { findChromiumBinary } = cdpCorePkg;
+const { findChromiumBinary, sanitizeDownloadFilename } = cdpCorePkg;
 
 const SAFE_SITE_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const SAFE_PATCH_KEY_RE = /^[a-z0-9_]{1,48}:[a-zA-Z0-9_.-]{1,64}(?::(?:\d{1,3}|submit))?$/;
@@ -129,6 +133,7 @@ const MCP_VALUE_FLAGS = new Set([
   '--proxy-bypass',
   '--trusted-webmcp-keys',
   '--allow-private-origins',
+  '--download-dir',
 ]);
 const FORBIDDEN_PATCH_KEYS = new Set([
   'selector',
@@ -213,8 +218,8 @@ function validateMcpValueFlags(argv) {
 }
 
 const projectionProperties = {
-  focus: { type: 'string', maxLength: 160 },
-  max_chars: { type: 'integer', minimum: 1200, maximum: 28000 },
+  focus: { type: 'string', maxLength: 160, description: 'Highlight visible viewport text only (use find for off-screen).' },
+  max_chars: { type: 'integer', minimum: 1200, maximum: 28000, description: 'Output char budget (1200–28000).' },
 };
 const stringOrObject = { anyOf: [{ type: 'string' }, { type: 'object' }] };
 
@@ -291,7 +296,7 @@ export const TOOLS = [
   },
   {
     name: 'type',
-    description: 'Type into field (target+text; fields with optional open/settle_ms).',
+    description: 'Type into field (target+text; or fields for 2–8 visible <input text|number> with explicit <label>, optional open/settle_ms).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -477,8 +482,14 @@ function receiptError(code) {
   return { isError: true, content: [{ type: 'text', text: '[' + code + '] Stop. Check state before any retry.' }] };
 }
 
-function conditionReceipt(res, engine, action) {
-  if (!res?.until) return receiptError('ACTION_UNVERIFIED');
+function conditionReceipt(res, engine, action, dialogs = []) {
+  const dlgLine = formatDialogSummary(dialogs);
+  const dlgPrefix = dlgLine ? `${dlgLine}\n` : '';
+  if (!res?.until) {
+    const errRec = receiptError('ACTION_UNVERIFIED');
+    if (dlgPrefix) errRec.content[0].text = dlgPrefix + errRec.content[0].text;
+    return errRec;
+  }
   const { status, reads, elapsedMs, checks } = res.until;
   const { capture_ms, model_perception_ms, scene12, potion_loaded, http_status, anti_bot } =
     extractWorldMeta(res.world, engine).cyclade;
@@ -490,7 +501,7 @@ function conditionReceipt(res, engine, action) {
     : status === 'timeout' && action ? ' Action ran. Do not repeat automatically.' : '';
   return {
     isError: !res.ok,
-    content: [{ type: 'text', text: '# until: ' + status + detail + note }],
+    content: [{ type: 'text', text: dlgPrefix + '# until: ' + status + detail + note }],
     _meta: { cyclade: {
       capture_ms, model_perception_ms, scene12, potion_loaded, http_status, anti_bot,
       until_status: status, until_reads: reads, until_ms: elapsedMs, until_checks: checks,
@@ -543,6 +554,97 @@ function extractWorldMeta(world, engine) {
     },
   };
 }
+
+/**
+ * Formats native JS dialogs observed during a tool call into a strictly Anti-IPI-safe
+ * single-line header. NEVER includes raw attacker-authored `dialog.message` or `promptText`.
+ */
+function formatDialogSummary(dialogs) {
+  if (!Array.isArray(dialogs) || dialogs.length === 0) return '';
+  const counts = new Map();
+  for (const d of dialogs) {
+    const rawType = typeof d?.dialogType === 'string' ? d.dialogType : 'dialog';
+    const kind =
+      rawType === 'confirm' || rawType === 'prompt' || rawType === 'alert' || rawType === 'beforeunload'
+        ? rawType
+        : 'dialog';
+    const outcome = kind === 'alert' ? 'acknowledged' : d?.accepted ? 'accepted' : 'dismissed';
+    const label = `${kind} (${outcome})`;
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  const parts = Array.from(counts.entries()).map(([label, n]) => (n > 1 ? `${n}x ${label}` : label));
+  return parts.length ? `# dialog: ${parts.join(', ')}` : '';
+}
+
+function collectPageDialogs(...pages) {
+  const seen = new Set();
+  const out = [];
+  for (const p of pages) {
+    if (!p || seen.has(p) || typeof p.consumeDialogs !== 'function') continue;
+    seen.add(p);
+    const items = p.consumeDialogs();
+    if (Array.isArray(items) && items.length > 0) out.push(...items);
+  }
+  return out;
+}
+
+function collectPageDownloads(...pages) {
+  const seen = new Set();
+  const out = [];
+  for (const p of pages) {
+    if (!p || seen.has(p) || typeof p.consumeDownloads !== 'function') continue;
+    seen.add(p);
+    const items = p.consumeDownloads();
+    if (Array.isArray(items) && items.length > 0) out.push(...items);
+  }
+  return out;
+}
+
+/**
+ * Formats browser downloads into an Anti-IPI-safe `# download:` header.
+ * Never exposes `os.tmpdir()` paths unless the host explicitly configured `--download-dir`.
+ */
+function formatDownloadSummary(downloads, explicitDownloadDir = '') {
+  if (!Array.isArray(downloads) || downloads.length === 0) return '';
+  const resolvedExplicitDir = explicitDownloadDir ? path.resolve(explicitDownloadDir) : '';
+  const lines = [];
+  const seenKeys = new Set();
+  for (const d of downloads) {
+    if (!d || typeof d !== 'object') continue;
+    const dedupKey = `${d.guid || d.path || d.filename}:${d.state}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    const safeName =
+      typeof sanitizeDownloadFilename === 'function'
+        ? sanitizeDownloadFilename(String(d.filename || ''), 'download')
+        : String(d.filename || 'download').replace(/[\u0000-\u001F\u007F#]/g, '').slice(0, 80) || 'download';
+    const bytes = Number.isFinite(Number(d.bytes)) && Number(d.bytes) >= 0 ? Math.round(Number(d.bytes)) : 0;
+    const rawState = typeof d.state === 'string' ? d.state : 'progressing';
+    const state =
+      rawState === 'completed' || rawState === 'progressing' || rawState === 'cancelled' || rawState === 'interrupted'
+        ? rawState
+        : 'progressing';
+    let locationNote = 'temporary session file, removed on close';
+    if (resolvedExplicitDir && typeof d.path === 'string' && d.path) {
+      const resolvedPath = path.resolve(d.path);
+      const rel = path.relative(resolvedExplicitDir, resolvedPath);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        locationNote = `saved to ${resolvedPath}`;
+      }
+    }
+    lines.push(`# download: ${safeName} (${bytes} B, ${state} — ${locationNote})`);
+  }
+  return lines.join('\n');
+}
+
+const CELL_READ_HINT_LABELS = {
+  header_offscreen: 'header off-screen',
+  multi_node_cell: 'multi-node cell',
+  duplicate_leaf_column: 'duplicate leaf column — use "Group / Leaf"',
+  table_atom_cap: 'table exceeded atom cap',
+  multiple_rows: 'multiple matching rows',
+  no_visible_table: 'no visible table in viewport',
+};
 
 function formatViewTextWithSignals(res) {
   const hint = res?.moved === false
@@ -735,7 +837,7 @@ function sanitizeExtractFilters(raw) {
     }
     if (typeof spec.hrefContains === 'string' && spec.hrefContains.trim()) clean.hrefContains = sanitizeString(spec.hrefContains, 160);
     if (typeof spec.hrefPattern === 'string' && spec.hrefPattern.trim()) clean.hrefPattern = sanitizeString(spec.hrefPattern, 128);
-    if (typeof spec.extract === 'string' && ['text', 'href', 'value', 'entity'].includes(spec.extract)) clean.extract = spec.extract;
+    if (typeof spec.extract === 'string' && ['text', 'href', 'value', 'entity', 'card'].includes(spec.extract)) clean.extract = spec.extract;
     const minTextLen = clampNumber(spec.minTextLength, 0, 500);
     if (minTextLen !== undefined) clean.minTextLength = Math.round(minTextLen);
     const limit = clampNumber(spec.limit ?? spec.maxItems, 1, 200);
@@ -844,15 +946,35 @@ function loadRegisteredFlow(registry, nameOrId, requireIntegrity = true, trusted
     if (fromReg && verifyDocumentIntegrity(fromReg, requireIntegrity, trustedPublicKeys).ok) return fromReg;
   }
   if (!fs.existsSync(registry.webmcpDir)) return null;
+  let rootReal;
+  try {
+    rootReal = fs.realpathSync(registry.webmcpDir);
+  } catch {
+    return null;
+  }
   const candidates = [
     path.join(registry.webmcpDir, `${safeId}.webmcp`),
     path.join(registry.webmcpDir, `${safeId}.webmcp.json`),
     path.join(registry.webmcpDir, safeId),
   ];
   for (const fp of candidates) {
-    if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) continue;
+    let lst;
     try {
-      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, ''));
+      lst = fs.lstatSync(fp);
+    } catch {
+      continue;
+    }
+    if (lst.isSymbolicLink() || !lst.isFile()) continue;
+    let realFp;
+    try {
+      realFp = fs.realpathSync(fp);
+    } catch {
+      continue;
+    }
+    const rel = path.relative(rootReal, realFp);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(realFp, 'utf8').replace(/^\uFEFF/, ''));
       if (parsed?.kind === 'flow') {
         const check = verifyDocumentIntegrity(parsed, requireIntegrity, trustedPublicKeys);
         if (check.ok) return parsed;
@@ -937,6 +1059,10 @@ export function createCycladeMcpController(options = {}) {
   const timezoneId = typeof options.timezoneId === 'string' && options.timezoneId.trim() ? options.timezoneId.trim() : undefined;
   const geolocation = options.geolocation && typeof options.geolocation === 'object' ? options.geolocation : undefined;
   const proxy = typeof options.proxy === 'string' ? parseProxyFlag(options.proxy) : (options.proxy && typeof options.proxy === 'object' ? options.proxy : undefined);
+  const explicitDownloadDir =
+    typeof options.downloadDir === 'string' && options.downloadDir.trim()
+      ? path.resolve(options.downloadDir.trim())
+      : undefined;
   const hostOnCommitGate = typeof options.onCommitGate === 'function' ? options.onCommitGate : undefined;
   const notify = typeof options.notify === 'function' ? options.notify : () => {};
 
@@ -1098,6 +1224,7 @@ export function createCycladeMcpController(options = {}) {
             ...(timezoneId ? { timezoneId } : {}),
             ...(geolocation ? { geolocation } : {}),
             ...(proxy ? { proxy } : {}),
+            ...(explicitDownloadDir ? { downloadDir: explicitDownloadDir } : {}),
           });
           if (disposed) {
             await launched.close().catch(() => {});
@@ -1429,9 +1556,12 @@ export function createCycladeMcpController(options = {}) {
           loadedFlows: flows.length,
           tools: items.map((t) => {
             const patch = registry.getPatch(t.siteId);
+            const signatureStatus = t.doc.signature?.sig
+              ? (trustedPublicKeys?.length ? 'verified' : 'unverified_no_trusted_key')
+              : 'unsigned';
             return {
               ref: t.ref,
-              mcpName: t.mcpName,
+              invokeVia: 'webmcp_run',
               siteId: t.siteId,
               toolName: t.tool.name,
               version: t.doc.version,
@@ -1439,6 +1569,7 @@ export function createCycladeMcpController(options = {}) {
               origins: t.origins,
               stepsCount: Array.isArray(t.tool.steps) ? t.tool.steps.length : 0,
               signed: Boolean(t.doc.signature?.sig),
+              signatureStatus,
               ...(t.doc.signature?.publisher ? { publisher: t.doc.signature.publisher } : {}),
               hasPatch: Boolean(patch && Object.keys(patch.anchorPatches || {}).length > 0),
               requiresAuth: Boolean(t.tool.requiresAuth),
@@ -1449,10 +1580,14 @@ export function createCycladeMcpController(options = {}) {
           }),
           flows: flows.map((f) => ({
             id: f.id,
+            invokeVia: 'webmcp_run',
             name: f.name,
             version: f.doc.version,
             description: f.description,
             signed: Boolean(f.doc.signature?.sig),
+            signatureStatus: f.doc.signature?.sig
+              ? (trustedPublicKeys?.length ? 'verified' : 'unverified_no_trusted_key')
+              : 'unsigned',
             ...(f.doc.signature?.publisher ? { publisher: f.doc.signature.publisher } : {}),
             inputSchema: f.doc.inputSchema,
           })),
@@ -1523,7 +1658,7 @@ export function createCycladeMcpController(options = {}) {
             ok: true,
             kind: 'site',
             ref: foundTool.ref,
-            mcpName: foundTool.mcpName,
+            invokeVia: 'webmcp_run',
             siteId: doc.id,
             version: doc.version,
             title: doc.title,
@@ -1568,6 +1703,7 @@ export function createCycladeMcpController(options = {}) {
             ...(patch ? { patchKeys: Object.keys(patch.anchorPatches || {}) } : {}),
             tools: siteDoc.tools.map((t) => ({
               ref: `${siteDoc.id}/${t.name}`,
+              invokeVia: 'webmcp_run',
               name: t.name,
               description: t.description,
               inputSchema: t.inputSchema,
@@ -1587,6 +1723,7 @@ export function createCycladeMcpController(options = {}) {
             ok: true,
             kind: 'flow',
             id: flowDoc.id,
+            invokeVia: 'webmcp_run',
             name: flowDoc.name,
             version: flowDoc.version,
             description: flowDoc.description,
@@ -1999,11 +2136,25 @@ export function createCycladeMcpController(options = {}) {
         let res;
         if (readCells) {
           const result = await pg.readCells(args.read, name === 'goto' ? { open: args.url } : {});
+          const readDialogs = collectPageDialogs(pg, page);
+          const readDlgLine = formatDialogSummary(readDialogs);
           if (cancelled()) return cancellation();
-          if (!result.ok) return receiptError('CELLS_' + result.reason.toUpperCase());
+          if (!result.ok) {
+            const errRec = receiptError('CELLS_' + result.reason.toUpperCase());
+            const hintSuffix =
+              result.hint && CELL_READ_HINT_LABELS[result.hint]
+                ? ` (${CELL_READ_HINT_LABELS[result.hint]})`
+                : '';
+            if (hintSuffix) {
+              errRec.content[0].text = `${errRec.content[0].text}${hintSuffix}`;
+            }
+            if (readDlgLine) errRec.content[0].text = `${readDlgLine}\n${errRec.content[0].text}`;
+            return errRec;
+          }
           return {
             isError: false,
             content: [{ type: 'text', text: JSON.stringify({ untrusted_values: result.values }) }],
+            ...(readDlgLine ? { _meta: { cyclade: { dialog: readDlgLine } } } : {}),
           };
         } else if (name === 'observe') {
           res = await pg.observe(projection);
@@ -2030,28 +2181,44 @@ export function createCycladeMcpController(options = {}) {
             confirmCommit: effectiveCommit, strict: true, signal: activeCallSignal,
           });
           if (res.blocked === 'disabled') {
-            if (receipt) return receiptError('DISABLED');
+            const disabledDialogs = collectPageDialogs(pg, page);
+            const disabledDlgLine = formatDialogSummary(disabledDialogs);
+            const disabledDlgPrefix = disabledDlgLine ? `${disabledDlgLine}\n` : '';
+            if (receipt) {
+              const errRec = receiptError('DISABLED');
+              if (disabledDlgPrefix) errRec.content[0].text = disabledDlgPrefix + errRec.content[0].text;
+              return errRec;
+            }
             const hint = res.unlockedBy?.length ? ` (unlocked by ${res.unlockedBy.join(', ')})` : '';
             const meta = extractWorldMeta(res.world, browser?.engine);
             return {
               isError: true,
-              content: [{ type: 'text', text: `[BLOCKED: ${res.clicked} "${res.label}" is disabled${hint}]\n\n${formatViewTextWithSignals(res)}` }],
+              content: [{ type: 'text', text: `${disabledDlgPrefix}[BLOCKED: ${res.clicked} "${res.label}" is disabled${hint}]\n\n${formatViewTextWithSignals(res)}` }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
           // A row transition must be verified in the original document. Never
           // follow a popup or include its page or clipboard in the receipt.
           if (rowChange) {
+            const rowDialogs = collectPageDialogs(pg, page);
             if (cancelled()) return cancellation();
-            return conditionReceipt(res, browser?.engine, true);
+            return conditionReceipt(res, browser?.engine, true, rowDialogs);
           }
           const switched = await followNewTabIfOpened(pg);
           if (switched) res = switched;
+          const clickDialogs = collectPageDialogs(pg, page);
+          const clickDownloads = receipt ? [] : collectPageDownloads(pg, page);
+          if (clickDialogs.length > 0) res = { ...res, _dialogs: clickDialogs };
+          if (clickDownloads.length > 0) res = { ...res, _downloads: clickDownloads };
           if (res.copiedText && args.until === undefined) {
             const meta = extractWorldMeta(res.world, browser?.engine);
+            const dlgLine = formatDialogSummary(clickDialogs);
+            const dlLine = formatDownloadSummary(clickDownloads, explicitDownloadDir);
+            const preLines = [dlgLine, dlLine].filter(Boolean);
+            const dlgPrefix = preLines.length ? `${preLines.join('\n')}\n` : '';
             return {
               isError: false,
-              content: [{ type: 'text', text: `# copied_to_clipboard: ${JSON.stringify(res.copiedText)}\n\n${formatViewTextWithSignals(res)}` }],
+              content: [{ type: 'text', text: `${dlgPrefix}# copied_to_clipboard: ${JSON.stringify(res.copiedText)}\n\n${formatViewTextWithSignals(res)}` }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
@@ -2071,6 +2238,8 @@ export function createCycladeMcpController(options = {}) {
             hadFullView &&
             !switched &&
             !res.copiedText &&
+            clickDialogs.length === 0 &&
+            clickDownloads.length === 0 &&
             res.ok !== false &&
             args.until === undefined &&
             !actionView &&
@@ -2096,22 +2265,42 @@ export function createCycladeMcpController(options = {}) {
                 signal: activeCallSignal, ...('open' in args && { open: args.open }),
                 ...('settle_ms' in args && { settleMs: args.settle_ms }),
               });
+              const fieldDialogs = collectPageDialogs(pg, page);
+              const fieldDlgLine = formatDialogSummary(fieldDialogs);
+              const fieldDlgPrefix = fieldDlgLine ? `${fieldDlgLine}\n` : '';
               if (cancelled()) return cancellation();
               const { capture_ms, model_perception_ms, scene12, potion_loaded, http_status } =
                 extractWorldMeta(world, browser?.engine).cyclade;
               const issue = invalid.length ? ' invalid indices (0-based): ' + invalid.join(',') : '';
               return {
                 isError: invalid.length > 0,
-                content: [{ type: 'text', text: '# fields: ' + verified + ' values verified.' + issue }],
+                content: [{ type: 'text', text: fieldDlgPrefix + '# fields: ' + verified + ' values verified.' + issue }],
                 _meta: { cyclade: { capture_ms, model_perception_ms, scene12, potion_loaded, http_status,
                   verified_fields: verified, invalid_fields: invalid } },
               };
             } catch (error) {
+              const fieldErrDialogs = collectPageDialogs(pg, page);
+              const fieldErrDlgLine = formatDialogSummary(fieldErrDialogs);
+              const fieldErrDlgPrefix = fieldErrDlgLine ? `${fieldErrDlgLine}\n` : '';
               if (cancelled()) return cancellation();
-              if (SsrfBlockedError && error instanceof SsrfBlockedError) return receiptError('NAVIGATION_BLOCKED');
-              const receipt = receiptError('FIELDS_UNVERIFIED');
-              // Never echo page text or values. Even a contact veto can follow a partial write.
+              if (SsrfBlockedError && error instanceof SsrfBlockedError) {
+                const errRec = receiptError('NAVIGATION_BLOCKED');
+                if (fieldErrDlgPrefix) errRec.content[0].text = fieldErrDlgPrefix + errRec.content[0].text;
+                return errRec;
+              }
               const reason = error?.code === 'FIELD_CHANGED' ? error.details?.reason : undefined;
+              const notAttempted = error?.code === 'FIELD_CHANGED' && error.details?.attempted === false;
+              const receipt = notAttempted
+                ? {
+                    isError: true,
+                    content: [{
+                      type: 'text',
+                      text: '[FIELDS_UNVERIFIED] No fields were modified. Batch fields requires 2–8 visible <input type="text|number"> controls with explicit <label> elements (use single-field type target+text otherwise).',
+                    }],
+                  }
+                : receiptError('FIELDS_UNVERIFIED');
+              if (fieldErrDlgPrefix) receipt.content[0].text = fieldErrDlgPrefix + receipt.content[0].text;
+              // Never echo page text or values. Even a contact veto can follow a partial write.
               if (['document', 'network', 'pending', 'contact', 'perception'].includes(reason)) {
                 receipt._meta = { cyclade: { field_interruption: reason } };
               }
@@ -2182,24 +2371,32 @@ export function createCycladeMcpController(options = {}) {
             };
           }
           const found = await pg.find(qStr, occ);
+          const findDialogs = collectPageDialogs(pg, page);
+          const findDlgLine = formatDialogSummary(findDialogs);
+          const findDlgPrefix = findDlgLine ? `${findDlgLine}\n` : '';
           const meta = extractWorldMeta(found.world, browser?.engine);
           const safeQuery = redactTaintedText(found.query, pg.getTaintedSecrets());
           if (found.totalMatches === 0) {
             lastFindState = null;
             const changed = before !== found.world;
+            const lowOpBelow = Number(found.lowOpacityBelowFold ?? 0);
+            const scrollRevealHint =
+              lowOpBelow > 0
+                ? ` (${lowOpBelow} below-fold element${lowOpBelow === 1 ? ' is' : 's are'} currently opacity:0 — likely scroll-reveal animations; scroll down to reveal before searching again)`
+                : '';
             const msg = found.occludedByOverlay
               ? `# find ${JSON.stringify(safeQuery)}: 0 visible matches — an active overlay/modal is occluding ${found.occludedCount || 'background'} page elements. Dismiss the overlay first, then inspect or search again.`
-              : `# find ${JSON.stringify(safeQuery)}: 0 visible matches on this page (${changed ? 'view updated' : 'current view unchanged'} — try a shorter keyword, scroll, or navigate).`;
+              : `# find ${JSON.stringify(safeQuery)}: 0 visible matches on this page (${changed ? 'view updated' : 'current view unchanged'} — try a shorter keyword, scroll, or navigate).${scrollRevealHint}`;
             return {
               isError: false,
-              content: [{ type: 'text', text: changed ? msg + '\n\n' + formatViewTextWithSignals(found) : msg }],
+              content: [{ type: 'text', text: findDlgPrefix + (changed ? msg + '\n\n' + formatViewTextWithSignals(found) : msg) }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
           if (!found.currentMatch) {
             return {
               isError: true,
-              content: [{ type: 'text', text: '# find: Only ' + found.totalMatches + ' matches. Choose an occurrence starting at 1.' }],
+              content: [{ type: 'text', text: findDlgPrefix + '# find: Only ' + found.totalMatches + ' matches. Choose an occurrence starting at 1.' }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
@@ -2213,7 +2410,7 @@ export function createCycladeMcpController(options = {}) {
           const summary = `# find ${JSON.stringify(safeQuery)}: ${found.totalMatches} matches (${preview}${more}) — showing #${found.currentMatch}${ovHint}`;
           return {
             isError: false,
-            content: [{ type: 'text', text: `${summary}\n\n${formatViewTextWithSignals(found)}` }],
+            content: [{ type: 'text', text: `${findDlgPrefix}${summary}\n\n${formatViewTextWithSignals(found)}` }],
             ...(meta ? { _meta: meta } : {}),
           };
         } else if (name === 'back') {
@@ -2355,7 +2552,12 @@ export function createCycladeMcpController(options = {}) {
             entries = entries.filter((e) => String(e.level || '').toLowerCase() === wantLevel);
           }
           const tainted = typeof pg.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
-          let outText = JSON.stringify(entries.slice(-limit));
+          const redactedConsole = entries.slice(-limit).map((e) => ({
+            ...e,
+            ...(typeof e.text === 'string' ? { text: redactSensitiveString(e.text) } : {}),
+            ...(typeof e.url === 'string' ? { url: redactSensitiveUrl(e.url) } : {}),
+          }));
+          let outText = JSON.stringify(redactedConsole);
           if (tainted && tainted.size > 0 && typeof redactTaintedText === 'function') {
             outText = redactTaintedText(outText, tainted);
           }
@@ -2379,12 +2581,14 @@ export function createCycladeMcpController(options = {}) {
           const tainted = typeof pg.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
           const hasTainted = Boolean(tainted && tainted.size > 0 && typeof redactTaintedText === 'function');
           const bounded = entries.map((e) => {
-            const safeUrl = hasTainted && typeof e.url === 'string' ? redactTaintedText(e.url, tainted) : e.url;
+            let safeUrl = typeof e.url === 'string' ? redactSensitiveUrl(e.url) : e.url;
+            if (hasTainted && typeof safeUrl === 'string') safeUrl = redactTaintedText(safeUrl, tainted);
+            const safeDataObj = redactSensitiveJson(e.data);
             let rawData = '';
             try {
-              rawData = JSON.stringify(e.data);
+              rawData = JSON.stringify(safeDataObj);
             } catch {
-              rawData = String(e.data ?? '');
+              rawData = redactSensitiveString(String(e.data ?? ''));
             }
             if (hasTainted) {
               rawData = redactTaintedText(rawData, tainted);
@@ -2407,7 +2611,7 @@ export function createCycladeMcpController(options = {}) {
                 return { ...e, url: safeUrl, data: rawData };
               }
             }
-            return e;
+            return { ...e, url: safeUrl, data: safeDataObj };
           });
           let outText = JSON.stringify(bounded);
           if (hasTainted) {
@@ -2434,11 +2638,15 @@ export function createCycladeMcpController(options = {}) {
           const registered = registry.findTool(ref);
           const spawnedFlowPages = [];
           let runRes;
+          let runSignatureStatus = 'unsigned';
           if (registered) {
             const integ = verifyDocumentIntegrity(registered.doc, !allowUnsignedWebMcp, trustedPublicKeys);
             if (!integ.ok) {
               return { isError: true, content: [{ type: 'text', text: `ERROR (webmcp_run): ${integ.error}` }] };
             }
+            runSignatureStatus = registered.doc.signature?.sig
+              ? (trustedPublicKeys?.length ? 'verified' : 'unverified_no_trusted_key')
+              : 'unsigned';
             const rawOverlay = registry.getPatch(registered.siteId);
             const matchingOverlay =
               rawOverlay &&
@@ -2476,6 +2684,9 @@ export function createCycladeMcpController(options = {}) {
                 content: [{ type: 'text', text: `ERROR (webmcp_run): skill "${ref}" not found or failed integrity/signature check in ${registry.webmcpDir}. Call webmcp_list to inspect available skills.` }],
               };
             }
+            runSignatureStatus = flowDoc.signature?.sig
+              ? (trustedPublicKeys?.length ? 'verified' : 'unverified_no_trusted_key')
+              : 'unsigned';
             // Only inject `createPage` when running a locally launched Chromium (remote `--cdp-endpoint` has no `headless` browser!)
             const canSpawnTabs = !cdpEndpoint && browser && typeof browser.newPage === 'function';
             const flowForbidsCommit = flowDoc.permissions?.allowCommit === false;
@@ -2551,8 +2762,8 @@ export function createCycladeMcpController(options = {}) {
               },
             };
           }
-          // Attach actionable `nextStep` inside pure JSON (preserving JSON.parse() compatibility!)
-          const enriched = { ...runRes };
+          // Attach actionable `nextStep` & `signatureStatus` inside pure JSON (preserving JSON.parse() compatibility!)
+          const enriched = { ...runRes, signatureStatus: runSignatureStatus };
           if (runRes.status === 'needs_heal') {
             // Strip raw 128-float `anchor128` / 256-float `iconAlign256` vectors from MCP JSON (~300 tok saved per error)
             if (runRes.healRequest?.anchor) {
@@ -2612,7 +2823,21 @@ export function createCycladeMcpController(options = {}) {
           res = { ...res, ...waited };
         }
         if (cancelled()) return cancellation();
-        if (receipt) return conditionReceipt(res, browser?.engine, name !== 'wait');
+        const actionDialogs = [...(Array.isArray(res?._dialogs) ? res._dialogs : []), ...collectPageDialogs(pg, page)];
+        if (receipt) return conditionReceipt(res, browser?.engine, name !== 'wait', actionDialogs);
+        const consumedDownloads = collectPageDownloads(pg, page);
+        const actionDownloads = [
+          ...(Array.isArray(res?._downloads) ? res._downloads : []),
+          ...consumedDownloads,
+        ];
+        if (actionDownloads.length === 0 && res?.download) {
+          const dlTainted = typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
+          const fallbackDl =
+            dlTainted && dlTainted.size > 0 && typeof redactTaintedText === 'function'
+              ? { ...res.download, filename: redactTaintedText(String(res.download.filename || ''), dlTainted) }
+              : res.download;
+          actionDownloads.push(fallbackDl);
+        }
         const meta = extractWorldMeta(res?.world, browser?.engine);
         if (res?.until && meta?.cyclade) {
           meta.cyclade.until_status = res.until.status;
@@ -2634,7 +2859,20 @@ export function createCycladeMcpController(options = {}) {
           select: 'Could not select a unique enabled option. Check the list and the selected value.',
           toggle: 'Could not verify the requested switch state.',
         }[name] || 'Could not verify the action.';
-        let prefix = failed ? '[ACTION_FAILED] ' + reason + '\n\n' : '';
+        const isPostDispatchUnverified =
+          failed &&
+          (res.method === 'toggle-unverified' ||
+            res.method === 'type-unverified' ||
+            res.method === 'slider-unverified' ||
+            res.method === 'combobox-unverified' ||
+            res.method === 'select-unverified' ||
+            res.blocked === 'edit_unverified' ||
+            res.blocked === 'value_changed');
+        let prefix = failed
+          ? isPostDispatchUnverified
+            ? '[ACTION_UNVERIFIED] Action dispatched. Outcome could not be verified automatically. Do not repeat automatically — inspect the refreshed view first.\n\n'
+            : '[ACTION_FAILED] ' + reason + '\n\n'
+          : '';
         if (failed && name === 'toggle' && res.method === 'toggle-mixed') {
           prefix = '[ACTION_FAILED] Partial selection (mixed). No click sent. Inspect the individual controls before changing the group.\n\n';
         }
@@ -2642,7 +2880,7 @@ export function createCycladeMcpController(options = {}) {
           prefix = '[ACTION_FAILED] The control changed before dispatch. No click sent. Check the current selection.\n\n';
         }
         if (failed && name === 'toggle' && res.method === 'toggle-unverified') {
-          prefix = '[ACTION_UNVERIFIED] Click dispatched. The switch state could not be read. Do not repeat automatically. Check the current list or filter.\n\n';
+          prefix = '[ACTION_UNVERIFIED] Action dispatched. Outcome could not be verified automatically. Do not repeat automatically — inspect the refreshed view first.\n\n';
         }
         if (res?.until) {
           const note = name === 'wait' ? '' : ' Action already ran. Do not repeat automatically.';
@@ -2657,6 +2895,14 @@ export function createCycladeMcpController(options = {}) {
         if (res?._tabNote && !res?.until) {
           prefix = `${res._tabNote}\n` + prefix;
         }
+        const downloadHeader = formatDownloadSummary(actionDownloads, explicitDownloadDir);
+        if (downloadHeader) {
+          prefix = `${downloadHeader}\n` + prefix;
+        }
+        const dialogHeader = formatDialogSummary(actionDialogs);
+        if (dialogHeader) {
+          prefix = `${dialogHeader}\n` + prefix;
+        }
         if (res?._noVisibleChange && !failed && !res?.until && !prefix && !actionView) {
           lastDeliveredFullViewWorld = res?.world || null;
           return {
@@ -2664,7 +2910,7 @@ export function createCycladeMcpController(options = {}) {
             content: [
               {
                 type: 'text',
-                text: '# action: click dispatched, no visible DOM change (view unchanged — normal for stateful keys/operators like + or silent actions; otherwise verify target or check for Apply/Update/collapsed panel).',
+                text: '# action: no visible change after click (dispatched; view unchanged — normal for stateful keys/operators like +, otherwise verify target or check Apply/panel).',
               },
             ],
             ...(meta ? { _meta: meta } : {}),
@@ -2682,11 +2928,14 @@ export function createCycladeMcpController(options = {}) {
           ...(meta ? { _meta: meta } : {}),
         };
       } catch (err) {
+        const errDialogs = collectPageDialogs(pg, page);
+        const errDlgLine = formatDialogSummary(errDialogs);
+        const errDlgPrefix = errDlgLine ? `${errDlgLine}\n` : '';
         const errTainted = typeof pg?.getTaintedSecrets === 'function' ? pg.getTaintedSecrets() : undefined;
         const scrubErr = (s) => (errTainted && errTainted.size > 0 && typeof redactTaintedText === 'function' ? redactTaintedText(s, errTainted) : s);
         if (err?.code === 'SUBMISSION_CHANGED') {
           return { isError: true, content: [{ type: 'text', text:
-            '[SUBMISSION_CHANGED] Could not verify the current control. Stop and observe again. Earlier input may have reached the page.' }] };
+            errDlgPrefix + '[SUBMISSION_CHANGED] Could not verify the current control. Stop and observe again. Earlier input may have reached the page.' }] };
         }
         if (err instanceof CommitGateError) {
           const curView = pg?.view1d?.text || '';
@@ -2697,10 +2946,10 @@ export function createCycladeMcpController(options = {}) {
             isError: true,
             content: [{
               type: 'text',
-              text: reason === 'COMMIT_GATE(FORM_ACTION_CHANGED)'
+              text: errDlgPrefix + (reason === 'COMMIT_GATE(FORM_ACTION_CHANGED)'
                 ? '[COMMIT_GATE_BLOCKED] The action changed before activation. Stop. Observe again before host review. Earlier input may have reached the page.'
                 : receipt ? '[COMMIT_GATE_BLOCKED] Host approval required. Stop.' :
-                scrubErr(`[COMMIT_GATE_BLOCKED] Host approval required for "${targetLabel}" (${reason}). The action may have external effects. Stop and report the blocked step. Check the current state before any host-approved retry. Model arguments cannot authorize it.\n\n${curView}`),
+                scrubErr(`[COMMIT_GATE_BLOCKED] Host approval required for "${targetLabel}" (${reason}). The action may have external effects. Stop and report the blocked step. Check the current state before any host-approved retry. Model arguments cannot authorize it.\n\n${curView}`)),
             }],
             _meta: {
               cyclade: {
@@ -2715,19 +2964,28 @@ export function createCycladeMcpController(options = {}) {
         }
         if (cancelled()) return cancellation();
         const ambiguous = AmbiguousTargetError && err instanceof AmbiguousTargetError;
-        if (['ROW_MISSING', 'ROW_AMBIGUOUS', 'ROW_CHANGED', 'ROW_PRECONDITION', 'ROW_UNVERIFIED', 'ROW_BUSY'].includes(err?.code)) return receiptError(err.code);
+        if (['ROW_MISSING', 'ROW_AMBIGUOUS', 'ROW_CHANGED', 'ROW_PRECONDITION', 'ROW_UNVERIFIED', 'ROW_BUSY'].includes(err?.code)) {
+          const errRec = receiptError(err.code);
+          if (errDlgPrefix) errRec.content[0].text = errDlgPrefix + errRec.content[0].text;
+          return errRec;
+        }
         if (receipt) {
-          if (readCells && err instanceof TypeError) return receiptError('INVALID_CELL_QUERY');
-          if (ambiguous) return receiptError('AMBIGUOUS_TARGET');
-          if (TargetNotFoundError && err instanceof TargetNotFoundError) return receiptError('TARGET_NOT_FOUND');
-          if (SsrfBlockedError && err instanceof SsrfBlockedError) return receiptError('NAVIGATION_BLOCKED');
-          return receiptError('ACTION_UNVERIFIED');
+          const errRec =
+            readCells && err instanceof TypeError ? receiptError('INVALID_CELL_QUERY')
+            : ambiguous ? receiptError('AMBIGUOUS_TARGET')
+            : TargetNotFoundError && err instanceof TargetNotFoundError ? receiptError('TARGET_NOT_FOUND')
+            : SsrfBlockedError && err instanceof SsrfBlockedError ? receiptError('NAVIGATION_BLOCKED')
+            : receiptError('ACTION_UNVERIFIED');
+          if (errDlgPrefix) errRec.content[0].text = errDlgPrefix + errRec.content[0].text;
+          return errRec;
         }
         if (ambiguous || (TargetNotFoundError && err instanceof TargetNotFoundError)) {
           // Repaint once. Reusing the error's handles after a DOM remount could select a different row.
           const why = ambiguous ? 'AMBIGUOUS_TARGET: ' + err.candidates.length + ' prior matches.' : 'TARGET_NOT_FOUND: No matching target.';
           const focus = scrubErr(String(err.target)).slice(0, 160);
           const fresh = await pg?.observe({ focus, maxChars: 2400 }).catch(() => null);
+          const postErrDlg = formatDialogSummary([...errDialogs, ...collectPageDialogs(pg, page)]);
+          const postErrDlgPrefix = postErrDlg ? `${postErrDlg}\n` : '';
           if (cancelled()) return cancellation();
           const meta = extractWorldMeta(fresh?.world, browser?.engine);
           if (meta?.cyclade) meta.cyclade.recovery_view = true;
@@ -2736,7 +2994,7 @@ export function createCycladeMcpController(options = {}) {
               (ambiguous ? formatTargetChoices(pg, fresh, err.target, name) : formatViewTextWithSignals(fresh))
             : ' Could not refresh. Observe before choosing a handle.';
           return {
-            isError: true, content: [{ type: 'text', text: scrubErr(why + hint) }],
+            isError: true, content: [{ type: 'text', text: postErrDlgPrefix + scrubErr(why + hint) }],
             ...(meta ? { _meta: meta } : {}),
           };
         }
@@ -2745,18 +3003,19 @@ export function createCycladeMcpController(options = {}) {
             isError: true,
             content: [{
               type: 'text',
-              text: scrubErr(`ERROR (${name}): ${err.message}. ${formatGotoOrSsrfGuidance(err.message)}`),
+              text: errDlgPrefix + scrubErr(`ERROR (${name}): ${err.message}. ${formatGotoOrSsrfGuidance(err.message)}`),
             }],
           };
         }
         const rawErrMsg = err instanceof Error ? err.message : String(err);
-        const tlsHint =
-          !ignoreHTTPSErrors && /ERR_CERT_|CERT_AUTHORITY|SELF_SIGNED|certificate/i.test(rawErrMsg)
-            ? ' Hint: for self-signed corporate intranet HTTPS certificates, start the host MCP server with --ignore-https-errors.'
-            : '';
+        // Only pass explicit `args.url` (e.g. `goto`); NEVER fall back to previous `pg.world.url`
+        // so a localhost/intranet source page cannot trigger `--ignore-https-errors` on a public target.
+        const targetErrUrl = typeof args?.url === 'string' && args.url.trim() ? args.url.trim() : '';
+        const tlsDetail = formatTlsErrorHint(rawErrMsg, targetErrUrl, { ignoreHTTPSErrors, mcp: true });
+        const tlsHint = tlsDetail ? ` ${tlsDetail}` : '';
         return {
           isError: true,
-          content: [{ type: 'text', text: scrubErr(`ERROR (${name}): ${rawErrMsg}${tlsHint}`) }],
+          content: [{ type: 'text', text: errDlgPrefix + scrubErr(`ERROR (${name}): ${rawErrMsg}${tlsHint}`) }],
         };
       }
     } finally {
@@ -2890,6 +3149,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
   let locale;
   let timezoneId;
   let proxy;
+  let downloadDir;
   try {
     validateMcpValueFlags(argv);
     cdpEndpoint = parseFlag(argv, '--cdp-endpoint', process.env.CYCLADE_CDP_ENDPOINT || '').replace(/\/$/, '');
@@ -2933,6 +3193,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
     const proxyRaw = parseFlag(argv, '--proxy', process.env.CYCLADE_PROXY || '');
     const proxyBypass = parseFlag(argv, '--proxy-bypass', process.env.CYCLADE_PROXY_BYPASS || '');
     proxy = parseProxyFlag(proxyRaw, proxyBypass);
+    downloadDir = parseFlag(argv, '--download-dir', process.env.CYCLADE_DOWNLOAD_DIR || '');
   } catch (err) {
     process.stderr.write(`ERROR (mcp): ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(1);
@@ -2965,6 +3226,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
     ...(locale ? { locale } : {}),
     ...(timezoneId ? { timezoneId } : {}),
     ...(proxy ? { proxy } : {}),
+    ...(downloadDir ? { downloadDir } : {}),
     notify(method, params) {
       sendJson({ jsonrpc: '2.0', method, ...(params ? { params } : {}) });
     },
@@ -3069,7 +3331,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
                 capabilities: { tools: { listChanged: true } },
                 serverInfo: {
                   name: 'cyclade-browser',
-                  version: JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '1.2.1',
+                  version: JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '1.2.2',
                 },
                 instructions: MCP_SERVER_INSTRUCTIONS,
               },

@@ -13,7 +13,12 @@
 import { FORBIDDEN_EXPR_PROTO_KEYS, FORBIDDEN_PROTO_KEYS } from '../security/redact';
 import { evaluateCycladeExpr, interpolateCycladeExpr, type ExprScope } from './expr';
 import { executeWebMcpTool } from './replay-steps';
-import type { WebMcpExecutionResult, WebMcpReplayContext, WebMcpReplayPage } from './replay-types';
+import {
+  validateSchemaInputs,
+  type WebMcpExecutionResult,
+  type WebMcpReplayContext,
+  type WebMcpReplayPage,
+} from './replay-types';
 import {
   MAX_FLOW_DYNAMIC_STEPS,
   MAX_FOREACH_DEPTH,
@@ -58,6 +63,7 @@ export interface FlowExecutionResult {
     summary: string;
     preview?: unknown;
   };
+  warnings?: string[];
   error?: string;
 }
 
@@ -510,6 +516,26 @@ export async function executeWebMcpFlow(
     };
   }
 
+  const flowInputCheck = validateSchemaInputs(
+    flow.inputSchema as Record<string, unknown> | undefined,
+    inputArgs,
+    flow.id,
+  );
+  if (!flowInputCheck.ok) {
+    return {
+      ok: false,
+      status: 'error',
+      flowId: flow.id,
+      outputs: {},
+      steps: {},
+      trace: [],
+      elapsedMs: Date.now() - t0,
+      llmTokens: 0,
+      error: flowInputCheck.error,
+    };
+  }
+  const effectiveInputArgs = flowInputCheck.args;
+
   const stepsOut: Record<string, unknown> = Object.create(null);
   const taintState: FlowTaintState = {
     directStepOrigin: new Map(),
@@ -524,6 +550,7 @@ export async function executeWebMcpFlow(
     taintState.derivedStepKeyTaints.delete(stepId);
   };
   const trace: FlowExecutionResult['trace'] = [];
+  const flowWarnings: string[] = [];
   const failFlow = (
     status: Exclude<FlowExecutionResult['status'], 'ok'>,
     extra?: Partial<Pick<FlowExecutionResult, 'error' | 'gate'>>,
@@ -537,6 +564,7 @@ export async function executeWebMcpFlow(
     elapsedMs: Date.now() - t0,
     llmTokens: 0,
     ...(extra?.gate ? { gate: extra.gate } : {}),
+    ...(flowWarnings.length > 0 ? { warnings: flowWarnings } : {}),
     ...(extra?.error !== undefined ? { error: extra.error } : {}),
   });
 
@@ -673,7 +701,7 @@ export async function executeWebMcpFlow(
         throw new Error(`Forbidden flow step id "${id}"`);
       }
       const kind = String(st.kind || '');
-      const scope: ExprScope = { input: inputArgs, steps: stepsOut, ...extraScope };
+      const scope: ExprScope = { input: effectiveInputArgs, steps: stepsOut, ...extraScope };
 
       if (typeof st.when === 'string' && !evaluateCycladeExpr(st.when, scope)) {
         trace.push({ stepId: id, kind, ok: true, note: 'skipped (when=false)' });
@@ -691,6 +719,9 @@ export async function executeWebMcpFlow(
         clearStepTaints(id);
         taintState.directStepOrigin.set(id, alias);
         stepsOut[id] = res.outputs;
+        if (Array.isArray(res.warnings)) {
+          for (const w of res.warnings) flowWarnings.push(`${id}: ${w}`);
+        }
         trace.push({ stepId: id, kind, ok: res.ok, note: `${String(st.call)} -> ${res.status}` });
         if (!res.ok) {
           return failFlow(
@@ -766,6 +797,9 @@ export async function executeWebMcpFlow(
         for (const item of results) {
           if (!item) continue;
           branchOut[item.bName] = item.res.ok ? item.res.outputs : null;
+          if (Array.isArray(item.res.warnings)) {
+            for (const w of item.res.warnings) flowWarnings.push(`${id}.${item.bName}: ${w}`);
+          }
           if (!item.res.ok) failedBranches.push(item);
         }
         clearStepTaints(id);
@@ -851,19 +885,21 @@ export async function executeWebMcpFlow(
           if (!gateApproved) {
             const handler = ctx.onCommitGate;
             if (typeof handler === 'function') {
-              try { gateApproved = Boolean(await handler({ stepId: id, summary, preview })); } catch { gateApproved = false; }
+              try {
+                const d: unknown = await handler({ stepId: id, summary, preview });
+                gateApproved = d === true || d === 'allow';
+              } catch { gateApproved = false; }
             } else if (ctx.replayCtx?.page?.getCommitGateHandler?.()) {
               const pgHandler = ctx.replayCtx.page.getCommitGateHandler!();
               if (pgHandler) {
                 try {
-                  gateApproved = Boolean(
-                    await pgHandler({
-                      action: 'flow_gate',
-                      target: summary,
-                      url: ctx.replayCtx.page.world?.url || '',
-                      reason: 'FLOW_COMMIT_GATE',
-                    }),
-                  );
+                  const d: unknown = await pgHandler({
+                    action: 'flow_gate',
+                    target: summary,
+                    url: ctx.replayCtx.page.world?.url || '',
+                    reason: 'FLOW_COMMIT_GATE',
+                  });
+                  gateApproved = d === true || d === 'allow';
                 } catch {
                   gateApproved = false;
                 }
@@ -955,13 +991,17 @@ export async function executeWebMcpFlow(
     if (earlyStop) return earlyStop;
 
     const outputs: Record<string, unknown> = {};
-    const finalScope: ExprScope = { input: inputArgs, steps: stepsOut };
+    const finalScope: ExprScope = { input: effectiveInputArgs, steps: stepsOut };
     if (flow.outputs) {
       for (const [k, expr] of Object.entries(flow.outputs)) {
         if (FORBIDDEN_ARG_KEYS.has(k)) continue;
-        const trimmed = typeof expr === 'string' ? expr.trim() : '';
-        const m = /^\{\{\s*(.+?)\s*\}\}$/.exec(trimmed);
-        outputs[k] = evaluateCycladeExpr(m ? m[1] : expr, finalScope);
+        if (typeof expr !== 'string') {
+          outputs[k] = expr;
+          continue;
+        }
+        outputs[k] = expr.includes('{{')
+          ? interpolateCycladeExpr(expr, finalScope)
+          : evaluateCycladeExpr(expr, finalScope);
       }
     }
 
@@ -974,6 +1014,7 @@ export async function executeWebMcpFlow(
       trace,
       elapsedMs: Date.now() - t0,
       llmTokens: 0,
+      ...(flowWarnings.length > 0 ? { warnings: flowWarnings } : {}),
     };
   } catch (err) {
     return failFlow('error', { error: err instanceof Error ? err.message : String(err) });

@@ -70,6 +70,8 @@ export interface RecordedTraceEntry {
   ms?: number;
   /** Vrai si Cyclade-1 (`COMMIT_ACTION` / `COMMIT_CTA`) ou soumission irréversible détectée. */
   commit?: boolean;
+  /** True when a non-telemetry mutating HTTP request (`POST`/`PUT`/`PATCH`/`DELETE`) fired during this action. */
+  mutatedHttp?: boolean;
   /** Preuve observée après l'action (texte / URL / deltas). */
   afterUrl?: string;
   afterTextHint?: string;
@@ -599,11 +601,12 @@ export function reduceTraceEntries(
       prunedSteps++;
       continue;
     }
-    const curFillAnchor = getSingleFillAnchor(e);
+    let mergedEntry = e;
+    const curFillAnchor = getSingleFillAnchor(mergedEntry);
     if (curFillAnchor) {
       for (let j = effectiveEntries.length - 1; j >= 0; j--) {
         const prev = effectiveEntries[j];
-        if (prev.url !== e.url) break;
+        if (prev.url !== mergedEntry.url) break;
         if (
           prev.kind !== 'fill' &&
           prev.kind !== 'fill_form' &&
@@ -618,12 +621,19 @@ export function reduceTraceEntries(
         }
         const prevFillAnchor = getSingleFillAnchor(prev);
         if (prevFillAnchor && sameFillTarget(prevFillAnchor, curFillAnchor)) {
+          if (prev.mutatedHttp || prev.commit) {
+            mergedEntry = {
+              ...mergedEntry,
+              ...(prev.mutatedHttp ? { mutatedHttp: true } : {}),
+              ...(prev.commit ? { commit: true } : {}),
+            };
+          }
           effectiveEntries.splice(j, 1);
           prunedSteps++;
         }
       }
     }
-    effectiveEntries.push(e);
+    effectiveEntries.push(mergedEntry);
   }
 
   return { effectiveEntries, prunedSteps };

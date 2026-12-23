@@ -3,8 +3,10 @@
  */
 
 import { foldLabel as foldCmp, normalizeLabel } from '../labels';
+import { FORBIDDEN_PROTO_KEYS } from '../security/redact';
 import { VALID_WEBMCP_EXTRACT_ROLES } from './anchor-learn';
 import { computeWebMcpIntegrity } from './schema-crypto';
+import { isLikelyCommitLabel } from '../commit-gate';
 import { isSensitiveFieldLabel } from './schema-regex';
 import {
   WEBMCP_SCHEMA_URL,
@@ -67,9 +69,18 @@ export function compileTraceToWebMcp(
   }
 
   const normalizedOutputKeys: string[] = [];
+  const seenOutputKeys = new Set<string>();
+  const addOutputKey = (raw: string) => {
+    const k = raw.trim();
+    if (!k || FORBIDDEN_PROTO_KEYS.has(k) || seenOutputKeys.has(k)) return;
+    seenOutputKeys.add(k);
+    normalizedOutputKeys.push(k);
+  };
   const effectiveExtractRoles: Record<string, string> = {};
   if (opts.extractRoles) {
     for (const [k, rawRole] of Object.entries(opts.extractRoles)) {
+      const cleanKey = k.trim();
+      if (!cleanKey || FORBIDDEN_PROTO_KEYS.has(cleanKey)) continue;
       const role = typeof rawRole === 'string' ? rawRole.trim() : '';
       if (!role || !VALID_WEBMCP_EXTRACT_ROLES.has(role)) {
         throw new Error(
@@ -77,7 +88,7 @@ export function compileTraceToWebMcp(
             `Valid examples: CARD_LINK, PRICE_VALUE, METRIC_VALUE, RATING_BADGE, HEADING_MAIN, HEADING_SECTION, PROSE_BLOCK, TABLE_CELL, NAV_LINK, INLINE_LINK, ENTITY_METRIC, FORM_FIELD.`,
         );
       }
-      effectiveExtractRoles[k] = role;
+      effectiveExtractRoles[cleanKey] = role;
     }
   }
   if (opts.outputKeys && opts.outputKeys.length > 0) {
@@ -87,7 +98,7 @@ export function compileTraceToWebMcp(
         const k = rawKey.slice(0, colonIdx).trim();
         const roleSpec = rawKey.slice(colonIdx + 1).trim();
         if (k) {
-          normalizedOutputKeys.push(k);
+          addOutputKey(k);
           if (roleSpec && !effectiveExtractRoles[k]) {
             if (!VALID_WEBMCP_EXTRACT_ROLES.has(roleSpec)) {
               throw new Error(
@@ -99,10 +110,14 @@ export function compileTraceToWebMcp(
           }
         }
       } else {
-        const k = rawKey.trim();
-        if (k) normalizedOutputKeys.push(k);
+        addOutputKey(rawKey);
       }
     }
+  }
+  // Derive normalizedOutputKeys from the union `outputKeys ∪ extractRoles ∪ extractFilters`.
+  for (const k of Object.keys(effectiveExtractRoles)) addOutputKey(k);
+  if (opts.extractFilters) {
+    for (const k of Object.keys(opts.extractFilters)) addOutputKey(k);
   }
   const sampleInputs = opts.sampleInputs ?? {};
   const matchedInputKeys = new Set<string>();
@@ -271,6 +286,7 @@ export function compileTraceToWebMcp(
     }
 
     if (e.kind === 'webmcp_native' && e.nativeWebMcpTool) {
+      if (e.commit) hasCommitGate = true;
       lastFilledParam = null;
       fastPaths.nativeWebMcp = { toolName: e.nativeWebMcpTool.toolName };
       continue;
@@ -357,6 +373,7 @@ export function compileTraceToWebMcp(
     }
 
     if ((e.kind === 'fill' || e.kind === 'search') && e.anchor) {
+      if (e.commit) hasCommitGate = true;
       const p = parameterizeValue(
         e.value ?? '',
         e.kind === 'search' ? e.anchor.label || 'query' : e.anchor.label,
@@ -381,6 +398,7 @@ export function compileTraceToWebMcp(
         action: 'fill',
         anchor: bindRecord(e.anchor),
         value: p.value,
+        ...(e.commit && e.kind === 'fill' ? { commit: true } : {}),
       });
       if (e.kind === 'search') {
         lastFilledParam = null;
@@ -389,6 +407,7 @@ export function compileTraceToWebMcp(
           kind: 'act',
           action: 'press_enter',
           anchor: bindRecord(e.anchor),
+          ...(e.commit ? { commit: true } : {}),
         });
       }
       continue;
@@ -441,7 +460,7 @@ export function compileTraceToWebMcp(
         const explicitRole = effectiveExtractRoles[k];
         const isMultiGroup = Boolean(explicitRole && MULTI_ROLE_GROUPS.has(explicitRole));
         const inferredParseAs: 'string' | 'number' | 'boolean' | 'array' | 'object' =
-          explicitRole || k === 'items' || Array.isArray(sampleVal)
+          explicitRole || fFilter?.extract === 'card' || fFilter?.extract === 'entity' || k === 'items' || Array.isArray(sampleVal)
             ? 'array'
             : typeof sampleVal === 'number'
               ? 'number'
@@ -452,9 +471,11 @@ export function compileTraceToWebMcp(
                   : 'string';
         const baseSem: WebMcpExtractSource = explicitRole
           ? { kind: 'semantic', ...(isMultiGroup ? { roleGroup: explicitRole } : { role40: explicitRole }), all: true }
-          : { kind: 'semantic', label: k };
+          : { kind: 'semantic', label: k, ...(inferredParseAs === 'array' ? { all: true } : {}) };
+        const semSrc = applyExtractFilterToSource(baseSem, fFilter);
+        const preferSemantic = Boolean(explicitRole || (fFilter && Object.keys(fFilter).length > 0));
         fields[k] = {
-          sources: [{ kind: 'amont', amontField: k }, applyExtractFilterToSource(baseSem, fFilter)],
+          sources: preferSemantic ? [semSrc, { kind: 'amont', amontField: k }] : [{ kind: 'amont', amontField: k }, semSrc],
           parseAs: inferredParseAs,
           ...(fFilter?.minItems !== undefined ? { minItems: fFilter.minItems } : {}),
           ...(fFilter?.required !== undefined ? { required: fFilter.required } : {}),
@@ -530,21 +551,93 @@ export function compileTraceToWebMcp(
                 );
                 return [k, { type: 'array', items: { type: 'object', properties: itemProps } }];
               }
-              return [k, { type: k === 'items' || synthesizedArrayKeys.has(k) ? 'array' : 'string' }];
+              return [
+                k,
+                {
+                  type:
+                    k === 'items' ||
+                    synthesizedArrayKeys.has(k) ||
+                    Boolean(effectiveExtractRoles[k]) ||
+                    opts.extractFilters?.[k]?.extract === 'card' ||
+                    opts.extractFilters?.[k]?.extract === 'entity'
+                      ? 'array'
+                      : 'string',
+                },
+              ];
             }),
           ),
         }
       : undefined;
 
+  const READ_ONLY_DISCOVERY_ROLES = new Set([
+    'NAV_LINK',
+    'CARD_LINK',
+    'INLINE_LINK',
+    'TAB',
+    'BREADCRUMB',
+    'PAGINATION',
+    'FILTER_GROUP',
+    'FILTER_OPTION',
+    'DISCLOSURE_TOGGLE',
+    'SEARCH_INPUT',
+  ]);
+  const READ_ONLY_SEARCH_FILTER_BTN_RE =
+    /^(?:rechercher|search|chercher|filtrer|filter|trier|sort|find|trouver|voir\s+(?:les?\s+)?r[eé]sultats?|show\s+results?|appliquer(?:\s+les?\s+filtres?)?|apply(?:\s+filters?)?)$/i;
+  const isSafeSearchOrDiscoveryAnchor = (anchor?: SemanticAnchor): boolean => {
+    if (!anchor) return false;
+    const lbl = (anchor.label || '').trim();
+    if (lbl && isLikelyCommitLabel(lbl)) return false;
+    if (anchor.role40 && READ_ONLY_DISCOVERY_ROLES.has(anchor.role40)) return true;
+    return Boolean(lbl && READ_ONLY_SEARCH_FILTER_BTN_RE.test(lbl));
+  };
+  const isReadOnlyStep = (s: WebMcpStep, idx: number): boolean => {
+    if (s.kind === 'extract' || s.kind === 'wait' || s.kind === 'navigate' || s.kind === 'dismiss_obstacles') {
+      return true;
+    }
+    if (s.kind === 'act') {
+      if (s.commit) return false;
+      if (s.action === 'scroll' || s.action === 'back') return true;
+      if (s.action === 'fill') return s.anchor?.role40 === 'SEARCH_INPUT';
+      if (s.action === 'press_enter') {
+        if (s.anchor?.role40 === 'SEARCH_INPUT') return true;
+        // Look back to immediately preceding non-wait step to verify Enter submits a SEARCH_INPUT only.
+        for (let k = idx - 1; k >= 0; k--) {
+          const prev = steps[k];
+          if (prev.kind === 'wait') continue;
+          if (prev.kind === 'act' && prev.action === 'fill' && prev.anchor?.role40 === 'SEARCH_INPUT') return true;
+          if (
+            prev.kind === 'fill_form' &&
+            !prev.commit &&
+            prev.fields.length > 0 &&
+            prev.fields.every((f) => (!f.action || f.action === 'fill') && f.anchor.role40 === 'SEARCH_INPUT')
+          ) {
+            return true;
+          }
+          return false;
+        }
+        return false;
+      }
+      if (s.action === 'click') return isSafeSearchOrDiscoveryAnchor(s.anchor);
+      return false;
+    }
+    if (s.kind === 'fill_form') {
+      if (s.commit || s.fields.length === 0) return false;
+      const allSearchFills = s.fields.every(
+        (f) => (!f.action || f.action === 'fill') && f.anchor.role40 === 'SEARCH_INPUT',
+      );
+      if (!allSearchFills) return false;
+      if (s.submitAnchor && !isSafeSearchOrDiscoveryAnchor(s.submitAnchor)) return false;
+      return true;
+    }
+    return false;
+  };
+  const mutatedHttp = effectiveEntries.some((e) => Boolean(e.mutatedHttp));
+  const hasNativeWebMcp = Boolean(fastPaths.nativeWebMcp) || effectiveEntries.some((e) => e.kind === 'webmcp_native');
   const readOnly =
     !hasCommitGate &&
-    steps.every(
-      (s) =>
-        s.kind === 'extract' ||
-        s.kind === 'wait' ||
-        s.kind === 'navigate' ||
-        (s.kind === 'act' && !s.commit && (s.action === 'scroll' || s.action === 'back')),
-    );
+    !mutatedHttp &&
+    !hasNativeWebMcp &&
+    steps.every((s, idx) => isReadOnlyStep(s, idx));
   const tool: WebMcpToolDefinition = {
     name: toolName,
     ...(opts.title ? { title: opts.title } : {}),

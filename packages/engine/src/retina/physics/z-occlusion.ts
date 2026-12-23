@@ -1,5 +1,15 @@
+import { paintClipVpRects } from "../control-identity";
 import type { AtomeVisuel, BoiteVisuelle, PerceptualSecurityStats, Rect } from "../physics-types";
 import { intersectionArea, rectArea, rectContains } from "./css-optics";
+
+function effectiveAtomVpRect(a: AtomeVisuel): Rect {
+  const clipped = paintClipVpRects.get(a);
+  return clipped ? [clipped[0], clipped[1], clipped[2], clipped[3]] : a.vpRect;
+}
+
+function effectiveBoxVpRect(b: BoiteVisuelle): Rect {
+  return b.paintClipVpRect ?? b.vpRect;
+}
 
 /**
  * Sépare la page en plans Z discrets :
@@ -96,14 +106,18 @@ export function decomposerPlansZ(atomes: AtomeVisuel[], boites: BoiteVisuelle[],
     const aboveScrim = scrimPo >= 0 && b.paintOrder > scrimPo;
     let overlapsBehindFlow = false;
     if (b.isAbsolutePopover && !aboveScrim) {
-      let coveredBehind = 0;
-      for (const a of atomes) {
-        if (a.paintOrder >= b.paintOrder || a.fixedRootId > 0) continue;
-        const aArea = rectArea(a.vpRect);
-        if (aArea <= 0) continue;
-        if (intersectionArea(b.vpRect, a.vpRect) >= Math.min(120, aArea * 0.5)) {
-          coveredBehind++;
-          if (coveredBehind >= 2) { overlapsBehindFlow = true; break; }
+      const bVis = effectiveBoxVpRect(b);
+      if (rectArea(bVis) >= 1600) {
+        let coveredBehind = 0;
+        for (const a of atomes) {
+          if (a.scrollClippedOut || a.paintOrder >= b.paintOrder || a.fixedRootId > 0) continue;
+          const aVis = effectiveAtomVpRect(a);
+          const aArea = rectArea(aVis);
+          if (aArea <= 0) continue;
+          if (intersectionArea(bVis, aVis) >= Math.min(120, aArea * 0.5)) {
+            coveredBehind++;
+            if (coveredBehind >= 2) { overlapsBehindFlow = true; break; }
+          }
         }
       }
     }
@@ -180,28 +194,29 @@ export function calculerOcclusion2D(
     if (b.isScrim) continue;
     // A `pointer-events: none` or non-blocking status/log toast box is click-through and NEVER occludes controls beneath it.
     if (b.pointerNone || b.nonBlockingOverlay) continue;
-    if (b.zPlane >= 1 && (b.bg[3] >= 0.6 || b.bgDelta >= 0.04 || b.hasBorder || b.hasShadow) && rectArea(b.vpRect) >= 1600) {
+    if (b.zPlane >= 1 && (b.bg[3] >= 0.6 || b.bgDelta >= 0.04 || b.hasBorder || b.hasShadow) && rectArea(effectiveBoxVpRect(b)) >= 1600) {
       occluders.push(b);
     }
   }
 
   // Candidats occulteurs opaques intra-plan (Plan 0 : carte/div/image opaque peinte AU-DESSUS d'un nœud texte caché dessous).
-  // Une `<img>` décorative `pointer-events: none` ou `.svg` (souvent semi-transparente/ajourée) est exclue ici :
-  // la Parité Perceptuelle Couche 1B (pixels RGB réels) reste souveraine si elle masquait réellement du texte !
-  const samePlaneOpaqueCovers: AtomeVisuel[] = [];
+  // Utilise la boîte réellement peinte (`paintClipVpRect`) afin qu'une slide de carrousel rognée (`overflow: auto|hidden`)
+  // n'occulte JAMAIS hors de son conteneur, tout en préservant l'occlusion réelle dans sa zone peinte (zéro skip `!a.isClipped`).
+  const samePlaneOpaqueCovers: Array<{ atom: AtomeVisuel; visRect: Rect }> = [];
   for (const a of atomes) {
-    if (a.zPlane !== 0) continue;
+    if (a.zPlane !== 0 || a.scrollClippedOut) continue;
     const isSolidImgCover =
       a.tag === 'IMG' &&
       a.optique.opacity >= 0.85 &&
-      !a.isClipped &&
       a.roleAttr !== 'presentation' &&
       a.roleAttr !== 'none' &&
       !pointerNoneAtomIdx?.has(a.idx) &&
       !(a.imgSrc && /\.svg(?:[?#]|$)/i.test(a.imgSrc));
     const isOpaquePaint = a.optique.ownBgAlpha * a.optique.opacity >= 0.85 || isSolidImgCover;
-    if (isOpaquePaint && rectArea(a.vpRect) >= 600) {
-      samePlaneOpaqueCovers.push(a);
+    if (!isOpaquePaint) continue;
+    const visRect = effectiveAtomVpRect(a);
+    if (rectArea(visRect) >= 600) {
+      samePlaneOpaqueCovers.push({ atom: a, visRect });
     }
   }
 
@@ -211,7 +226,9 @@ export function calculerOcclusion2D(
   const occluderHitKeys = new Set<string>();
   const occluderFixedRoots = new Set<number>();
   for (const a of atomes) {
-    const aArea = rectArea(a.vpRect);
+    if (a.scrollClippedOut) continue;
+    const aVis = effectiveAtomVpRect(a);
+    const aArea = rectArea(aVis);
     if (aArea <= 0) continue;
     let bestRatio = 0;
     let bestOcc: BoiteVisuelle | null = null;
@@ -228,7 +245,7 @@ export function calculerOcclusion2D(
           if (a.paintOrder >= occ.paintOrder) continue;
         }
       }
-      const inter = intersectionArea(a.vpRect, occ.vpRect);
+      const inter = intersectionArea(aVis, effectiveBoxVpRect(occ));
       if (inter <= 0) continue;
       const ratio = inter / aArea;
       if (ratio > bestRatio) {
@@ -248,19 +265,19 @@ export function calculerOcclusion2D(
     }
 
     // Parité Perceptuelle intra-plan : si un élément opaque peint APRÈS `a` (paintOrder strictement supérieur)
-    // recouvre ≥ 85 % de la boîte de `a` avec un texte différent, `a` est physiquement caché derrière !
+    // recouvre ≥ 85 % de la boîte peinte de `a` avec un texte différent, `a` est physiquement caché derrière !
     if (!a.occluded && a.zPlane === 0 && samePlaneOpaqueCovers.length > 0) {
       const targetIsInteractive = Boolean(
         a.isNativeButton || a.isNativeLink || a.isNativeInput || a.isNativeSelect || a.isNativeCheckRadio || a.isClickable,
       );
-      for (const top of samePlaneOpaqueCovers) {
+      for (const { atom: top, visRect: topVis } of samePlaneOpaqueCovers) {
         if (top.idx === a.idx || top.backendId === a.backendId) continue;
         if (top.paintOrder <= a.paintOrder) continue;
         if ((top.frameSessionId ?? '') !== (a.frameSessionId ?? '')) continue;
         // A click-through `pointer-events: none` or `role="status"`/`"log"` toast must never occlude interactive controls beneath it
         // (while non-interactive hidden text remains protected by same-plane occlusion + Layer 1B RGB Anti-IPI).
         if (targetIsInteractive && (pointerNoneAtomIdx?.has(top.idx) || top.roleAttr === 'status' || top.roleAttr === 'log')) continue;
-        const inter = intersectionArea(a.vpRect, top.vpRect);
+        const inter = intersectionArea(aVis, topVis);
         if (inter <= 0) continue;
         const ratio = inter / aArea;
         if (ratio >= 0.85) {
@@ -308,7 +325,7 @@ export function calculerOcclusion2D(
   // (ex. `<label for="x">` caché derrière une bannière opaque) ne doit JAMAIS hériter de ce texte caché !
   const occludedBids = new Set<number>();
   for (const a of atomes) {
-    if (a.occluded || a.opticallyInvisible) occludedBids.add(a.backendId);
+    if (a.occluded || a.opticallyInvisible || a.scrollClippedOut) occludedBids.add(a.backendId);
   }
   if (occludedBids.size > 0) {
     for (const a of atomes) {

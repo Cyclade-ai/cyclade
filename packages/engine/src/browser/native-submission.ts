@@ -1,9 +1,9 @@
 import type { CdpSession } from '@cyclade/cdp-core';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
-import { hasActionReviews, reviewChanged } from './action-reviews';
+import { hasActionReviews, resolveLabelActionTarget, reviewChanged } from './action-reviews';
 import { CommitGateError, isLikelyCommitLabel } from '../hands/hands';
 import { dialogActivation, dialogStillMatches } from '../hands/dialog-review';
-import { sensitiveEnter, sensitiveSubmissions } from '../retina/control-identity';
+import { guardNameHints, labelTargetIds, sensitiveEnter, sensitiveSubmissions } from '../retina/control-identity';
 import { declaredWrites, sensitiveFormRoute, writeParameter } from '../retina/form-action';
 import { renderedControlText } from '../retina/rendered-text';
 import { CycladeError } from './errors';
@@ -78,31 +78,136 @@ const CHECK = `function (mode, pinned, review, forbid, hydrationFallback) {
       if (!matchesHydratedInput(el, hydrationFallback)) return null;
     }
   }
-  // Only collect a bounded activation label. Never pass the host's
-  // vocabulary to the renderer or return a text field value.
+  // Only collect a bounded activation label + internal accessible-name hints.
+  // Never pass the host's vocabulary to the renderer or return a text field value.
+  const collectGuardHints = (target, renderedText) => {
+    if (!target) return { hints: [], srJoined: '' };
+    const hints = [];
+    const seen = new Set();
+    const push = (raw) => {
+      if (!raw || hints.length >= 4) return;
+      const clean = String(raw).replace(/\\s+/g, ' ').trim().slice(0, 256);
+      if (!clean) return;
+      const k = clean.toLowerCase();
+      if (seen.has(k)) return;
+      seen.add(k);
+      hints.push(clean);
+    };
+    const lby = attr(target, 'aria-labelledby');
+    if (lby) {
+      const rRoot = rootOf(target);
+      const chunks = [];
+      for (const id of new Set(lby.trim().split(/\\s+/).filter(Boolean))) {
+        try {
+          const refEl = rRoot && typeof rRoot.getElementById === 'function'
+            ? rRoot.getElementById(id)
+            : document.getElementById(id);
+          if (refEl && refEl !== target) {
+            const t = String(refEl.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (t) chunks.push(t);
+          }
+        } catch {}
+      }
+      if (chunks.length) push(chunks.join(' '));
+    }
+    push(attr(target, 'aria-label'));
+    if (tagOf(target) === 'INPUT' && target.type === 'image') push(attr(target, 'alt'));
+    else if (tagOf(target) === 'IMG') push(attr(target, 'alt'));
+    try {
+      const svgs = target.querySelectorAll ? target.querySelectorAll('svg title') : [];
+      for (let i = 0; i < svgs.length && i < 4; i++) push(svgs[i].textContent);
+      const imgs = target.querySelectorAll ? target.querySelectorAll('img[alt]') : [];
+      for (let i = 0; i < imgs.length && i < 4; i++) push(attr(imgs[i], 'alt'));
+    } catch {}
+    let srJoined = '';
+    try {
+      const tCs = typeof getComputedStyle === 'function' ? getComputedStyle(target) : null;
+      if (tCs) {
+        const tFs = parseFloat(tCs.fontSize || '14');
+        const tTi = parseFloat(tCs.textIndent || '0');
+        if (tFs < 6 || tTi <= -500) push(target.textContent);
+      }
+      const all = target.querySelectorAll ? target.querySelectorAll('*') : [];
+      const srParts = [];
+      let lastHidden = null;
+      for (let i = 0; i < all.length && i < 32; i++) {
+        const ch = all[i];
+        if (lastHidden && lastHidden.contains(ch)) continue;
+        const ct = tagOf(ch);
+        if (!ct || ct === 'SVG' || ct === 'SCRIPT' || ct === 'STYLE' || ct === 'NOSCRIPT' || ct === 'TEMPLATE' || closestOf(ch, 'svg')) continue;
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(ch) : null;
+        if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') continue;
+        const op = parseFloat(cs.opacity || '1');
+        const fs = parseFloat(cs.fontSize || '14');
+        const ti = parseFloat(cs.textIndent || '0');
+        const rect = ch.getBoundingClientRect ? ch.getBoundingClientRect() : null;
+        const collapsed = rect && (rect.width <= 2 || rect.height <= 2) &&
+          (cs.overflow === 'hidden' || cs.overflow === 'clip' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden' || rect.width <= 1 || rect.height <= 1);
+        const clipped = (cs.clip && cs.clip !== 'auto' && /rect\\(/i.test(cs.clip)) ||
+          (cs.clipPath && cs.clipPath !== 'none' && /inset\\(\\s*(?:[5-9]\\d|100)%/i.test(cs.clipPath));
+        const offscreen = rect && (rect.right <= -50 || rect.bottom <= -50);
+        if (op < 0.18 || fs < 6 || ti <= -500 || collapsed || clipped || offscreen) {
+          lastHidden = ch;
+          const t = String(ch.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (t) srParts.push(t);
+        }
+      }
+      if (srParts.length) {
+        srJoined = srParts.join(' ');
+        push(srJoined);
+      }
+    } catch {}
+    if (!renderedText && target.textContent) {
+      const hiddenText = String(target.textContent).replace(/\\s+/g, ' ').trim();
+      if (hiddenText) push(hiddenText);
+    }
+    push(attr(target, 'title'));
+    return { hints, srJoined };
+  };
   const finish = (flags, target) => {
     if (!review) return flags;
     let text = '';
-    if (tagOf(target) === 'INPUT' && /^(submit|button|reset)$/.test(target.type)) {
+    const tTag = tagOf(target);
+    if (tTag === 'INPUT' && /^(submit|button|reset)$/.test(target.type)) {
       text = target.value;
+    } else if (tTag === 'INPUT' && target.type === 'image') {
+      text = '';
     } else if (matchesOf(target, 'button,a,[role="button"],[role="link"]')) {
       text = (${renderedControlText})(target);
       if (text === null) return null;
+    } else if (target && tTag !== 'INPUT' && tTag !== 'TEXTAREA' && tTag !== 'SELECT') {
+      const r = (${renderedControlText})(target);
+      text = r === null ? '' : r;
     }
-    return { flags, text: text.slice(0, 512) };
+    const { hints, srJoined } = collectGuardHints(target, text);
+    // When innerText glues an .sr-only span directly to a single icon glyph/emoji (e.g. "Delete account×" or "Delete account 🗑"),
+    // srJoined ("Delete account") is already in hints; separate the non-alphanumeric symbol so confirmed clicks never deadlock.
+    if (srJoined && text) {
+      const normText = text.replace(/\\s+/g, ' ').trim();
+      if (normText.startsWith(srJoined) && /^[^\\p{L}\\p{N}$€£¥₩₹]{1,4}$/u.test(normText.slice(srJoined.length).trim())) {
+        text = normText.slice(srJoined.length).trim();
+      } else if (normText.endsWith(srJoined) && /^[^\\p{L}\\p{N}$€£¥₩₹]{1,4}$/u.test(normText.slice(0, normText.length - srJoined.length).trim())) {
+        text = normText.slice(0, normText.length - srJoined.length).trim();
+      }
+    }
+    return { flags, text: text.slice(0, 512), hints };
   };
   if (!el) return finish(0, null);
   if (!connectedOf(el)) return null;
   const doc = ownerDocOf(el);
   let flags = activation(el);
-  // A label can activate a different control. Preserve the checks for the
-  // original click target as well as those for its native submitter.
-  if (forbid && mode === 'click' && !submitter(el)) {
+  // A label can activate a different control (even when forbid is false). Preserve the checks
+  // for the original click target as well as those for its native button/submitter target.
+  if (mode === 'click' && !submitter(el)) {
     const owner = closestOf(el, 'button,label');
     const control = tagOf(owner) === 'LABEL' ? owner.control : owner;
-    if (submitter(control)) {
-      flags |= activation(control);
-      el = control;
+    if (control && control !== el) {
+      const cTag = tagOf(control);
+      const isBtnCtrl = submitter(control) || cTag === 'BUTTON' || (cTag === 'INPUT' && /^(button|submit|reset|image)$/i.test(control.type));
+      if (isBtnCtrl) {
+        flags |= activation(control);
+        el = control;
+      }
     }
   }
   const implicit = mode === 'enter' && tagOf(el) === 'INPUT' &&
@@ -171,8 +276,12 @@ export async function verifyNativeSubmission(
   const review = world && (hasActionReviews(world) || (mode !== 'edit' &&
     (atom?.isNativeButton || atom?.roleAttr === 'button' ||
       atom?.isNativeLink || atom?.roleAttr === 'link' ||
+      atom?.tag === 'LABEL' ||
+      (atom ? guardNameHints.has(atom) || labelTargetIds.has(atom) : false) ||
+      (atom?.isClickable && !atom.isNativeInput && !atom.isNativeSelect && !atom.isNativeCheckRadio && !atom.isEditable) ||
       (mode === 'enter' && atom?.isNativeInput))));
-  const dialog = world && node && mode !== 'edit' && dialogActivation(world, node, mode === 'enter');
+  const dialogTarget = world && node && mode === 'click' ? (resolveLabelActionTarget(world, node) ?? node) : node;
+  const dialog = world && dialogTarget && mode !== 'edit' && dialogActivation(world, dialogTarget, mode === 'enter');
   const pin = mode === 'click' || mode === 'edit' || !!observed || (!!review && !!node) || !!dialog;
   const allowHydrationFallback =
     mode === 'enter' &&
@@ -189,7 +298,7 @@ export async function verifyNativeSubmission(
   const unavailable = () => new CycladeError('SUBMISSION_CHANGED',
     'Could not verify the control. Observe the page again before retrying.');
   if (!frameId) throw unavailable();
-  if (dialog && world && node && !await dialogStillMatches(cdp, world, node, dialog, mode === 'click')) {
+  if (dialog && world && dialogTarget && !await dialogStillMatches(cdp, world, dialogTarget, dialog, mode === 'click')) {
     throw unavailable();
   }
   let sensitive: unknown;
@@ -288,9 +397,13 @@ export async function verifyNativeSubmission(
     }, 'Native form POST blocked by forbidCommit.');
   }
   if (review && world) {
+    const liveHints =
+      sensitive && typeof sensitive === 'object' && 'hints' in sensitive && Array.isArray((sensitive as { hints?: unknown }).hints)
+        ? ((sensitive as { hints: unknown[] }).hints.filter((h): h is string => typeof h === 'string'))
+        : [];
     if (!sensitive || typeof sensitive !== 'object' || !('flags' in sensitive) ||
         !('text' in sensitive) || typeof sensitive.text !== 'string' ||
-        reviewChanged(world, node, mode === 'enter', sensitive.text, isLikelyCommitLabel)) throw unavailable();
+        reviewChanged(world, node, mode === 'enter', sensitive.text, isLikelyCommitLabel, liveHints)) throw unavailable();
     sensitive = sensitive.flags;
   }
   if (typeof sensitive !== 'number' || !Number.isInteger(sensitive) || sensitive < 0 || sensitive > 31) throw unavailable();

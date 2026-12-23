@@ -34,7 +34,7 @@ export {
 export { UNIVERSAL_ICON_CONCEPTS } from "./cyclade1/icon-concepts";
 export { Potion101JsTokenizer } from "./cyclade1/tokenizer";
 export { buildCyclade1InputsFromGestalt, buildDenseNeighbors } from "./cyclade1/graph-inputs";
-export { Cyclade1OnnxEngine } from "./cyclade1/engine";
+export { Cyclade1OnnxEngine, DEFAULT_MODEL_VERSION } from "./cyclade1/engine";
 export {
   buildGuardEdgeIndex,
   cosineAnchor128,

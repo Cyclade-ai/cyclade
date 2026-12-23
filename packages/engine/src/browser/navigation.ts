@@ -1,3 +1,4 @@
+import type { DownloadRecord } from '@cyclade/cdp-core';
 import { ActionPolicyError } from '../hands/hands';
 import {
   documentReadiness,
@@ -69,7 +70,7 @@ export async function executeNavigateTo(
   gotoOpts?: GotoOptions,
   openingForm?: { signal?: AbortSignal },
 ): Promise<{
-  result: PageActionOutcome & { url: string; httpStatus?: number; botChallenge?: boolean };
+  result: PageActionOutcome & { url: string; httpStatus?: number; botChallenge?: boolean; download?: DownloadRecord };
   paint: FieldPaint;
 }> {
   if (gotoOpts?.until !== undefined) validateUntil(gotoOpts.until, gotoOpts.untilTimeoutMs);
@@ -83,6 +84,8 @@ export async function executeNavigateTo(
   host.lastBlockedSsrf = null;
   host.guardOriginUrl = url;
   host.cdp.lastMainDocStatus = null;
+  host.cdp.lastMainDocError = null;
+  const downloadSeqBefore = typeof host.cdp.downloadSeq === 'number' ? host.cdp.downloadSeq : (host.cdp.downloads?.length ?? 0);
   host.network.clear();
   host.taintedBackendIds.clear();
   host.lastFocusedBackendId = 0;
@@ -101,6 +104,37 @@ export async function executeNavigateTo(
   if (navRes?.errorText && navRes.errorText !== 'net::ERR_ABORTED') {
     host.notifyDone('goto', t0, false, url);
     throw new NavigationError(url, navRes.errorText);
+  }
+  if (navRes?.errorText === 'net::ERR_ABORTED' && Array.isArray(host.cdp.downloads)) {
+    const hasNewDownload = () =>
+      (typeof host.cdp.downloadSeq === 'number' ? host.cdp.downloadSeq : host.cdp.downloads.length) > downloadSeqBefore;
+    for (let waited = 0; waited < 350 && !hasNewDownload(); waited += 25) {
+      await host.sleepAbortable(25);
+    }
+    if (hasNewDownload() && host.cdp.downloads.length > 0) {
+      for (let waited = 0; waited < 450; waited += 30) {
+        const latest = host.cdp.downloads[host.cdp.downloads.length - 1];
+        if (!latest || latest.state !== 'progressing') break;
+        await host.sleepAbortable(30);
+      }
+      const triggeredDownload = { ...host.cdp.downloads[host.cdp.downloads.length - 1] };
+      const projection = { focus: gotoOpts?.focus, maxChars: gotoOpts?.maxChars };
+      const obs =
+        host.lastWorld && host.lastView && !gotoOpts?.focus && gotoOpts?.maxChars === undefined
+          ? { world: host.lastWorld, view1d: host.lastView }
+          : await host.observe(projection);
+      host.opts.trace?.record({ kind: 'goto', url: obs.world.url || url, succeeded: true });
+      host.notifyDone('goto', t0, true, url);
+      const complete = await finishWithCondition(host, { ok: true, ...obs }, gotoOpts, before);
+      return {
+        result: {
+          url: complete.world.url || url,
+          download: triggeredDownload,
+          ...complete,
+        },
+        paint: null,
+      };
+    }
   }
   let table = false;
   const considerTable =
@@ -164,6 +198,7 @@ export async function executeNavigateTo(
   // and no anti-bot wall, wait cleanly for first content paint.
   if (
     !hasRenderedContent(obs) &&
+    !obs.world.pageSignals?.pdfDocument &&
     !obs.world.pageSignals?.antiBot?.blocked &&
     (httpStatus === undefined || (httpStatus >= 200 && httpStatus < 400)) &&
     Date.now() - t0 < Math.min(7_500, navTimeout - 1_000)

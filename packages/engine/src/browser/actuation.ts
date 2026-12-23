@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { mkRef } from '@cyclade/cdp-core';
 import type { CycladeNode } from '../brain/world';
 import {
+  canonicalizeKey,
   evaluateEffectiveCommitGuard,
   evaluateFormSubmitCommitGuard,
   performClick,
@@ -19,7 +20,7 @@ import {
   waitWhileBusy,
 } from '../hands/stabilizer';
 import { projectWorldTo1D } from '../lens/project1d';
-import { controlGroups, sensitiveSubmissions } from '../retina/control-identity';
+import { controlGroups, guardNameHints, labelTargetIds, sensitiveSubmissions } from '../retina/control-identity';
 import { buildSemanticAnchorFromNode } from '../webmcp/anchor-resolver';
 import { defaultSubmitter } from './action-reviews';
 import { AbortError, CycladeError, NavigationError, TargetNotFoundError } from './errors';
@@ -39,6 +40,7 @@ import { validateUntil } from './text-wait';
 import { computeTraceTransition } from './trace-hooks';
 import {
   actionView,
+  parseHandle,
   safeUrlPathname,
   type ActionOptions,
   type ClickOptions,
@@ -167,6 +169,7 @@ export async function dispatchClick(
       node.role40 === 'FILTER_OPTION');
   host.lastBlockedSsrf = null;
   host.guardOriginUrl = urlBefore || '';
+  const mutHttpBefore = host.network.mutatingHttpSeq ?? 0;
   host.checkAborted();
   const documentBefore = host.cdp.hardNavEpoch;
   const loadingBefore = host.cdp.transport.isLoadingMainFrame();
@@ -207,13 +210,20 @@ export async function dispatchClick(
   const verifyPress =
     clickOpts?.forbidCommit === true ||
     original.atom.tag === 'BUTTON' ||
+    original.atom.tag === 'LABEL' ||
     original.atom.isSubmitButton ||
     (host.applyReviews && original.atom.isNativeButton) ||
     original.atom.isNativeLink ||
     original.atom.roleAttr === 'button' ||
     original.atom.roleAttr === 'link' ||
     sensitiveSubmissions.has(original.atom) ||
-    (original.atom.hasListener && !original.atom.isNativeCheckRadio) ||
+    guardNameHints.has(original.atom) ||
+    labelTargetIds.has(original.atom) ||
+    ((original.atom.hasListener || original.atom.cursorPointer || original.atom.isClickable) &&
+      !original.atom.isNativeInput &&
+      !original.atom.isNativeSelect &&
+      !original.atom.isNativeCheckRadio &&
+      !original.atom.isEditable) ||
     (original.atom.tag === 'INPUT' && original.atom.inputType === 'button')
       ? async () => {
           if (verifyRow) await verifyRow();
@@ -338,6 +348,7 @@ export async function dispatchClick(
       ...(change && { requiresRowCheck: true }),
       anchor,
       commit: verdict.requiresConfirmation,
+      ...((host.network.mutatingHttpSeq ?? 0) > mutHttpBefore ? { mutatedHttp: true } : {}),
       ...computeTraceTransition(world, obs.world, node, host.network.clientErrorSeq > errSeqBefore),
     });
   }
@@ -414,11 +425,11 @@ export async function executePress(
   const t0 = Date.now();
   await host.guardPolicy('press', key);
   const trimmedKey = String(key ?? '').trim();
-  const isEnter = /(?:^|\+)(?:enter|return|numpadenter)$/i.test(trimmedKey);
-  const isSpace = /(?:^|\+)(?:space)$/i.test(trimmedKey) || key === ' ';
+  const { isEnter, isSpace, isEscape } = canonicalizeKey(key);
   let activeNode: CycladeNode | null = null;
   let focusedFrame: { frameId?: string; frameSessionId?: string } | undefined;
   let activationIdx: number | undefined;
+  let pressCommitTriggered = false;
   if (isEnter) {
     const world = await host.ensureWorld();
     const resolvedFocus = await resolveFocusedTargetLive(host.cdp, world, host.lastFocusedBackendId);
@@ -427,6 +438,7 @@ export async function executePress(
     if (activeNode) activationIdx = (defaultSubmitter(world, activeNode) ?? activeNode).idx;
     const hit = evaluateFormSubmitCommitGuard(world, activeNode);
     if (hit) {
+      pressCommitTriggered = true;
       await host.enforceCommitGate(
         'press_enter',
         hit.label,
@@ -455,6 +467,7 @@ export async function executePress(
       if (!isTextCtrl || sensitiveSubmissions.has(fa)) {
         const verdict = evaluateEffectiveCommitGuard(world, activeNode);
         if (verdict.requiresConfirmation) {
+          pressCommitTriggered = true;
           const lbl = world.labelOf(activeNode.idx) || `@${activeNode.idx}`;
           await host.enforceCommitGate(
             'press_enter',
@@ -478,7 +491,6 @@ export async function executePress(
   const worldBefore = host.lastWorld;
   const urlBefore = worldBefore?.url || '';
   const wasBlockingOverlay = Boolean(worldBefore?.blockingOverlay);
-  const isEscape = /^(?:esc|escape)$/i.test(trimmedKey);
   const isOverlayShortcut =
     !isEscape &&
     !isEnter &&
@@ -486,6 +498,7 @@ export async function executePress(
     !wasBlockingOverlay &&
     (trimmedKey === '/' || trimmedKey === '?' || /^(?:control|ctrl|meta|cmd)\+k$/i.test(trimmedKey));
   const appSeqBefore = host.network.appRequestSeq;
+  const mutHttpBefore = host.network.mutatingHttpSeq ?? 0;
   host.lastBlockedSsrf = null;
   host.guardOriginUrl = urlBefore;
   const openingAction: PageActionMemory = { kind: 'click', targetIdx: -1, url: urlBefore, activationIdx };
@@ -516,6 +529,8 @@ export async function executePress(
     afterUrl: obs.world.url,
     key: trimmedKey || key,
     succeeded: true,
+    ...(pressCommitTriggered ? { commit: true } : {}),
+    ...((host.network.mutatingHttpSeq ?? 0) > mutHttpBefore ? { mutatedHttp: true } : {}),
     ...(worldBefore ? computeTraceTransition(worldBefore, obs.world) : {}),
   });
   host.notifyDone('press', t0, true, key);
@@ -623,11 +638,47 @@ export async function executeScroll(
       strict: true,
       ...(mergedOpts.region ? { region: mergedOpts.region } : {}),
     });
-    if (!matchedNode) throw new TargetNotFoundError(mergedOpts.target, 'scroll target not found');
-    const [vx, vy, vww, vhh] = matchedNode.atom.vpRect;
-    if (vww > 0 && vhh > 0) {
-      anchorPoint = [Math.round(vx + vww * 0.5), Math.round(vy + vhh * 0.5)];
-      explicitTarget = true;
+    if (matchedNode) {
+      const [vx, vy, vww, vhh] = matchedNode.atom.vpRect;
+      if (vww > 0 && vhh > 0) {
+        anchorPoint = [Math.round(vx + vww * 0.5), Math.round(vy + vhh * 0.5)];
+        explicitTarget = true;
+      }
+    } else {
+      // Allow an explicit `@id` handle whose element scrolled out of its own inner scrollable pane
+      // (`scrollClippedOut`) to still target that visible scrollable pane (e.g. `scroll('top', { target: '@5' })`).
+      const hIdx = parseHandle(mergedOpts.target);
+      const clipped = hIdx >= 0 ? world.nodes[hIdx] : undefined;
+      if (
+        clipped &&
+        clipped.atom.scrollClippedOut &&
+        !clipped.atom.occluded &&
+        !clipped.atom.opticallyInvisible &&
+        !clipped.atom.tag.startsWith('::')
+      ) {
+        const cx = clipped.atom.vpRect[0] + clipped.atom.vpRect[2] * 0.5;
+        const paneBoxes = world.retina.champ.boites
+          .filter(
+            (b) =>
+              b.scrollable &&
+              b.vpRect[2] >= 40 &&
+              b.vpRect[3] >= 40 &&
+              b.vpRect[1] + b.vpRect[3] > 0 &&
+              b.vpRect[1] < vh &&
+              cx >= b.vpRect[0] - 4 &&
+              cx <= b.vpRect[0] + b.vpRect[2] + 4,
+          )
+          .sort((a, b) => a.vpRect[2] * a.vpRect[3] - b.vpRect[2] * b.vpRect[3]);
+        const box = paneBoxes[0];
+        if (box) {
+          anchorPoint = [
+            Math.round(box.vpRect[0] + box.vpRect[2] * 0.5),
+            Math.round(Math.max(4, Math.min(vh - 4, box.vpRect[1] + box.vpRect[3] * 0.5))),
+          ];
+          explicitTarget = true;
+        }
+      }
+      if (!explicitTarget) throw new TargetNotFoundError(mergedOpts.target, 'scroll target not found');
     }
   } else if (world && mergedOpts.region) {
     const wantedReg = mergedOpts.region === 'MAIN' ? 'MAIN_STAGE' : mergedOpts.region;

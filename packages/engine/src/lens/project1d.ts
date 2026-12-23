@@ -71,6 +71,7 @@ export function projectWorldTo1D(
 
   for (const nd of world.nodes) {
     if (!isMeaningfulVisibleNode(nd, world)) continue;
+    if (nd.atom.scrollClippedOut) continue;
     const [vx, vy, vww, vhh] = nd.atom.vpRect;
     const inVp = vy + vhh > vvOy + 4 && vy < vvY1 - 8 && vx + vww > vvOx + 2 && vx < vvX1 - 2;
     const visibleFloating = nd.atom.zPlane >= 1 && vx + vww > vvOx + 2 && vx < vvX1 - 2 && vy + vhh > vvOy + 2 && vy < vvY1 + 240;
@@ -259,6 +260,11 @@ export function projectWorldTo1D(
   out.push(`# viewport: ${world.viewport.width}x${world.viewport.height} | scroll: ${scrollSummary} | today: ${today}${world.loading ? ' | LOADING' : ''}`);
   if (world.pageSignals?.httpStatus && world.pageSignals.httpStatus >= 400 && !world.pageSignals.antiBot?.blocked) {
     out.push('# HTTP ' + world.pageSignals.httpStatus + ' — main document request failed');
+  }
+  if (world.pageSignals?.pdfDocument) {
+    out.push('# [PDF_DOCUMENT] Native PDF viewer cannot be read as DOM text.');
+  } else if (world.pageSignals?.embeddedPdf) {
+    out.push('# [EMBEDDED_PDF] Page contains an embedded PDF viewer whose text cannot be read as DOM text.');
   }
   if (world.pageSignals?.antiBot?.blocked) {
     const ab = world.pageSignals.antiBot;
@@ -532,6 +538,7 @@ export function projectWorldTo1D(
     addRadar('below_fold', pickTopByReadingOrder(belowAll, 5), belowAll.length);
   }
 
+  const unmatchedMaxChars = focus && opts.maxChars === undefined ? 12_000 : maxChars;
   const scrub = (s: string) => redactTaintedText(s.replace(/\n{3,}/g, '\n\n').trim(), opts.taintedValues);
   const fitted = fitView(
     world,
@@ -544,8 +551,9 @@ export function projectWorldTo1D(
     focus,
     scrub,
     action,
+    unmatchedMaxChars,
   );
-  const text = applyNumberHints(fitted, numberHints, maxChars, opts.taintedValues);
+  const text = applyNumberHints(fitted.text, numberHints, fitted.budget, opts.taintedValues);
 
   return {
     text,

@@ -249,7 +249,7 @@ export function iconForeground(
   const sprite = isolatedSprites.has(atom);
   if (
     !atom ||
-    (!atom.isNativeButton && !atom.isNativeLink && atom.roleAttr !== 'button') ||
+    (!atom.isNativeButton && !atom.isNativeLink && atom.roleAttr !== 'button' && !atom.cursorPointer && !atom.hasListener) ||
     atom.texte?.trim() ||
     atom.isNativeInput ||
     atom.isEditable ||
@@ -408,7 +408,7 @@ export function hasPaintedOpaqueIcon(
   const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   if (
     !atom ||
-    (!atom.isNativeButton && !atom.isSubmitButton && !atom.isNativeLink && atom.roleAttr !== 'button') ||
+    (!atom.isNativeButton && !atom.isSubmitButton && !atom.isNativeLink && atom.roleAttr !== 'button' && !atom.cursorPointer && !atom.hasListener) ||
     atom.texte?.trim() ||
     atom.isNativeInput ||
     atom.isEditable ||
@@ -492,8 +492,9 @@ export function hasPaintedOpaqueIcon(
   if (fg < 6) return false;
   const spanX = maxFx - minFx + 1;
   const spanY = maxFy - minFy + 1;
+  const hasGlyphSpan = (spanX >= 4 && spanY >= 4) || (spanX >= 7 && spanY >= 2 && fg >= 8);
   const ratio = fg / total;
-  return spanX >= 4 && spanY >= 4 && ratio >= 0.008 && ratio <= 0.65;
+  return hasGlyphSpan && ratio >= 0.008 && ratio <= 0.65;
 }
 
 export function hasPaintedTransparentIcon(
@@ -561,7 +562,10 @@ export function hasPaintedTransparentIcon(
     }
   }
   if (total < 16 || fg < 5) return false;
-  if (maxFx - minFx + 1 < 4 || maxFy - minFy + 1 < 4) return false;
+  const spanX = maxFx - minFx + 1;
+  const spanY = maxFy - minFy + 1;
+  const hasGlyphSpan = (spanX >= 4 && spanY >= 4) || (spanX >= 7 && spanY >= 2 && fg >= 8);
+  if (!hasGlyphSpan) return false;
   const ratio = fg / total;
   return ratio >= 0.012 && ratio <= 0.65;
 }

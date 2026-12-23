@@ -20,7 +20,15 @@ import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { detectInstalledAiClients, configureAiClient, resolveAiClientId } from './auto-config.mjs';
-import { pullCycladeModels, verifyLocalModels, buildModelManifest, sha256File } from './model-pull.mjs';
+import {
+  DEFAULT_HF_REVISION,
+  defaultVersionedModelsDir,
+  pullCycladeModels,
+  resolveModelsDirWithLegacyFallback,
+  verifyLocalModels,
+  buildModelManifest,
+  sha256File,
+} from './model-pull.mjs';
 import { openPeekSession, openNativeLoginWindow, killAllPeekSessionsSync } from './peek-window.mjs';
 import {
   buildCompactStepsPreview as summarizeStepsCompact,
@@ -38,9 +46,9 @@ const CLI_PATH = fileURLToPath(import.meta.url);
 const CLI_CMD = /[\\/]_npx[\\/]/.test(CLI_PATH) ? 'npx @cyclade/mcp' : 'cyclade';
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version || '1.2.1';
+    return JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version || '1.2.2';
   } catch {
-    return '1.2.1';
+    return '1.2.2';
   }
 })();
 
@@ -364,7 +372,7 @@ Detect installed AI clients (9 supported) and preview or write the Cyclade MCP s
 Download and cryptographically verify Cyclade-1.1 ONNX INT8 + Potion-101 runtime pack (~46.5 MiB).
   --verify              Verify local files offline against pinned SHA-256 manifest
   --dry-run             Show download plan without writing files
-  --dest <dir>          Override destination models directory (default: $CYCLADE_HOME/models)
+  --dest <dir>          Override destination models directory (default: $CYCLADE_HOME/models/${DEFAULT_HF_REVISION})
   --revision <rev>      Hugging Face git ref/tag (default: v1.1.0)
   --manifest <file|url> Custom SHA-256 manifest path or URL
   --emit-manifest [out] Generate a deterministic manifest.json from local models
@@ -514,7 +522,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
   validateSubcommandFlags(
     subArgs,
     ['--allow-localhost', '--allow-private-network', '--ignore-https-errors', '--allow-commit', '--allow-commit-localhost', '--commit-gate-ui', '--allow-webmcp-write', '--allow-unsigned', '--no-crops', '--http-safe-methods'],
-    ['--cdp-endpoint', '--locale', '--timezone', '--proxy', '--proxy-bypass', '--trusted-webmcp-keys', '--allow-private-origins', '--review-actions'],
+    ['--cdp-endpoint', '--locale', '--timezone', '--proxy', '--proxy-bypass', '--trusted-webmcp-keys', '--allow-private-origins', '--review-actions', '--download-dir'],
     cmd,
   );
   // Run in-process (eliminates redundant wrapper Node PID, preserves true client PPID & clean SIGHUP/SIGTERM handling)
@@ -716,7 +724,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
     ['--dest', '--repo', '--revision', '--endpoint', '--manifest', '--sha256'],
     'pull',
   );
-  const modelsDir = path.resolve(flag('--dest', path.join(defaultCycladeHomeDir(), 'models')));
+  const explicitDest = flag('--dest', '');
   const verifyOnly = argv.includes('--verify');
   const emitManifest = argv.includes('--emit-manifest') || argv.some((a) => a.startsWith('--emit-manifest='));
   const emitManifestPath = flag('--emit-manifest', '');
@@ -726,6 +734,11 @@ if (cmd === 'mcp' || cmd === 'serve') {
   const sha256 = flag('--sha256', '');
   const repoFlag = flag('--repo', '');
   const revisionFlag = flag('--revision', '');
+  const effectiveRevision = revisionFlag || process.env.CYCLADE_HF_REVISION || DEFAULT_HF_REVISION;
+  const baseModelsDir = path.join(defaultCycladeHomeDir(), 'models');
+  const modelsDir = explicitDest
+    ? path.resolve(explicitDest)
+    : defaultVersionedModelsDir(baseModelsDir, effectiveRevision);
   const bundledManifestPath = path.join(HERE, 'MODEL_MANIFEST.json');
   const explicitManifest = flag('--manifest', '');
   const manifest =
@@ -736,7 +749,13 @@ if (cmd === 'mcp' || cmd === 'serve') {
 
   try {
     if (emitManifest) {
-      const m = await buildModelManifest(modelsDir, emitManifestPath ? { outPath: emitManifestPath } : {});
+      const emitDir =
+        explicitDest || fs.existsSync(path.join(modelsDir, 'cyclade-1-int8.onnx'))
+          ? modelsDir
+          : fs.existsSync(path.join(baseModelsDir, 'cyclade-1-int8.onnx'))
+            ? baseModelsDir
+            : modelsDir;
+      const m = await buildModelManifest(emitDir, emitManifestPath ? { outPath: emitManifestPath } : {});
       if (emitManifestPath && !jsonOut) {
         console.log(`Manifest written (${m.files.length} files) -> ${path.resolve(emitManifestPath)}`);
       } else {
@@ -745,11 +764,27 @@ if (cmd === 'mcp' || cmd === 'serve') {
       process.exit(0);
     }
     if (verifyOnly) {
-      const res = await verifyLocalModels(modelsDir, { sha256, manifest });
+      let verifiedDir = modelsDir;
+      let res;
+      if (explicitDest) {
+        res = await verifyLocalModels(modelsDir, { sha256, manifest });
+      } else {
+        const resolved = await resolveModelsDirWithLegacyFallback(baseModelsDir, {
+          revision: effectiveRevision,
+          sha256,
+          manifest,
+        });
+        verifiedDir = resolved.legacyCheck && !resolved.check.files.some((f) => f.present)
+          ? baseModelsDir
+          : resolved.dir;
+        res = resolved.legacyCheck && !resolved.check.files.some((f) => f.present)
+          ? resolved.legacyCheck
+          : resolved.check;
+      }
       if (jsonOut) {
         console.log(JSON.stringify(res, null, 2));
       } else {
-        console.log(`Cyclade Model Verification (${modelsDir})`);
+        console.log(`Cyclade Model Verification (${verifiedDir})`);
         if (res.error) console.error(`  [ERROR] ${res.error}`);
         for (const f of res.files) {
           const state = !f.present ? (f.required ? 'MISSING' : 'optional-absent') : f.mismatch ? 'SHA256-MISMATCH' : f.verified ? 'VERIFIED' : 'UNVERIFIED';
@@ -1577,7 +1612,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
       return {
         kind: 'site',
         ref: t.ref,
-        mcpName: t.mcpName,
+        invokeVia: 'webmcp_run',
         version: t.doc.version,
         origins: t.origins,
         signed: Boolean(t.doc.signature?.sig),
@@ -1591,6 +1626,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
     const flows = (typeof reg.listFlows === 'function' ? reg.listFlows({ limit: 50 }) : []).map((f) => ({
       kind: 'flow',
       ref: f.id,
+      invokeVia: 'webmcp_run',
       name: f.name,
       version: f.doc.version,
       signed: Boolean(f.doc.signature?.sig),

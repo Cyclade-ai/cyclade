@@ -59,6 +59,7 @@ export interface WebMcpReplayPage {
     ignoreHTTPSErrors?: boolean;
   };
   registerTaintedSecret?(secret: string): void;
+  consumeDialogs?(): Array<{ dialogType: string; message: string; accepted: boolean; promptText?: string }>;
   close?(): Promise<void>;
 }
 
@@ -378,4 +379,81 @@ export function bindWebMcpAnchor(
     };
   }
   return { anchor: merged, isTemplatedLabel };
+}
+
+export type SchemaInputValidationResult =
+  | { ok: true; args: Record<string, unknown>; requiredKeys: Set<string> }
+  | { ok: false; error: string };
+
+/**
+ * Strict pre-flight input validation shared by `executeWebMcpTool` and `executeWebMcpFlow`:
+ *   1. Strips `FORBIDDEN_PROTO_KEYS` (`__proto__`, `constructor`, `prototype`);
+ *   2. Rejects unknown keys when `inputSchema.properties` is a plain object and `additionalProperties !== true`;
+ *   3. Applies schema `default` values when keys are absent or `undefined`;
+ *   4. Verifies all `inputSchema.required` keys immediately (accepting `0` and `false`, rejecting `undefined`, `null`, or blank strings).
+ */
+export function validateSchemaInputs(
+  schema: Record<string, unknown> | undefined,
+  rawArgs: Record<string, unknown> | undefined,
+  targetLabel: string,
+): SchemaInputValidationResult {
+  const args: Record<string, unknown> = {};
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    for (const [rk, rv] of Object.entries(rawArgs)) {
+      if (FORBIDDEN_PROTO_KEYS.has(rk)) continue;
+      args[rk] = rv;
+    }
+  }
+
+  const rawProps = schema && typeof schema === 'object' && !Array.isArray(schema) ? schema.properties : undefined;
+  const isPlainProps = Boolean(
+    rawProps &&
+      typeof rawProps === 'object' &&
+      !Array.isArray(rawProps) &&
+      (Object.getPrototypeOf(rawProps) === Object.prototype || Object.getPrototypeOf(rawProps) === null),
+  );
+  const allowAdditional = Boolean(schema && typeof schema === 'object' && schema.additionalProperties === true);
+
+  if (isPlainProps) {
+    const props = rawProps as Record<string, { default?: unknown } | undefined>;
+    if (!allowAdditional) {
+      const unknownKeys = Object.keys(args).filter((k) => !Object.prototype.hasOwnProperty.call(props, k));
+      if (unknownKeys.length > 0) {
+        const allowed = Object.keys(props).filter((k) => !FORBIDDEN_PROTO_KEYS.has(k));
+        return {
+          ok: false,
+          error: `Unknown input parameter(s) for "${targetLabel}": ${unknownKeys.join(', ')} (allowed: ${allowed.length > 0 ? allowed.join(', ') : 'none'})`,
+        };
+      }
+    }
+    for (const [pk, pv] of Object.entries(props)) {
+      if (FORBIDDEN_PROTO_KEYS.has(pk)) continue;
+      if ((!Object.prototype.hasOwnProperty.call(args, pk) || args[pk] === undefined) && pv && pv.default !== undefined) {
+        args[pk] = pv.default;
+      }
+    }
+  }
+
+  const rawRequired = schema && typeof schema === 'object' && !Array.isArray(schema) ? schema.required : undefined;
+  const requiredKeys = new Set<string>(
+    Array.isArray(rawRequired)
+      ? rawRequired.filter((k): k is string => typeof k === 'string' && !FORBIDDEN_PROTO_KEYS.has(k))
+      : [],
+  );
+
+  const missingRequired: string[] = [];
+  for (const rk of requiredKeys) {
+    const val = Object.prototype.hasOwnProperty.call(args, rk) ? args[rk] : undefined;
+    if (val === undefined || val === null || (typeof val === 'string' && val.trim().length === 0)) {
+      missingRequired.push(rk);
+    }
+  }
+  if (missingRequired.length > 0) {
+    return {
+      ok: false,
+      error: `Missing required input: ${missingRequired.join(', ')} (for "${targetLabel}")`,
+    };
+  }
+
+  return { ok: true, args, requiredKeys };
 }

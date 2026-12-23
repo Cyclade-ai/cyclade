@@ -62,9 +62,16 @@ export async function observeWithPaint(
   host.checkAborted();
   const prev = opening ?? (host.lastWorld ? { world: host.lastWorld, action: host.pendingAction } : null);
   host.pendingAction = null;
+  const frameMimes =
+    typeof host.cdp.resolveFrameMimes === 'function'
+      ? await host.cdp.resolveFrameMimes().catch(() => ({ mainMime: '', hasEmbeddedPdf: false }))
+      : { mainMime: '', hasEmbeddedPdf: false };
+  const mainPdf = frameMimes.mainMime === 'application/pdf' || frameMimes.mainMime.startsWith('application/pdf;');
+  const embeddedPdf = !mainPdf && frameMimes.hasEmbeddedPdf;
   const world = await perceiveCycladeWorld(host.engine, retina, prev, {
     httpStatus: host.cdp.lastMainDocStatus,
     incremental: projOpts?.incremental !== false,
+    ...(mainPdf || embeddedPdf ? { pdf: { mainPdf, embeddedPdf } } : {}),
     prepared: table?.documentKey === retina.documentKey ? table : undefined,
   });
   if (table && !world.perception.reused) pausePrediction(host.cdp);
@@ -282,8 +289,10 @@ export async function executeWaitFor(
     check: () => host.checkAborted(),
     observe: async () => {
       await host.enforceLandedUrlSafe('wait', url, t0);
+      // Anti-IPI: never pass an unverified `condition` string as `focus` before it matches,
+      // so a missing or tainted wait query is never echoed into the timeout recovery view.
       return host.observe({
-        focus: opts.focus ?? (typeof condition === 'string' ? condition : undefined),
+        focus: opts.focus,
         maxChars: opts.maxChars ?? (opts.focus ? 2400 : 12_000),
       });
     },
@@ -293,6 +302,20 @@ export async function executeWaitFor(
   if (result.ok && result.world === host.lastWorld && typeof condition === 'string') {
     if (after && after.world !== result.world) host.lastTarget = currentTarget(result.world, after.world, target);
     host.lastProof = visibleTextNode(result.world, condition, host.taintedBackendIds, host.taintedSecrets)?.idx;
+    if (!opts.focus) {
+      const focusedView = projectWorldTo1D(
+        result.world,
+        {
+          focus: condition,
+          maxChars: opts.maxChars ?? 12_000,
+          taintedValues: new Set([...host.taintedSecrets, ...(host.lastMasks?.taintedValues ?? [])]),
+          taintedBackendIds: new Set([...host.taintedBackendIds, ...(host.lastMasks?.taintedBackendIds ?? [])]),
+        },
+        { target: host.lastTarget, proof: host.lastProof },
+      );
+      result.view1d = focusedView;
+      host.lastView = focusedView;
+    }
   }
   if (result.until.reads) {
     host.opts.trace?.record({

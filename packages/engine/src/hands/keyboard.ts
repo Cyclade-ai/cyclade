@@ -22,6 +22,7 @@ const KEY_ALIASES: Record<string, string> = {
   escape: 'Escape',
   return: 'Enter',
   enter: 'Enter',
+  numpadenter: 'Enter',
   del: 'Delete',
   delete: 'Delete',
   backspace: 'Backspace',
@@ -79,13 +80,18 @@ const EDIT_COMMANDS_BY_KEY: Record<string, string[]> = {
   z: ['undo'],
 };
 
-/** Dispatches a keyboard press (including modifier combos & edit commands) to main frame OR an OOPIF session. */
-export async function performPress(
-  cdp: CdpSession,
-  key: string,
-  sessionId?: string | null,
-): Promise<void> {
-  const raw = key === ' ' ? 'Space' : String(key || 'Enter').trim() || 'Enter';
+export interface CanonicalKey {
+  readonly mainKey: string;
+  readonly modifiers: number;
+  readonly isEnter: boolean;
+  readonly isSpace: boolean;
+  readonly isEscape: boolean;
+}
+
+/** Single-source canonical key parser shared by `performPress`, `executePress`, and `.webmcp` replay.
+ *  Prevents Commit Gate bypasses via aliases (`spacebar`, `return`, `NumpadEnter`, `""`, `"Shift + Enter"`, `"Ctrl + Enter"`). */
+export function canonicalizeKey(key: string): CanonicalKey {
+  const raw = key === ' ' ? 'Space' : String(key ?? 'Enter').trim() || 'Enter';
   let modifiers = 0;
   let mainKey = raw;
   if (raw.includes('+') && raw.length > 1) {
@@ -99,6 +105,22 @@ export async function performPress(
   }
   const canonical = KEY_ALIASES[mainKey.toLowerCase()];
   if (canonical) mainKey = canonical;
+  return {
+    mainKey,
+    modifiers,
+    isEnter: mainKey === 'Enter',
+    isSpace: mainKey === 'Space' || mainKey === ' ',
+    isEscape: mainKey === 'Escape',
+  };
+}
+
+/** Dispatches a keyboard press (including modifier combos & edit commands) to main frame OR an OOPIF session. */
+export async function performPress(
+  cdp: CdpSession,
+  key: string,
+  sessionId?: string | null,
+): Promise<void> {
+  const { mainKey, modifiers } = canonicalizeKey(key);
   const lowMain = mainKey.toLowerCase();
   let codeNum = KEY_CODES[mainKey] ?? 0;
   let codeName = mainKey;

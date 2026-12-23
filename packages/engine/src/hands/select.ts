@@ -29,6 +29,7 @@ export async function performSelect(
   node: CycladeNode,
   option: string,
   beforePress?: () => Promise<void>,
+  getAppRequestSeq?: () => number,
 ): Promise<{ ok: boolean; value: string; method: string }> {
   const a = node.atom;
   const sessionId = a.frameSessionId ?? null;
@@ -45,6 +46,7 @@ export async function performSelect(
     const shadowOid = shadowTarget?.object?.objectId;
     if (shadowOid) {
       try {
+        let shadowEvalThrew = false;
         const shadowRes = (await sendFn('Runtime.callFunctionOn', {
           objectId: shadowOid,
           arguments: [{ value: option }],
@@ -93,13 +95,20 @@ export async function performSelect(
           sel.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
           await wait(35);
           const ok = sel.isConnected && sel.options[sel.selectedIndex] === hit && hit.label === label && hit.value === key;
-          return { found: true, ok, val: ok ? hit.label.trim() || hit.value : sel.value };
+          return { found: true, dispatched: true, ok, val: ok ? hit.label.trim() || hit.value : sel.value };
         }`,
           returnByValue: true,
-        }).catch(() => null)) as { result?: { value?: { found: boolean; ok: boolean; val: string } | null } } | null;
+        }).catch(() => { shadowEvalThrew = true; return null; })) as { exceptionDetails?: unknown; result?: { value?: { found: boolean; dispatched?: boolean; ok: boolean; val: string } | null } } | null;
+        if (shadowEvalThrew || shadowRes?.exceptionDetails) {
+          return { ok: false, value: '', method: 'select-unverified' };
+        }
         const picked = shadowRes?.result?.value;
         if (picked?.found) {
-          return { ok: !!picked.ok, value: picked.val ?? '', method: 'shadow-native-select' };
+          return {
+            ok: !!picked.ok,
+            value: picked.val ?? '',
+            method: picked.dispatched && !picked.ok ? 'select-unverified' : 'shadow-native-select',
+          };
         }
       } finally {
         void sendFn('Runtime.releaseObject', { objectId: shadowOid }).catch(() => {});
@@ -110,7 +119,7 @@ export async function performSelect(
       node,
       option,
       PICK_OPTION,
-      () => performType(cdp, node, option, { blur: false }),
+      () => performType(cdp, node, option, { blur: false, getAppRequestSeq }),
       beforePress,
     );
   }
@@ -122,6 +131,7 @@ export async function performSelect(
   const oid = target?.object?.objectId;
   if (!oid) return { ok: false, value: '', method };
   try {
+    let pickEvalThrew = false;
     const pickRes = (await sendFn('Runtime.callFunctionOn', {
       objectId: oid,
       arguments: [{ value: option }],
@@ -144,12 +154,17 @@ export async function performSelect(
       this.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
       await wait(35);
       const ok = this.isConnected && this.options[this.selectedIndex] === hit && hit.label === label && hit.value === key;
-      return { ok, val: ok ? hit.label.trim() || hit.value : this.value };
+      return { dispatched: true, ok, val: ok ? hit.label.trim() || hit.value : this.value };
     }`,
       returnByValue: true,
-    }).catch(() => null)) as { result?: { value?: { ok: boolean; val: string } } } | null;
+    }).catch(() => { pickEvalThrew = true; return null; })) as { exceptionDetails?: unknown; result?: { value?: { dispatched?: boolean; ok: boolean; val: string } } } | null;
+    if (pickEvalThrew || pickRes?.exceptionDetails) return { ok: false, value: '', method: 'select-unverified' };
     const picked = pickRes?.result?.value;
-    return { ok: !!picked?.ok, value: picked?.val ?? '', method };
+    return {
+      ok: !!picked?.ok,
+      value: picked?.val ?? '',
+      method: picked?.dispatched && !picked.ok ? 'select-unverified' : method,
+    };
   } finally {
     void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
   }

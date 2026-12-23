@@ -10,6 +10,7 @@ export interface NativeWebMcpHost {
   cdp: CdpSession;
   lastWorld: CycladeWorld | null;
   taintedSecrets: ReadonlySet<string>;
+  network?: { mutatingHttpSeq: number };
   trace?: CausalTraceBuffer;
   guardPolicy: (action: string, target?: string, value?: unknown) => Promise<void>;
   enforceCommitGate: (
@@ -42,6 +43,8 @@ export async function executeCallNativeWebMcp(
   const stake =
     enjeuDuGeste(name, scene12 === 'CHECKOUT_PAYMENT') ||
     enjeuDuGeste(matched?.description || '', scene12 === 'CHECKOUT_PAYMENT');
+  const mutSeq0 = host.network?.mutatingHttpSeq ?? 0;
+  let commitTriggered = false;
   let approved = callOpts?.forbidCommit === true ? false : Boolean(callOpts?.confirmCommit);
   if (matchedConsequential || stake !== '') {
     const reason = matchedAnn?.consequentialHint
@@ -60,6 +63,7 @@ export async function executeCallNativeWebMcp(
       t0,
       callOpts?.forbidCommit,
     );
+    commitTriggered = true;
     approved = true;
   }
   const buildExecExpr = (isApproved: boolean, needsLiveDescCheck: boolean) => `(async () => {
@@ -137,6 +141,7 @@ export async function executeCallNativeWebMcp(
       t0,
       callOpts?.forbidCommit,
     );
+    commitTriggered = true;
     out = await evalOnce(true, false);
   } else if (out.needsStakeCheck && !approved) {
     const liveStake = enjeuDuGeste(`${name} ${out.description || ''}`, scene12 === 'CHECKOUT_PAYMENT');
@@ -152,6 +157,7 @@ export async function executeCallNativeWebMcp(
         t0,
         callOpts?.forbidCommit,
       );
+      commitTriggered = true;
     }
     out = await evalOnce(true, false);
   }
@@ -179,11 +185,14 @@ export async function executeCallNativeWebMcp(
     const traceValue = hasTaint
       ? redactTaintedText(JSON.stringify(redactedArgs), host.taintedSecrets)
       : JSON.stringify(args);
+    const mutatedHttp = (host.network?.mutatingHttpSeq ?? 0) > mutSeq0;
     host.trace?.record({
       kind: 'webmcp_native',
       url: traceUrl,
       nativeWebMcpTool: { toolName: name, args: redactedArgs },
       value: traceValue,
+      ...(commitTriggered ? { commit: true } : {}),
+      ...(mutatedHttp ? { mutatedHttp: true } : {}),
       succeeded: true,
     });
   }

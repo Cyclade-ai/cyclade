@@ -14,7 +14,7 @@ import { isSelectLikeControl, isToggleLikeControl } from '../shared/obstacles';
 import { prepareFieldPaint } from '../retina/capture';
 import { sensitiveSubmissions } from '../retina/control-identity';
 import { buildSemanticAnchorFromNode } from '../webmcp/anchor-resolver';
-import { AbortError, TargetNotFoundError } from './errors';
+import { AbortError, CycladeError, TargetNotFoundError } from './errors';
 import { validateExpectation } from './evidence';
 import { beginFieldTasks, recordsFieldTasks, type FieldTasks } from './field-tasks';
 import { bindFields, fieldInterruption, parseFieldEdits, visibleFields, type FieldEdit } from './fields';
@@ -219,6 +219,13 @@ export async function executeFillFields(
     } finally {
       await group.release();
     }
+  } catch (err) {
+    if (err instanceof CycladeError && err.code === 'FIELD_CHANGED') {
+      const details = { ...(err.details ?? {}) };
+      Object.defineProperty(details, 'attempted', { value: attempted, enumerable: false, configurable: true });
+      throw new CycladeError('FIELD_CHANGED', err.message, details);
+    }
+    throw err;
   } finally {
     if (attempted && host.opts.trace && !host.opts.trace.isPaused) {
       host.opts.trace.record({ kind: 'fill_form', requiresFieldCheck: true, succeeded: ok, url: before?.url ?? '' });
@@ -307,9 +314,11 @@ export async function executeType(
   const isMultilineField = node.atom.tag === 'TEXTAREA' || (!node.atom.isNativeInput && node.atom.isEditable);
   const hasEmbeddedNewlineSubmit = /[\r\n]/.test(strText) && !isMultilineField;
   const directWrite = sensitiveSubmissions.has(node.atom);
+  let commitTriggered = false;
   if (typeOpts?.submit || hasEmbeddedNewlineSubmit || directWrite) {
     const hit = evaluateFormSubmitCommitGuard(world, node);
     if (hit) {
+      commitTriggered = true;
       await host.enforceCommitGate(
         'type_submit',
         hit.label,
@@ -325,6 +334,7 @@ export async function executeType(
   await verifyNativeSubmission(host.cdp, node, 'edit');
   const urlBefore = world.url;
   const appSeqBefore = host.network.appRequestSeq;
+  const mutHttpBefore = host.network.mutatingHttpSeq ?? 0;
   host.lastBlockedSsrf = null;
   host.guardOriginUrl = urlBefore || '';
   host.pendingAction = { kind: 'fill', targetIdx: node.idx, url: urlBefore };
@@ -359,6 +369,7 @@ export async function executeType(
     submit: Boolean(typeOpts?.submit),
     beforeSubmit: () => verifyNativeSubmission(host.cdp, node, 'enter', world, typeOpts?.forbidCommit),
     blur: typeOpts?.blur,
+    getAppRequestSeq: () => host.network.appRequestSeq,
     onKeysSent: plainInput
       ? () => {
           pendingInput = settle('input');
@@ -404,6 +415,7 @@ export async function executeType(
       res.ok = false;
       res.value = '';
       res.blocked = current ? 'value_changed' : 'field_detached';
+      res.method = 'type-unverified';
     }
   }
   const traceSafeValue = isSensitive
@@ -414,6 +426,7 @@ export async function executeType(
   if (host.opts.trace && !host.opts.trace.isPaused) {
     const anchor = buildSemanticAnchorFromNode(world, node.idx, { taintedValues: host.taintedSecrets });
     const transition = computeTraceTransition(world, obs.world, node);
+    const mutatedHttp = (host.network.mutatingHttpSeq ?? 0) > mutHttpBefore;
     host.opts.trace.record(
       typeOpts?.submit
         ? {
@@ -423,6 +436,8 @@ export async function executeType(
             succeeded: res.ok,
             anchor,
             value: traceSafeValue,
+            ...(commitTriggered ? { commit: true } : {}),
+            ...(mutatedHttp ? { mutatedHttp: true } : {}),
             ...transition,
           }
         : {
@@ -431,6 +446,8 @@ export async function executeType(
             afterUrl: obs.world.url,
             succeeded: res.ok,
             formFields: [{ targetKey: label, value: traceSafeValue, anchor, action: 'fill' }],
+            ...(commitTriggered ? { commit: true } : {}),
+            ...(mutatedHttp ? { mutatedHttp: true } : {}),
             ...transition,
           },
     );
@@ -535,7 +552,9 @@ export async function executeSelect(
   const label = world.labelOf(node.idx) || `@${node.idx}`;
   const isSelectLike = isSelectLikeControl(node);
   const verdict = evaluateEffectiveCommitGuard(world, node);
-  if (verdict.requiresConfirmation || (!isSelectLike && enjeuDuGeste(label, world.scene12 === 'CHECKOUT_PAYMENT') !== '')) {
+  const selectCommitTriggered =
+    verdict.requiresConfirmation || (!isSelectLike && enjeuDuGeste(label, world.scene12 === 'CHECKOUT_PAYMENT') !== '');
+  if (selectCommitTriggered) {
     const effectiveVerdict = verdict.requiresConfirmation
       ? verdict
       : { ...verdict, requiresConfirmation: true, reason: 'NON_SELECT_COMMIT_FALLBACK' };
@@ -543,15 +562,25 @@ export async function executeSelect(
   }
   const urlBefore = world.url;
   const appSeqBefore = host.network.appRequestSeq;
+  const mutHttpBefore = host.network.mutatingHttpSeq ?? 0;
+  host.lastBlockedSsrf = null;
+  host.guardOriginUrl = urlBefore || '';
   await verifyNativeSubmission(host.cdp, node, 'edit');
   host.checkAborted();
   host.pendingAction = { kind: 'select', targetIdx: node.idx, url: urlBefore };
   host.recordInteractedNode(node);
-  const res = await performSelect(host.cdp, world, node, String(option), async () => {
-    host.checkAborted();
-    await verifyNativeSubmission(host.cdp, node, 'edit');
-    host.checkAborted();
-  });
+  const res = await performSelect(
+    host.cdp,
+    world,
+    node,
+    String(option),
+    async () => {
+      host.checkAborted();
+      await verifyNativeSubmission(host.cdp, node, 'edit');
+      host.checkAborted();
+    },
+    () => host.network.appRequestSeq,
+  );
   if (!res.ok) host.pendingAction = null;
   await settleAfterAction(host.cdp, {
     mode: 'action',
@@ -561,6 +590,7 @@ export async function executeSelect(
     appRequestSeqBefore: appSeqBefore,
     maxMs: 1400,
   }).catch(() => {});
+  await host.enforceLandedUrlSafe('select', urlBefore, t0);
   const obs = await host.observe();
   if (host.opts.trace && !host.opts.trace.isPaused) {
     const anchor = buildSemanticAnchorFromNode(world, node.idx, { taintedValues: host.taintedSecrets });
@@ -570,6 +600,8 @@ export async function executeSelect(
       afterUrl: obs.world.url,
       succeeded: res.ok,
       formFields: [{ targetKey: label, value: String(option), anchor, action: 'select' }],
+      ...(selectCommitTriggered ? { commit: true } : {}),
+      ...((host.network.mutatingHttpSeq ?? 0) > mutHttpBefore ? { mutatedHttp: true } : {}),
       ...computeTraceTransition(world, obs.world, node),
     });
   }
@@ -620,7 +652,9 @@ export async function executeToggle(
   const label = world.labelOf(node.idx) || `@${node.idx}`;
   const isToggleLike = isToggleLikeControl(node);
   const verdict = evaluateEffectiveCommitGuard(world, node);
-  if (verdict.requiresConfirmation || (!isToggleLike && enjeuDuGeste(label, world.scene12 === 'CHECKOUT_PAYMENT') !== '')) {
+  const toggleCommitTriggered =
+    verdict.requiresConfirmation || (!isToggleLike && enjeuDuGeste(label, world.scene12 === 'CHECKOUT_PAYMENT') !== '');
+  if (toggleCommitTriggered) {
     const effectiveVerdict = verdict.requiresConfirmation
       ? verdict
       : { ...verdict, requiresConfirmation: true, reason: 'NON_TOGGLE_COMMIT_FALLBACK' };
@@ -628,6 +662,9 @@ export async function executeToggle(
   }
   const urlBefore = world.url;
   const appSeqBefore = host.network.appRequestSeq;
+  const mutHttpBefore = host.network.mutatingHttpSeq ?? 0;
+  host.lastBlockedSsrf = null;
+  host.guardOriginUrl = urlBefore || '';
   // Pass `skipPostRead: true` so we perform ONE authoritative post-settle `readControlContactState` below.
   const res = await performToggle(
     host.cdp,
@@ -654,6 +691,7 @@ export async function executeToggle(
     getAppRequestSeq: () => host.network.appRequestSeq,
     appRequestSeqBefore: appSeqBefore,
   }).catch(() => {});
+  await host.enforceLandedUrlSafe('toggle', urlBefore, t0);
   const postSt = await host.cdp
     .readControlContactState(mkRef(node.atom.backendId, node.atom.frameSessionId ?? null))
     .catch(() => null);
@@ -664,7 +702,7 @@ export async function executeToggle(
     verified &&
     (dispatched || res.method === 'already-set') &&
     (desired === undefined ? observed !== res.previous : observed === desired);
-  const method = dispatched ? (verified ? 'toggle-click' : 'toggle-unverified') : res.method;
+  const method = dispatched ? (finalOk ? 'toggle-click' : 'toggle-unverified') : res.method;
   const obs = await host.observe();
   if (dispatched && host.opts.trace && !host.opts.trace.isPaused) {
     const anchor = buildSemanticAnchorFromNode(world, node.idx, { taintedValues: host.taintedSecrets });
@@ -674,6 +712,8 @@ export async function executeToggle(
       afterUrl: obs.world.url,
       succeeded: finalOk,
       formFields: [{ targetKey: label, value: finalChecked, anchor, action: 'toggle' }],
+      ...(toggleCommitTriggered ? { commit: true } : {}),
+      ...((host.network.mutatingHttpSeq ?? 0) > mutHttpBefore ? { mutatedHttp: true } : {}),
       ...computeTraceTransition(world, obs.world, node),
     });
   }

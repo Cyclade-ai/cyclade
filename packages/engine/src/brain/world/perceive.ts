@@ -51,7 +51,9 @@ export async function perceiveCycladeWorld(
   retina: RetinaFrame,
   prev?: { world: CycladeWorld; action?: TemporalActionMemory | null } | null,
   opts?: {
-    httpStatus?: number | null; incremental?: boolean;
+    httpStatus?: number | null;
+    incremental?: boolean;
+    pdf?: { mainPdf?: boolean; embeddedPdf?: boolean };
     prepared?: { prediction: Cyclade1Perception; captureMs: number; documentKey: string };
   },
 ): Promise<CycladeWorld> {
@@ -380,7 +382,7 @@ export async function perceiveCycladeWorld(
     if (node.parent2d >= 0 && separateCards(nodes, node.idx, node.parent2d)) node.parent2d = -1;
   }
 
-  const { edges, hasScrim, blockingOverlay, labelOf } = buildWorldEdgesAndLabels({
+  const { edges, hasScrim, blockingOverlay, occludedByZ1Count, labelOf } = buildWorldEdgesAndLabels({
     retina,
     perc,
     nodes,
@@ -400,7 +402,7 @@ export async function perceiveCycladeWorld(
 
   const iconCheckMs = await checkIconSuggestions(engine, inp, perc, prior, nodes, labelOf);
 
-  const pageSignals = detectPageSignals(retina.title, nodes, opts?.httpStatus);
+  const pageSignals = detectPageSignals(retina.title, nodes, opts?.httpStatus, opts?.pdf);
 
   // Détection sémantique + physique stricte de stagnation / no-op (`webTokens` + `delta8` + parité complète des attributs rendus)
   const { changes: controlChanges, hints: remountedControlChanges } = observeControlChanges(
@@ -428,6 +430,8 @@ export async function perceiveCycladeWorld(
       (pageSignals?.httpStatus ?? 0) === (prev.world.pageSignals?.httpStatus ?? 0) &&
       Boolean(pageSignals?.antiBot?.blocked) === Boolean(prev.world.pageSignals?.antiBot?.blocked) &&
       Boolean(pageSignals?.consentWall) === Boolean(prev.world.pageSignals?.consentWall) &&
+      Boolean(pageSignals?.pdfDocument) === Boolean(prev.world.pageSignals?.pdfDocument) &&
+      Boolean(pageSignals?.embeddedPdf) === Boolean(prev.world.pageSignals?.embeddedPdf) &&
       retina.nativeWebMcp.length === prev.world.nativeWebMcp.length;
     let anyDelta = false;
     let anyCtrlChanged = false;
@@ -515,6 +519,7 @@ export async function perceiveCycladeWorld(
     potionLoaded: engine.potionLoaded,
     hasScrim,
     occludedCount,
+    occludedByOverlayCount: occludedByZ1Count,
     blockingOverlay,
     loading,
     security: retina.champ.security,

@@ -52,6 +52,7 @@ export {
   CYCLADE1_ACTION_KIND_TO_ID,
   CANONICAL_CYCLADE1_ONNX_SHA256,
   CANONICAL_ICON_PROTOTYPES_SHA256,
+  DEFAULT_MODEL_VERSION,
   Cyclade1OnnxEngine,
   Potion101JsTokenizer,
   buildCropPrioritySetsFromProbe,

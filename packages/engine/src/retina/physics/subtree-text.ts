@@ -344,20 +344,70 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
     return result;
   };
 
+  /** Parses positive CSS `clip-path: inset(t [r [b [l]]] [round ...])` into inward pixel shrinks `[top, right, bottom, left]`. */
+  const parsePositiveInsetShrink = (path: string, boxW: number, boxH: number): [number, number, number, number] | null => {
+    if (!path || !path.startsWith('inset(')) return null;
+    const raw = extractCssFuncArgs(path, 'inset');
+    if (!raw) return null;
+    const toks = raw.split(/\bround\b/i)[0].trim().split(/\s+/).filter(Boolean);
+    if (toks.length < 1 || toks.length > 4) return null;
+    const parseLen = (tok: string, basis: number): number | null => {
+      const m = /^(\d+(?:\.\d+)?)(px|%)?$/.exec(tok);
+      if (!m) return null;
+      const num = Number.parseFloat(m[1]);
+      if (!Number.isFinite(num) || num < 0) return null;
+      if (m[2] === '%') return (num / 100) * basis;
+      return num;
+    };
+    const [sT, sR, sB, sL] =
+      toks.length === 1
+        ? [toks[0], toks[0], toks[0], toks[0]]
+        : toks.length === 2
+          ? [toks[0], toks[1], toks[0], toks[1]]
+          : toks.length === 3
+            ? [toks[0], toks[1], toks[2], toks[1]]
+            : [toks[0], toks[1], toks[2], toks[3]];
+    const top = parseLen(sT, boxH);
+    const right = parseLen(sR, boxW);
+    const bottom = parseLen(sB, boxH);
+    const left = parseLen(sL, boxW);
+    if (top === null || right === null || bottom === null || left === null) return null;
+    if (top === 0 && right === 0 && bottom === 0 && left === 0) return null;
+    return [top, right, bottom, left];
+  };
+
   // CSS 2.2 section 11.1.1: intervening overflow clips also exclude the *contents*
   // of an out-of-flow descendant. Resume clipping at its containing block.
+  // Progressively clamps `[x1, y1, x2, y2]` through self `clip-path: inset()` and all clipping ancestors.
   const clipVisits = new Uint32Array(nodeName.length);
   let clipPass = 0;
-  const checkAncestorOverflowClip = (
+  const computePaintClipRect = (
     ni: number,
     rect: Rect,
     pos: string,
-    clipScrollable: boolean,
+    includeScrollable: boolean,
     strictContainment = false,
-  ): { hidden: boolean; clipped: boolean } => {
+  ): { hidden: boolean; clipped: boolean; visibleRect: Rect } => {
+    let x1 = rect[0];
+    let y1 = rect[1];
+    let x2 = rect[0] + rect[2];
+    let y2 = rect[1] + rect[3];
+    let clipped = false;
+    const origArea = rectArea(rect);
+
+    const selfInset = parsePositiveInsetShrink(styleAt(ni, 27), rect[2], rect[3]);
+    if (selfInset) {
+      x1 += selfInset[3];
+      y1 += selfInset[0];
+      x2 -= selfInset[1];
+      y2 -= selfInset[2];
+      if (x2 - x1 < 1.5 || y2 - y1 < 1.5) {
+        return { hidden: true, clipped: true, visibleRect: [x1, y1, 0, 0] };
+      }
+      clipped = true;
+    }
     let cur = parentOf(ni);
     let seeking = pos === 'absolute' || pos === 'fixed' ? pos : '';
-    let clipped = false;
     const pass = ++clipPass;
     for (let d = 0; d < 64 && cur >= 0; d++) {
       if (clipVisits[cur] === pass) break;
@@ -373,29 +423,52 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
       if (!seeking || paintClip) {
         const ox = styleAt(cur, 19);
         const oy = styleAt(cur, 20);
-        const clipX = paintClip || ox === 'hidden' || ox === 'clip' || (clipScrollable && (ox === 'auto' || ox === 'scroll'));
-        const clipY = paintClip || oy === 'hidden' || oy === 'clip' || (clipScrollable && (oy === 'auto' || oy === 'scroll'));
+        const clipX =
+          paintClip ||
+          ox === 'hidden' ||
+          ox === 'clip' ||
+          (includeScrollable && (ox === 'auto' || ox === 'scroll' || ox === 'overlay'));
+        const clipY =
+          paintClip ||
+          oy === 'hidden' ||
+          oy === 'clip' ||
+          (includeScrollable && (oy === 'auto' || oy === 'scroll' || oy === 'overlay'));
         if (clipX || clipY) {
           const cr = niRect[cur];
           if (cr) {
-            if ((clipX && cr[2] <= 2) || (clipY && cr[3] <= 2)) return { hidden: true, clipped: true };
+            if ((clipX && cr[2] <= 2) || (clipY && cr[3] <= 2)) {
+              return { hidden: true, clipped: true, visibleRect: [x1, y1, 0, 0] };
+            }
             if (cr[2] > 2 && cr[3] > 2) {
-              const x1 = clipX ? Math.max(rect[0], cr[0]) : rect[0];
-              const x2 = clipX ? Math.min(rect[0] + rect[2], cr[0] + cr[2]) : rect[0] + rect[2];
-              const y1 = clipY ? Math.max(rect[1], cr[1]) : rect[1];
-              const y2 = clipY ? Math.min(rect[1] + rect[3], cr[1] + cr[3]) : rect[1] + rect[3];
-              const visW = Math.max(0, x2 - x1);
-              const visH = Math.max(0, y2 - y1);
-              if (visW < 1.5 || visH < 1.5) return { hidden: true, clipped: true };
+              let cx1 = cr[0];
+              let cy1 = cr[1];
+              let cx2 = cr[0] + cr[2];
+              let cy2 = cr[1] + cr[3];
+              const ancInset = parsePositiveInsetShrink(styleAt(cur, 27), cr[2], cr[3]);
+              if (ancInset) {
+                cx1 += ancInset[3];
+                cy1 += ancInset[0];
+                cx2 -= ancInset[1];
+                cy2 -= ancInset[2];
+              }
+              if (clipX) {
+                x1 = Math.max(x1, cx1);
+                x2 = Math.min(x2, cx2);
+              }
+              if (clipY) {
+                y1 = Math.max(y1, cy1);
+                y2 = Math.min(y2, cy2);
+              }
+              if (x2 - x1 < 1.5 || y2 - y1 < 1.5) {
+                return { hidden: true, clipped: true, visibleRect: [x1, y1, 0, 0] };
+              }
               if (strictContainment) {
                 if (
-                  (clipX && (rect[0] < cr[0] - 1 || rect[0] + rect[2] > cr[0] + cr[2] + 1)) ||
-                  (clipY && (rect[1] < cr[1] - 1 || rect[1] + rect[3] > cr[1] + cr[3] + 1))
+                  (clipX && (rect[0] < cx1 - 1 || rect[0] + rect[2] > cx2 + 1)) ||
+                  (clipY && (rect[1] < cy1 - 1 || rect[1] + rect[3] > cy2 + 1))
                 ) {
                   clipped = true;
                 }
-              } else if (visW * visH < rectArea(rect) * 0.92) {
-                clipped = true;
               }
             }
           }
@@ -404,8 +477,19 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
       if (!seeking && (cPos === 'absolute' || cPos === 'fixed')) seeking = cPos;
       cur = parentOf(cur);
     }
-    return { hidden: false, clipped };
+    const visW = Math.max(0, x2 - x1);
+    const visH = Math.max(0, y2 - y1);
+    if (!strictContainment && origArea > 0 && visW * visH < origArea * 0.92) clipped = true;
+    return { hidden: false, clipped, visibleRect: [x1, y1, visW, visH] };
   };
+  const checkAncestorOverflowClip = (
+    ni: number,
+    rect: Rect,
+    pos: string,
+    clipScrollable: boolean,
+    strictContainment = false,
+  ): { hidden: boolean; clipped: boolean; visibleRect: Rect } =>
+    computePaintClipRect(ni, rect, pos, clipScrollable, strictContainment);
 
   // Compte rapide des liens <a> enfants directs/proches d'un bloc éditorial + détection petite icône SVG chevron à droite (zéro-ARIA)
   const countChildLinks = (ni: number): number => {
@@ -451,6 +535,7 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
     isInsideBreadcrumb,
     establishesFixedBlock,
     clipsToBox,
+    computePaintClipRect,
     checkAncestorOverflowClip,
     countChildLinks,
     hasRightSmallIconChild,

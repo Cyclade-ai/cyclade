@@ -83,6 +83,10 @@ export function evaluateReplayControlGuard(
   return { guard, guardLabel };
 }
 
+/** Persistent corner cookie/privacy re-open launchers (e.g. Axeptio/Didomi/OneTrust floating icon `@199`) — NEVER obstacle dismissals! */
+const COOKIE_REOPEN_WIDGET_LABEL_RE =
+  /\b(?:cookie\s*(?:preferences?|settings?|options?|choices?|policy|manager)|g[eé]rer\s+(?:les?\s+|mes\s+)?cookies?|param[eè]tr(?:er|es?)\s+(?:les?\s+|mes\s+)?cookies?|pr[eé]f[eé]rences?\s+(?:de\s+|des\s+)?cookies?|privacy\s*(?:settings?|preferences?|choices?)|consent\s*(?:settings?|preferences?)|gestion\s+(?:des?\s+)?cookies?|axeptio|didomi|onetrust|cookiebot|tarteaucitron|cookies?)\b/i;
+
 /**
  * Privacy-respecting, Commit-Gate-safe obstacle/CMP dismiss target finder.
  * Works on both `zPlane >= 1` modals AND non-scrim fixed consent banners; returns `null` cleanly when no obstacle exists.
@@ -92,24 +96,55 @@ export function findObstacleDismissNode(
   prefer: 'reject' | 'close',
   hintAnchor?: SemanticAnchor,
 ): CycladeNode | null {
-  const hasConsentCopy = world.nodes.some(
-    (nd) =>
-      !nd.atom.occluded &&
-      (isInOverlay(nd) || nd.atom.fixedOrSticky || nd.region8 === 'BOTTOM_BAR') &&
-      CONSENT_CONTEXT_RE.test(nd.atom.texte || ''),
+  // Compute consent-banner copy strictly on real visible overlay / fixed banner copy (never ordinary footer links
+  // or 1-word floating cookie-settings widgets).
+  const hasConsentCopy = world.nodes.some((nd) => {
+    const a = nd.atom;
+    if (a.occluded || a.opticallyInvisible || a.scrollClippedOut || !a.inViewport) return false;
+    if (!(isInOverlay(nd) || a.fixedOrSticky)) return false;
+    const txt = (a.texte || '').trim();
+    if (!txt || !CONSENT_CONTEXT_RE.test(txt)) return false;
+    // A real consent banner has explanatory copy (>= 28 chars) or sits inside a genuine blocking overlay.
+    return Boolean(world.blockingOverlay) || (txt.length >= 28 && !nd.interactive);
+  });
+
+  const isFloatingCookieReopenWidget = (nd: CycladeNode, lbl: string): boolean => {
+    if (world.blockingOverlay) return false;
+    const a = nd.atom;
+    const isReject = OVERLAY_REJECT_RE.test(lbl);
+    const isClose = OVERLAY_CLOSE_RE.test(lbl);
+    // Explicit cookie preferences/settings launcher outside a blocking modal (never a reject/close button).
+    if (!isReject && !isClose && lbl && COOKIE_REOPEN_WIDGET_LABEL_RE.test(lbl)) return true;
+    // Small floating `<= 64x64` corner badge (e.g. Axeptio/Didomi/OneTrust reopen button) outside a blocking modal:
+    // only allow when a genuine visible consent banner is open AND the button is an explicit reject/close glyph.
+    if (a.fixedOrSticky && a.vpRect[2] <= 64 && a.vpRect[3] <= 64) {
+      if (!hasConsentCopy || (!isClose && !isReject)) return true;
+    }
+    return false;
+  };
+
+  const isEligibleDismissCandidate = (nd: CycladeNode | undefined): nd is CycladeNode => {
+    if (!nd) return false;
+    const a = nd.atom;
+    if (a.occluded || a.opticallyInvisible || a.scrollClippedOut || !a.inViewport || !nd.interactive) return false;
+    if (nd.causal8 === 'OPEN_OVERLAY') return false;
+    const lbl = (world.labelOf(nd.idx) || a.texte || '').trim();
+    if (isFloatingCookieReopenWidget(nd, lbl)) return false;
+    if (evaluateEffectiveCommitGuard(world, nd).requiresConfirmation) return false;
+    return true;
+  };
+
+  const hasVisibleObstacleExit = world.nodes.some(
+    (nd) => nd.role40 === 'OBSTACLE_EXIT' && isEligibleDismissCandidate(nd),
   );
-  const hasObstacleSurface = Boolean(
-    world.blockingOverlay ||
-      hasConsentCopy ||
-      world.nodes.some((nd) => !nd.atom.occluded && nd.role40 === 'OBSTACLE_EXIT'),
-  );
+  const hasObstacleSurface = Boolean(world.blockingOverlay || hasConsentCopy || hasVisibleObstacleExit);
   if (!hasObstacleSurface) return null;
 
   if (hintAnchor) {
     const r = resolveSemanticAnchor(hintAnchor, world, { minScore: 0.72, minMargin: 0.08 });
     if (r.resolved && r.nodeIdx >= 0) {
       const nd = world.nodes[r.nodeIdx];
-      if (nd && !nd.atom.occluded && !evaluateEffectiveCommitGuard(world, nd).requiresConfirmation) {
+      if (isEligibleDismissCandidate(nd)) {
         return nd;
       }
     }
@@ -118,11 +153,10 @@ export function findObstacleDismissNode(
   let bestNode: CycladeNode | null = null;
   let bestScore = -1;
   for (const nd of world.nodes) {
+    if (!isEligibleDismissCandidate(nd)) continue;
     const a = nd.atom;
-    if (a.occluded || a.opticallyInvisible || !nd.interactive) continue;
     const onOverlayOrBanner = isInOverlay(nd) || (hasConsentCopy && (a.fixedOrSticky || nd.region8 === 'BOTTOM_BAR'));
     if (!onOverlayOrBanner) continue;
-    if (evaluateEffectiveCommitGuard(world, nd).requiresConfirmation) continue;
 
     const lbl = (world.labelOf(nd.idx) || a.texte || '').trim();
     const isReject = OVERLAY_REJECT_RE.test(lbl);

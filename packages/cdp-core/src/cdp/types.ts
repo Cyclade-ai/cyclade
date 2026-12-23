@@ -104,6 +104,7 @@ export interface CdpSessionEventMap {
 
 export interface NetEntry {
   requestId: string;
+  frameId?: string;
   method: string;
   url: string;
   resourceType: string;
@@ -125,7 +126,51 @@ export interface ConsoleEntry {
   line?: number;
 }
 
+export const CHROME_PDF_VIEWER_EXT_PREFIX = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai';
+
+const DOWNLOAD_FILENAME_UNSAFE_RE =
+  /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\p{Cc}\p{Cf}\p{Zl}\p{Zp}#"'<>|:*?]|(?:\uDB40[\uDC00-\uDC7F])/gu;
+
+/**
+ * Sanitizes an untrusted server-supplied download filename against path traversal and Anti-IPI
+ * prompt-injection (strips directories, control/BiDi/zero-width/tag-block chars and `#`, forbids
+ * `.`/`..`, and caps length at 80 characters while preserving a short extension).
+ */
+export function sanitizeDownloadFilename(raw: string, fallback = 'download'): string {
+  const cleanFallback =
+    String(fallback || 'download')
+      .replace(/\\/g, '/')
+      .split('/')
+      .pop()
+      ?.replace(DOWNLOAD_FILENAME_UNSAFE_RE, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^\.+/, '')
+      .slice(0, 80) || 'download';
+  const base = String(raw || '').replace(/\\/g, '/').split('/').pop() || '';
+  let safe = base
+    .normalize('NFC')
+    .replace(DOWNLOAD_FILENAME_UNSAFE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '')
+    .trim();
+  if (!safe || safe === '.' || safe === '..') return cleanFallback;
+  if (safe.length > 80) {
+    const dot = safe.lastIndexOf('.');
+    if (dot > 0 && safe.length - dot <= 12) {
+      const ext = safe.slice(dot);
+      safe = `${safe.slice(0, Math.max(1, 80 - ext.length)).trimEnd()}${ext}`;
+    } else {
+      safe = safe.slice(0, 80).trimEnd();
+    }
+  }
+  return !safe || safe === '.' || safe === '..' ? cleanFallback : safe;
+}
+
 export interface DownloadRecord {
+  guid?: string;
   filename: string;
   path: string;
   bytes: number;
@@ -298,6 +343,10 @@ export interface CdpHost {
   readonly pendingStorageOrigins: Map<string, StorageOriginState>;
   storageHydrationScriptId: string | null;
   lastMainDocStatus: number | null;
+  lastMainDocError: string | null;
+  mainFrameMimeType: string;
+  readonly childFrameMimes: Map<string, string>;
+  readonly pdfViewerOopifSessions: Set<string>;
   navEpoch: number;
   hardNavEpoch: number;
   lastUrl: string;

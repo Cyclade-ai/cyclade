@@ -1,7 +1,7 @@
 import { hasExplicitWriteIntent } from '@cyclade/shared-types';
 import type { CycladeNode, CycladeWorld } from '../brain/world-types';
 import { isResourceCommand } from '../hands/resource-commands';
-import { controlGroups, defaultSubmitterIds } from '../retina/control-identity';
+import { controlGroups, defaultSubmitterIds, guardNameHints, labelTargetIds } from '../retina/control-identity';
 import { normalizePunctuation, sanitizePerceptualText } from '../retina/physics-types';
 
 /** Additional confirmation requests, scoped to a top-level HTTP(S) origin. */
@@ -98,6 +98,35 @@ export function defaultSubmitter(world: CycladeWorld, field: CycladeNode): Cycla
   return index.get(address(field, id));
 }
 
+/** Resolves the native button/submitter activated by a `<label for>` or wrapping `<label>` in the same frame/session. */
+export function resolveLabelActionTarget(world: CycladeWorld, node: CycladeNode | null | undefined): CycladeNode | undefined {
+  if (!node) return undefined;
+  const a = node.atom;
+  const targetBid = labelTargetIds.get(a);
+  if (targetBid) {
+    const byBid = world.nodes.find(
+      (n) =>
+        n !== node &&
+        n.atom.backendId === targetBid &&
+        n.atom.frameId === a.frameId &&
+        n.atom.frameSessionId === a.frameSessionId,
+    );
+    if (byBid) return byBid;
+  }
+  if (a.tag === 'LABEL' && a.forAttr) {
+    const byFor = world.nodes.find(
+      (n) =>
+        n !== node &&
+        n.atom.domId === a.forAttr &&
+        n.atom.frameId === a.frameId &&
+        n.atom.frameSessionId === a.frameSessionId &&
+        (n.atom.isNativeButton || n.atom.isSubmitButton || n.atom.tag === 'BUTTON'),
+    );
+    if (byFor) return byFor;
+  }
+  return undefined;
+}
+
 function resourceAction({ atom: a }: CycladeNode, text: string): boolean {
   // A file manager can use the same label to open a confirmation and
   // to accept it. Only the latter needs this additional dialog check.
@@ -109,16 +138,45 @@ function resourceAction({ atom: a }: CycladeNode, text: string): boolean {
   );
 }
 
-export function needsResourceReview(node: CycladeNode): boolean {
-  const a = node.atom;
-  return (
-    (a.isNativeButton || a.roleAttr === 'button') &&
-    a.inViewport &&
-    !a.occluded &&
-    !a.opticallyInvisible &&
-    !a.ariaLabelOnly &&
-    resourceAction(node, a.texte)
+function isClickableActionControl(a: CycladeNode['atom']): boolean {
+  const isTextOrFormInput =
+    (a.isNativeInput && !/^(?:submit|button|image|reset)$/i.test(a.inputType)) ||
+    a.tag === 'TEXTAREA' ||
+    a.isNativeSelect ||
+    a.isNativeCheckRadio ||
+    a.isEditable;
+  if (isTextOrFormInput) return false;
+  return Boolean(
+    a.isNativeButton ||
+      a.isNativeLink ||
+      a.isSubmitButton ||
+      a.tag === 'BUTTON' ||
+      a.roleAttr === 'button' ||
+      a.roleAttr === 'link' ||
+      (a.tag === 'INPUT' && /^(?:button|submit|image)$/i.test(a.inputType)) ||
+      a.isClickable ||
+      a.cursorPointer ||
+      a.hasListener,
   );
+}
+
+function matchedResourceKey(node: CycladeNode): string | undefined {
+  const a = node.atom;
+  if (!a.inViewport || a.occluded || a.opticallyInvisible) return undefined;
+  const isResourceEligible =
+    a.isNativeButton ||
+    a.roleAttr === 'button' ||
+    (isClickableActionControl(a) && !a.isNativeLink);
+  if (!isResourceEligible) return undefined;
+  if (!a.ariaLabelOnly && a.texte && resourceAction(node, a.texte)) return key(a.texte);
+  for (const hint of guardNameHints.get(a) ?? []) {
+    if (resourceAction(node, hint)) return key(hint);
+  }
+  return undefined;
+}
+
+export function needsResourceReview(node: CycladeNode): boolean {
+  return matchedResourceKey(node) !== undefined;
 }
 
 export function compileActionReviews(input: readonly ActionReview[]): (world: CycladeWorld) => void {
@@ -146,22 +204,19 @@ export function compileActionReviews(input: readonly ActionReview[]): (world: Cy
     active.set(world, labels);
     for (const node of world.nodes) {
       const a = node.atom;
-      if (
-        !(
-          a.isNativeButton ||
-          a.isNativeLink ||
-          a.isSubmitButton ||
-          a.tag === 'BUTTON' ||
-          a.roleAttr === 'button' ||
-          a.roleAttr === 'link' ||
-          (a.tag === 'INPUT' && a.inputType === 'button')
-        )
-      ) {
+      if (!isClickableActionControl(a)) continue;
+      const visibleLabel = key(world.labelOf(node.idx));
+      if (visibleLabel && labels.has(visibleLabel)) {
+        matches.set(node, visibleLabel);
         continue;
       }
-      const label = key(world.labelOf(node.idx));
-      if (!labels.has(label)) continue;
-      matches.set(node, label);
+      for (const hint of guardNameHints.get(a) ?? []) {
+        const hk = key(hint);
+        if (hk && labels.has(hk)) {
+          matches.set(node, hk);
+          break;
+        }
+      }
     }
   };
 }
@@ -190,31 +245,64 @@ export function reviewChanged(
   enter: boolean,
   text: string,
   isCommitLabel?: (label: string) => boolean,
+  liveHints: readonly string[] = [],
 ): boolean {
-  const target = node && enter ? (defaultSubmitter(world, node) ?? node) : node;
-  const now = key(text);
-  // Recheck both directions. An ordinary button can acquire a command
+  const baseTarget = node && enter ? (defaultSubmitter(world, node) ?? node) : node;
+  const labelTarget = !enter ? resolveLabelActionTarget(world, baseTarget) : undefined;
+  const target = labelTarget ?? baseTarget;
+  const nowCandidates = [text, ...liveHints].filter((s) => typeof s === 'string' && s.trim().length > 0);
+  const nowKeys = new Set(nowCandidates.map(key).filter(Boolean));
+  const beforeKeys = new Set<string>();
+  const collectBefore = (n: CycladeNode | null | undefined) => {
+    if (!n) return;
+    const lbl = key(world.labelOf(n.idx));
+    if (lbl) beforeKeys.add(lbl);
+    const txt = key(n.atom.texte);
+    if (txt) beforeKeys.add(txt);
+    for (const h of guardNameHints.get(n.atom) ?? []) {
+      const hk = key(h);
+      if (hk) beforeKeys.add(hk);
+    }
+  };
+  collectBefore(baseTarget);
+  if (labelTarget) collectBefore(labelTarget);
+
+  // Recheck both directions. An ordinary button (or icon-only button) can acquire a command
   // after hover, and an approved command can change into another operation.
-  if (target && needsResourceReview(target)) {
-    if (key(target.atom.texte) !== now) return true;
+  const prevResourceKey =
+    (target ? matchedResourceKey(target) : undefined) ??
+    (labelTarget && baseTarget ? matchedResourceKey(baseTarget) : undefined);
+  if (prevResourceKey !== undefined) {
+    if (!nowKeys.has(prevResourceKey)) return true;
+    for (const cand of nowCandidates) {
+      const ck = key(cand);
+      if (ck !== prevResourceKey && (target ? resourceAction(target, cand) : isResourceCommand(cand))) return true;
+    }
   } else if (
-    (target?.atom.isNativeButton ||
-      target?.atom.roleAttr === 'button' ||
-      (enter && node?.atom.isNativeInput)) &&
-    (target ? resourceAction(target, text) : isResourceCommand(text))
+    (target && (target.atom.isNativeButton || target.atom.roleAttr === 'button' || isClickableActionControl(target.atom))) ||
+    (enter && node?.atom.isNativeInput)
   ) {
-    return true;
+    for (const cand of nowCandidates) {
+      if (target ? resourceAction(target, cand) : isResourceCommand(cand)) return true;
+    }
   }
-  // Guard against hover-swap TOCTOU ("Preview" -> "Pay $500 Now", or "Pay $5" -> "Pay $500")
-  // even when no host `reviewActions` list is configured, without ever rejecting unchanged
-  // confirmed commit clicks (`now === beforeLabel || now === beforeAtom`).
-  if (now && (hasExplicitWriteIntent(text) || Boolean(isCommitLabel?.(text)))) {
-    const beforeLabel = target ? key(world.labelOf(target.idx)) : '';
-    const beforeAtom = target ? key(target.atom.texte) : '';
-    if (now !== beforeLabel && now !== beforeAtom) return true;
+  // Guard against hover-swap TOCTOU ("Preview" -> "Pay $500 Now", "Pay $5" -> "Pay $500",
+  // or `onmouseenter="this.setAttribute('aria-label','Delete account')"`) even when no host
+  // `reviewActions` list is configured, without ever rejecting unchanged confirmed commit clicks.
+  for (const cand of nowCandidates) {
+    const ck = key(cand);
+    if (ck && (hasExplicitWriteIntent(cand) || Boolean(isCommitLabel?.(cand)))) {
+      if (!beforeKeys.has(ck)) return true;
+    }
   }
   const labels = active.get(world);
   if (!labels) return false;
-  const before = target ? matches.get(target) : undefined;
-  return before !== undefined ? now !== before : labels.has(now);
+  const before =
+    (target ? matches.get(target) : undefined) ??
+    (labelTarget && baseTarget ? matches.get(baseTarget) : undefined);
+  if (before !== undefined) return !nowKeys.has(before);
+  for (const ck of nowKeys) {
+    if (labels.has(ck)) return true;
+  }
+  return false;
 }

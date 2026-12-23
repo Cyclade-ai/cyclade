@@ -1,7 +1,7 @@
 import type { CausalGuardVerdict } from '../brain/cyclade1-types';
 import { availableEnabler } from '../brain/node-predicates';
 import type { CycladeNode, CycladeWorld } from '../brain/world-types';
-import { defaultSubmitter, needsActionReview, needsResourceReview } from './action-reviews';
+import { defaultSubmitter, needsActionReview, needsResourceReview, resolveLabelActionTarget } from './action-reviews';
 import { needsDialogReview } from '../hands/dialog-review';
 import { sensitiveEnter, sensitiveSubmissions } from '../retina/control-identity';
 import {
@@ -22,7 +22,11 @@ import {
   isTransactionalContext,
   resolveProbeFormInfo,
 } from './tier2-context-scope';
-import { evaluateTier3Escalation, evaluateTier3FormWizardCalibration } from './tier3-neural-stakes';
+import {
+  evaluateFormSubmitNeuralEscalation,
+  evaluateTier3Escalation,
+  evaluateTier3FormWizardCalibration,
+} from './tier3-neural-stakes';
 import {
   evaluateStorefrontEntryLinkExemption,
   evaluateTier4ReversibleExemptions,
@@ -57,7 +61,7 @@ function buildEvalContext(world: CycladeWorld, node: CycladeNode): CommitEvalCon
     (CONTEXTUAL_COMMIT_RE.test(foldedLabel) ||
       (foldedLabelGlyph !== foldedLabel && CONTEXTUAL_COMMIT_RE.test(foldedLabelGlyph)));
   const hasCrossOriginVisibleInput = world.nodes.some(
-    (n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.atom.frameOrigin === 'cross-origin' && n.atom.isNativeInput,
+    (n) => !n.atom.occluded && !n.atom.opticallyInvisible && !n.atom.scrollClippedOut && n.atom.frameOrigin === 'cross-origin' && n.atom.isNativeInput,
   );
   return {
     world,
@@ -103,13 +107,18 @@ export function evaluateControlGuard(world: CycladeWorld, node: CycladeNode): Ca
   }
   const t4 = evaluateTier4ReversibleExemptions(ctx);
   if (t4) return t4;
+  const t3FormNeural = evaluateFormSubmitNeuralEscalation(ctx);
+  if (t3FormNeural) {
+    const t4After = evaluateTier4ReversibleExemptions({ ...ctx, verdict: t3FormNeural });
+    if (t4After) return t4After;
+    return t3FormNeural;
+  }
   const t3Cal = evaluateTier3FormWizardCalibration(ctx);
   if (t3Cal) return t3Cal;
   return ctx.verdict;
 }
 
-/** Évalue le Commit Gate matériel de `Cyclade-1` (pipeline monotone 5 tiers + dialog/resource review). */
-export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeNode): CausalGuardVerdict {
+function evaluateEffectiveControlOwnGuard(world: CycladeWorld, node: CycladeNode): CausalGuardVerdict {
   const guard = evaluateControlGuard(world, node);
   if (
     !guard.isDisabled &&
@@ -128,6 +137,20 @@ export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeN
     return { ...guard, requiresConfirmation: true, reason: 'COMMIT_GATE(RESOURCE_ACTION)' };
   }
   return guard;
+}
+
+/** Évalue le Commit Gate matériel de `Cyclade-1` (pipeline monotone 5 tiers + dialog/resource review + `<label for>` propagation). */
+export function evaluateEffectiveCommitGuard(world: CycladeWorld, node: CycladeNode): CausalGuardVerdict {
+  const own = evaluateEffectiveControlOwnGuard(world, node);
+  if (own.requiresConfirmation || own.isDisabled) return own;
+  const labelTarget = resolveLabelActionTarget(world, node);
+  if (labelTarget && !labelTarget.atom.disabled) {
+    const targetGuard = evaluateEffectiveControlOwnGuard(world, labelTarget);
+    if (targetGuard.requiresConfirmation) {
+      return { ...own, requiresConfirmation: true, reason: targetGuard.reason };
+    }
+  }
+  return own;
 }
 
 /** Only explicit DOM search semantics (`type="search"` / `role="searchbox"`), never model `SEARCH_INPUT` predictions. */
@@ -158,7 +181,7 @@ export function evaluateFormSubmitCommitGuard(
 ): FormSubmitGuardHit | null {
   const focusNode =
     activeNode ??
-    world.nodes.find((n) => !n.atom.occluded && !n.atom.opticallyInvisible && n.state12.focused >= 0.55) ??
+    world.nodes.find((n) => !n.atom.occluded && !n.atom.opticallyInvisible && !n.atom.scrollClippedOut && n.state12.focused >= 0.55) ??
     null;
 
   const focusForm = focusNode
@@ -176,12 +199,15 @@ export function evaluateFormSubmitCommitGuard(
       };
     }
     const target = defaultSubmitter(world, focusNode);
-    if (target && (needsActionReview(target) || needsDialogReview(world, target) || needsResourceReview(target))) {
-      return {
-        verdict: evaluateEffectiveCommitGuard(world, target),
-        targetNode: target,
-        label: world.labelOf(target.idx) || '@' + target.idx,
-      };
+    if (target) {
+      const targetVerdict = evaluateEffectiveCommitGuard(world, target);
+      if (targetVerdict.requiresConfirmation) {
+        return {
+          verdict: targetVerdict,
+          targetNode: target,
+          label: world.labelOf(target.idx) || '@' + target.idx,
+        };
+      }
     }
     const isInputCtrl =
       (fa.isNativeInput && !/^(?:submit|button|reset|image)$/i.test(fa.inputType)) ||
@@ -196,14 +222,13 @@ export function evaluateFormSubmitCommitGuard(
       return null;
     }
     // Ne jamais bloquer Entrée dans un champ de recherche (y compris barre de recherche en en-tête d'une page checkout/don) —
-    // mais si le champ n'est reconnu comme recherche que par heuristique textuelle et partage exactement le même `<form>`
+    // mais si le champ (même `<input type="search">` / `role="searchbox"`) partage exactement le même `<form>`
     // qu'un bouton de soumission protégé par le Commit Gate, la propriété du formulaire prime !
     if (isSearchControl(world, focusNode)) {
       const sharesGuardedSubmitForm =
-        !isExplicitSearchControl(focusNode) &&
         Boolean(focusForm.formKey) &&
         world.nodes.some((cand) => {
-          if (cand.idx === focusNode.idx || cand.atom.occluded || cand.atom.opticallyInvisible || cand.atom.disabled) {
+          if (cand.idx === focusNode.idx || cand.atom.occluded || cand.atom.opticallyInvisible || cand.atom.scrollClippedOut || cand.atom.disabled) {
             return false;
           }
           const candForm = resolveProbeFormInfo(world, cand);
@@ -229,6 +254,7 @@ export function evaluateFormSubmitCommitGuard(
       (n) =>
         !n.atom.occluded &&
         !n.atom.opticallyInvisible &&
+        !n.atom.scrollClippedOut &&
         n.atom.zPlane === activeZ &&
         ((n.atom.isNativeInput && !/^(?:submit|button|reset|image|hidden)$/i.test(n.atom.inputType)) ||
           n.atom.tag === 'TEXTAREA') &&
@@ -241,7 +267,7 @@ export function evaluateFormSubmitCommitGuard(
 
   for (const cand of world.nodes) {
     const ca = cand.atom;
-    if (ca.occluded || ca.opticallyInvisible || ca.disabled) continue;
+    if (ca.occluded || ca.opticallyInvisible || ca.scrollClippedOut || ca.disabled) continue;
     if (focusNode && cand.idx === focusNode.idx) continue;
 
     const candForm = resolveProbeFormInfo(world, cand);

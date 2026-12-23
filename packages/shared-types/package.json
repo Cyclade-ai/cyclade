@@ -1,6 +1,6 @@
 {
   "name": "@cyclade/shared-types",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "license": "Apache-2.0",
   "description": "Shared TypeScript contracts, visual DOM types & commit-risk helpers for the Cyclade AI browser engine",
   "author": "Cyclade <contact@cyclade.ai> (https://cyclade.ai)",

@@ -103,6 +103,9 @@ export const hiddenInputValues = atomFlagView('hiddenInputValues');
 export const sensitiveSubmissions = atomFieldView('sensitiveSubmission');
 export const sensitiveEnter = atomFieldView('sensitiveEnter');
 export const defaultSubmitterIds = atomFieldView('defaultSubmitterId');
+export const guardNameHints = atomFieldView('guardNameHints');
+export const labelTargetIds = atomFieldView('labelTargetBackendId');
+export const paintClipVpRects = atomFieldView('paintClipVpRect');
 
 // A missing atom is not evidence that a control was hidden. Keep only the
 // backend ID and a fixed kind code, for the lifetime of the captured frame.

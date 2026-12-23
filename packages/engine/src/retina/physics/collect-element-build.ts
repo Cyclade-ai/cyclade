@@ -30,6 +30,7 @@ import {
   rectContains,
 } from "./css-optics";
 import type { DocFullState } from "./doc-helpers";
+import { collectElementGuardHints } from "./guard-hints";
 import { resolveTableCellText } from "./inline-table-cell";
 import type { RawOptics } from "./raw-types";
 
@@ -55,6 +56,8 @@ export interface CollectPreResult {
   fixedRootId: number;
   docRect: Rect;
   frameClipped: boolean;
+  scrollClippedOut: boolean;
+  paintClipVpRect?: Rect;
   fixedOrSticky: boolean;
   globalPo: number;
   vpRect: Rect;
@@ -147,6 +150,8 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
     fixedRootId,
     docRect,
     frameClipped,
+    scrollClippedOut,
+    paintClipVpRect,
     fixedOrSticky,
     globalPo,
     vpRect,
@@ -386,12 +391,10 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       roleAttr === 'menuitemradio' ||
       roleAttr === 'menuitemcheckbox' ||
       roleAttr === 'treeitem';
-    // Blink counts ::marker and ::first-letter as children in a snapshot.
-    // Keep instructions interleaved with inline emphasis in reading order,
-    // even when that pushes a short list item over the leaf limit.
-    const inlineList = tag === 'LI' && directTxt.length >= 12 && childCounts[ni] > 3 && childCounts[ni] <= 16 &&
-      childrenByParent[ni]?.every(k => /^(?:SPAN|STRONG|EM|B|I|MARK|::MARKER|::FIRST-LETTER)$/.test(tagOf(k)));
-    const isEditorialTag = PROSE_BLOCK_TAGS.has(tag) || EDITORIAL_HEADING_TAGS.has(tag) || inlineList;
+    // Inline-rich `<li>` items (`childCount > 3`) are handled strictly by `resolveTableCellText`
+    // (with interactive-widget exclusion, `display:contents` flattening, `::first-letter` delegation,
+    // and zero-slack overflow containment), so rejected `<li>` items never fall back into `subtreeText`.
+    const isEditorialTag = PROSE_BLOCK_TAGS.has(tag) || EDITORIAL_HEADING_TAGS.has(tag);
     const rawLayoutTxt = selfHideReason ? '' : (niLayoutText[ni] || '');
     const sanLayout = sanitizePerceptualText(rawLayoutTxt);
     if (sanLayout.stripped) recordUnicodeStrip(docKey, ni);
@@ -522,6 +525,14 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
 
     // Détection fine des sous-types physiques (lien-texte dans prose vs nav, dropdown vs bouton, bascule, onglet, lien-image pur)
     const lblComb = (text || nameHint).trim();
+
+    // Collect strictly internal accessible names for Commit Gate escalation & TOCTOU verification
+    // BEFORE any Anti-IPI prose stripping (`isAriaProseAbuse`/`isTinyImgAltAbuse`) or glyph wipes.
+    // NEVER exposed into `atom.texte`, `world.labelOf()`, `Cyclade-1D`, model tokens, or error text.
+    const rawGuardHints =
+      isClickable || INTERACTIVE_TAGS.has(tag) || isInteractiveRole
+        ? collectElementGuardHints(d, ni, tag, inputType, attrs, selfHideReason)
+        : undefined;
     const isTab = roleAttr === 'tab' || (attrs['aria-selected'] !== undefined && tag !== 'SELECT' && tag !== 'OPTION' && roleAttr !== 'option');
 
     const isBtnLike = tag === 'BUTTON' || roleAttr === 'button' || (tag === 'A' && roleAttr === 'button');
@@ -625,7 +636,7 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       : 0;
     const isMainContent = isInsideMainContent(ni);
     const isBreadcrumb = tag === 'A' && isInsideBreadcrumb(ni);
-    const isInlineRichList = inlineList || (tag === 'LI' && tableCellText.handled && tableCellText.text.length > 0);
+    const isInlineRichList = tag === 'LI' && tableCellText.handled && tableCellText.text.length > 0;
     const isProseBlock =
       !isInteractiveTag &&
       !isDropdown &&
@@ -723,6 +734,7 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       roleAttr,
       text: text.slice(0, 2400),
       nameHint,
+      ...(rawGuardHints ? { guardNameHints: rawGuardHints } : {}),
       valeur,
       placeholder,
       href,
@@ -744,6 +756,8 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       isBreadcrumb,
       isMainContent,
       isClipped: frameClipped,
+      ...(scrollClippedOut ? { scrollClippedOut: true } : {}),
+      ...(paintClipVpRect ? { paintClipVpRect } : {}),
       ...(clippedLink ? { clippedLinkBox: clippedLink.clipBox } : {}),
       hasBackdropBlur: /\bblur\(\s*(?:[2-9]|\d{2,})(?:\.\d+)?px\s*\)/i.test(styleAt(ni, 41)) ? true : undefined,
       clickPoint,

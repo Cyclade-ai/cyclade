@@ -31,7 +31,7 @@ import {
 
 const VALID_WEBMCP_REGIONS_LIST = [...VALID_WEBMCP_REGIONS].join(', ');
 const VALID_ANCHOR_MATCH_MODES = new Set(['semantic', 'dynamic_option', 'dynamic_text']);
-const VALID_EXTRACT_ATTRS = new Set(['text', 'href', 'value', 'entity']);
+const VALID_EXTRACT_ATTRS = new Set(['text', 'href', 'value', 'entity', 'card']);
 
 export function webMcpPatchTarget(
   doc: WebMcpSiteDocument,
@@ -247,7 +247,7 @@ function validateExtractSource(src: unknown, trail: string, errors: string[]): v
     }
   }
   if (s.extract !== undefined && (typeof s.extract !== 'string' || !VALID_EXTRACT_ATTRS.has(s.extract))) {
-    errors.push(`${trail}.extract: invalid attribute "${String(s.extract)}" (expected "text", "href", "value", or "entity")`);
+    errors.push(`${trail}.extract: invalid attribute "${String(s.extract)}" (expected "text", "href", "value", "entity", or "card")`);
   }
 }
 

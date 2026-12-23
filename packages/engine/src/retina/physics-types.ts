@@ -70,6 +70,7 @@ export interface PerceptualSecurityStats {
   strippedHiddenNodes: number;
   unicodeStrippedNodes: number;
   pixelAuditedNodes: number;
+  lowOpacityBelowFold?: number;
   reasons: Record<string, number>;
 }
 
@@ -230,6 +231,8 @@ export interface AtomeVisuel {
   isMainContent?: boolean;
   /** Partiellement rogné par un ancêtre `overflow: hidden/clip/scroll/auto`. */
   isClipped?: boolean;
+  /** Masqué hors de la zone visible d'un ancêtre `overflow: auto|scroll|overlay` ou `clip-path: inset()` (Anti-IPI). */
+  scrollClippedOut?: boolean;
   /** Point de clic exact garanti sur l'encre visible `[cx, cy]` en coordonnées document. */
   clickPoint?: [number, number];
   /** Boîte en coordonnées DOCUMENT (px CSS, indépendant du scroll). */
@@ -331,6 +334,8 @@ export interface BoiteVisuelle {
   tag: string;
   docRect: Rect;
   vpRect: Rect;
+  /** Boîte effectivement peinte dans le viewport après rognage ancêtres `overflow` / `clip-path: inset()`. */
+  paintClipVpRect?: Rect;
   paintOrder: number;
   zPlane: number;
   fixedOrSticky: boolean;
@@ -381,6 +386,10 @@ export interface ChampPhysique {
   atomes: AtomeVisuel[];
   /** Sampling omitted a main-frame table candidate inside the viewport. */
   incompleteVisibleTable?: true;
+  /** Main-frame table IDs whose visible viewport cells were partially omitted by the atom budget. */
+  incompleteVisibleTables?: ReadonlySet<number>;
+  /** Subset of `incompleteVisibleTables` that also lost one or more visible column header cells. */
+  incompleteVisibleTableHeaders?: ReadonlySet<number>;
   /** Enceintes visuelles (Gestalt closure : boîtes, cartes, panneaux, modales). */
   boites: BoiteVisuelle[];
   /** Voile / backdrop détecté devant la page (`rgba(0,0,0,0.4)` couvrant l'écran). */

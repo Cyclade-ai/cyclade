@@ -13,6 +13,7 @@ import {
   type CdpSessionEventMap,
   type CookieParam,
   type DialogHandler,
+  type DialogRecord,
   type DownloadRecord,
   type RouteHandler,
   type RouteMatcher,
@@ -54,7 +55,7 @@ import {
   executeUpload,
   validateClickArgs,
 } from './actuation';
-import { AbortError, CycladeError, SsrfBlockedError } from './errors';
+import { AbortError, CycladeError, NavigationError, SsrfBlockedError } from './errors';
 import type {
   CellExpectation,
   CellQuery,
@@ -242,12 +243,39 @@ export class CycladePage {
     throw blocked;
   }
 
+  private findLatestFailedDocumentError(fallbackUrl: string): { url: string; error: string } {
+    const net = this.cdp.network;
+    const mainFid = this.cdp.getMainFrameId();
+    for (let i = net.length - 1; i >= 0; i--) {
+      const e = net[i];
+      if (
+        e.resourceType === 'document' &&
+        (!mainFid || !e.frameId || e.frameId === mainFid) &&
+        e.error &&
+        e.error !== 'net::ERR_ABORTED'
+      ) {
+        return { url: e.url || fallbackUrl, error: e.error };
+      }
+    }
+    return {
+      url: fallbackUrl,
+      error: this.cdp.lastMainDocError || 'navigation failed (chrome-error page)',
+    };
+  }
+
   private async enforceLandedUrlSafe(actionName: string, prevUrl: string, t0: number): Promise<string> {
     await this.consumeBlockedSsrf(actionName, t0);
     const landedUrlRes = (await this.cdp
       .send('Runtime.evaluate', { expression: 'location.href', returnByValue: true }, 1_000)
       .catch(() => null)) as { result?: { value?: string } } | null;
     const landedUrl = typeof landedUrlRes?.result?.value === 'string' ? landedUrlRes.result.value : '';
+    if (landedUrl && landedUrl.startsWith('chrome-error://')) {
+      const failed = this.findLatestFailedDocumentError(prevUrl || this.cdp.lastUrl || landedUrl);
+      this.guardOriginUrl = '';
+      await this.cdp.send('Page.navigate', { url: 'about:blank' }, 3_000).catch(() => {});
+      this.notifyDone(actionName, t0, false, failed.url);
+      throw new NavigationError(failed.url, failed.error);
+    }
     if (landedUrl && landedUrl !== 'about:blank') {
       try {
         await assertSafeNavigationUrlWithDns(
@@ -515,7 +543,7 @@ export class CycladePage {
   async goto(
     url: string,
     gotoOpts?: GotoOptions,
-  ): Promise<PageActionOutcome & { url: string; httpStatus?: number; botChallenge?: boolean }> {
+  ): Promise<PageActionOutcome & { url: string; httpStatus?: number; botChallenge?: boolean; download?: DownloadRecord }> {
     return this.actionMutex.run(
       async () => (await executeNavigateTo(this.host, url, gotoOpts)).result,
       [this.opts.signal],
@@ -837,8 +865,30 @@ export class CycladePage {
     return this.cdp.waitForDownload(timeoutMs);
   }
 
+  /** Consumes downloads newly started or transitioned in state since the last call. */
+  consumeDownloads(): DownloadRecord[] {
+    const raw = this.cdp.consumeDownloads();
+    if (this.taintedSecrets.size === 0) return raw;
+    return raw.map((rec) => ({
+      ...rec,
+      filename: redactTaintedText(rec.filename, this.taintedSecrets),
+      ...(rec.site ? { site: redactTaintedText(rec.site, this.taintedSecrets) } : {}),
+    }));
+  }
+
   setDialogHandler(handler: 'accept' | 'dismiss' | DialogHandler | null): void {
     this.cdp.setDialogHandler(handler);
+  }
+
+  /** Consumes native JS dialogs observed since the last call (messages redacted for tainted secrets, SDK host use). */
+  consumeDialogs(): DialogRecord[] {
+    const raw = this.cdp.consumeDialogs();
+    if (this.taintedSecrets.size === 0) return raw;
+    return raw.map((rec) => ({
+      ...rec,
+      message: redactTaintedText(rec.message, this.taintedSecrets),
+      ...(rec.promptText !== undefined ? { promptText: redactTaintedText(rec.promptText, this.taintedSecrets) } : {}),
+    }));
   }
 
   console() {
@@ -866,6 +916,7 @@ export class CycladePage {
             cdp: this.cdp,
             lastWorld: this.lastWorld,
             taintedSecrets: this.taintedSecrets,
+            network: this.network,
             trace: this.opts.trace,
             guardPolicy: (a, t, v) => this.guardPolicy(a, t, v),
             enforceCommitGate: (a, l, i, w, v, c, t0, f) => this.enforceCommitGate(a, l, i, w, v, c, t0, f),

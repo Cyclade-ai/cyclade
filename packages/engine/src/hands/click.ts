@@ -117,10 +117,11 @@ export async function performToggle(
   const after = await cdp.readControlContactState(ref);
   const now = after?.checked ?? after?.pressed;
   if (now == null) return { ok: false, checked: cur, method: 'toggle-unverified', previous };
+  const ok = desired === undefined ? now !== previous : now === desired;
   return {
-    ok: desired === undefined ? now !== previous : now === desired,
+    ok,
     checked: now,
-    method: 'toggle-click',
+    method: ok ? 'toggle-click' : 'toggle-unverified',
     previous,
   };
 }

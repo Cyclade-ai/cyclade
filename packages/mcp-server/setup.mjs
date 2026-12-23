@@ -5,7 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { CycladeBrowser, defaultCycladeHomeDir } from '@cyclade/engine';
 import { buildCommandEntry, configureAiClient, getAiClientMatrix } from './auto-config.mjs';
-import { pullCycladeModels, verifyLocalModels } from './model-pull.mjs';
+import {
+  defaultVersionedModelsDir,
+  pullCycladeModels,
+  resolveModelsDirWithLegacyFallback,
+  verifyLocalModels,
+} from './model-pull.mjs';
 
 const manifest = fileURLToPath(new URL('./MODEL_MANIFEST.json', import.meta.url));
 
@@ -79,14 +84,22 @@ export async function setup(args, { cliPath, version, probeChromiumBinary, progr
     if (id && !client) throw new Error('Choose a client from ' + clients.map(c => c.id).join(', ') + '.');
     report.mode = opts['dry-run'] ? 'preview' : 'setup';
     report.offline = Boolean(opts.offline);
-    report.modelsDir = path.join(defaultCycladeHomeDir(), 'models');
-    const onnxPath = path.join(report.modelsDir, 'cyclade-1-int8.onnx');
-    const potionDir = path.join(report.modelsDir, 'potion101_32k');
-    for (const [key, file] of [['CYCLADE1_ONNX_PATH', onnxPath], ['CYCLADE_POTION_DIR', potionDir]]) {
-      if (process.env[key] && path.resolve(process.env[key]) !== file) {
+    const baseModelsDir = path.join(defaultCycladeHomeDir(), 'models');
+    const versionedModelsDir = defaultVersionedModelsDir(baseModelsDir);
+    const allowedOnnxPaths = new Set([
+      path.join(versionedModelsDir, 'cyclade-1-int8.onnx'),
+      path.join(baseModelsDir, 'cyclade-1-int8.onnx'),
+    ]);
+    const allowedPotionDirs = new Set([
+      path.join(versionedModelsDir, 'potion101_32k'),
+      path.join(baseModelsDir, 'potion101_32k'),
+    ]);
+    for (const [key, allowed] of [['CYCLADE1_ONNX_PATH', allowedOnnxPaths], ['CYCLADE_POTION_DIR', allowedPotionDirs]]) {
+      if (process.env[key] && !allowed.has(path.resolve(process.env[key]))) {
         throw new Error('Custom ' + key + ' is set. Use doctor for custom models or unset it for setup.');
       }
     }
+    report.modelsDir = versionedModelsDir;
     report.stage = 'browser';
     const chrome = probeChromiumBinary();
     if (!chrome.path) throw new Error(chrome.error || 'Install Chrome, Edge, Brave or Chromium and retry.');
@@ -108,7 +121,11 @@ export async function setup(args, { cliPath, version, probeChromiumBinary, progr
     report.stage = 'client';
     if (client) configure(false);
     report.stage = 'models';
-    let check = await verifyLocalModels(report.modelsDir, { manifest });
+    const resolved = await resolveModelsDirWithLegacyFallback(baseModelsDir, { manifest });
+    report.modelsDir = resolved.dir;
+    let check = resolved.check;
+    const onnxPath = path.join(report.modelsDir, 'cyclade-1-int8.onnx');
+    const potionDir = path.join(report.modelsDir, 'potion101_32k');
     report.downloaded = 0;
     report.needed = check.files.filter(f => f.mismatch || (f.required && !f.present)).map(f => f.relPath);
     if (!check.ok && opts.offline) throw new Error('Missing or damaged files. Run setup online to verify and repair ' + report.needed.join(', '));

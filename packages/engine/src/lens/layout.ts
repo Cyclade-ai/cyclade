@@ -890,6 +890,11 @@ function detectVerticalRailRiver(
             const nd = world.nodes[it.id];
             return nd.region8 === targetRegion && nd.regionConf >= 0.52;
           }).length;
+          const railMainStageVotes = railSide.filter(
+            (it) => world.nodes[it.id].region8 === 'MAIN_STAGE',
+          ).length;
+          const modelVetoesRightRail =
+            side === 'right' && railModelVotes === 0 && railMainStageVotes >= railSide.length * 0.70;
 
           const clusterDistinctYs = (arr: typeof xIvs): number[] => {
             const cys = arr.map((it) => (it.y0 + it.y1) * 0.5).sort((a, b) => a - b);
@@ -955,6 +960,7 @@ function detectVerticalRailRiver(
           const isMainDataSplit =
             cutsSharedContainerBox ||
             isRowLockedTableColumn ||
+            modelVetoesRightRail ||
             (railTabularCount >= railSide.length * 0.25 && railModelVotes < railSide.length * 0.15);
           if (isMainDataSplit) {
             vetoedRailSplits.push({ x0: maxEnd, x1: cur.x0, startY });

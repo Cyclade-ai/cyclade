@@ -20,6 +20,107 @@ export interface CycladeExprEvalOptions {
 
 const FORBIDDEN_PROP = FORBIDDEN_EXPR_PROTO_KEYS;
 
+const EU_CURRENCY_RE = /^(?:€|EUR|CHF|kr|z[lł]|PLN|SEK|NOK|DKK|CZK|HUF|RON)$/i;
+const ANG_CURRENCY_RE = /^(?:\$|US\$|CA\$|AU\$|£|¥|USD|GBP|JPY|CAD|AUD)$/i;
+const CURRENCY_TOKEN = '(?:€|£|¥|US\\$|CA\\$|AU\\$|\\$|EUR|USD|GBP|JPY|CAD|AUD|CHF|PLN|SEK|NOK|DKK|CZK|HUF|RON|z[lł]|kr)';
+const UNIT_DENOM = '(?:\\/\\s*(?:L|l|kg|g|mg|kWh|kwh|m2|m²|m|cm|mm|unit[eé]?|pcs?|h|hr|jour|day|mois|month|an|year|mo|wk))';
+const STRICT_LOCALIZED_NUMBER_RE = new RegExp(
+  `^(?:` +
+    `(?:(?<sign1>[-+\\u2212])\\s*)?(?<curPre>${CURRENCY_TOKEN})\\s*(?:(?<sign2>[-+\\u2212])\\s*)?` +
+    `|(?<sign0>[-+\\u2212])\\s*` +
+    `|` +
+  `)` +
+  `(?<num>\\d+(?:[\\s.,]\\d+)*)` +
+  `(?:` +
+    `\\s*(?<curPost>${CURRENCY_TOKEN})(?:\\s*(?<denom1>${UNIT_DENOM})|\\s+(?:TTC|HT))?` +
+    `|\\s*(?<pct>%)` +
+    `|\\s*(?<denom2>${UNIT_DENOM})` +
+    `|` +
+  `)$`,
+  'i',
+);
+
+/**
+ * Strictly anchored localized number & currency parser shared by `CycladeExpr` and `.webmcp` extraction.
+ *
+ * Rejects non-numbers (`null`, `undefined`, booleans, `""`), ISO dates (`"2026-12-22"`), ranges (`"10-20 €"`),
+ * reference codes (`"Ref. 011"`), multi-number strings (`"0,50 g 3.00 €"`), and version strings (`"1.2.3"`).
+ *
+ * Deterministic single-separator 3-digit rule:
+ * - `.` = thousands ONLY when integer part starts with `[1-9]` (1–3 digits) + European currency (`€|EUR|CHF|kr|zł`)
+ *   WITHOUT a unit denominator (`/L|/kg|/g|/kWh|/m|/unit`) → `"1.200 €"` = `1200`, `"1.899 €/L"` = `1.899`, `"1.250"` = `1.25`, `"0.500 €"` = `0.5`.
+ * - `,` = thousands ONLY when integer part starts with `[1-9]` (1–3 digits) + US/UK/JP currency (`$|£|¥|USD|GBP|JPY`)
+ *   WITHOUT a unit denominator → `"$1,200"` = `1200`, `"1,250 €"` = `1.25`, `"0,500 $"` = `0.5`.
+ */
+export function parseStrictLocalizedNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? (Object.is(raw, -0) ? 0 : raw) : null;
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\u00a0\u202f\u2009]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length > 64) return null;
+
+  const m = STRICT_LOCALIZED_NUMBER_RE.exec(cleaned);
+  if (!m?.groups) return null;
+  const { sign0, sign1, sign2, curPre, curPost, num, denom1, denom2 } = m.groups;
+  // Reject double signs or both leading & trailing currencies
+  if (sign1 && sign2) return null;
+  if (curPre && curPost) return null;
+
+  const signStr = sign0 || sign1 || sign2 || '';
+  const isNegative = signStr === '-' || signStr === '\u2212';
+  const currency = (curPre || curPost || '').trim();
+  const isEuCurrency = Boolean(currency && EU_CURRENCY_RE.test(currency));
+  const isAngCurrency = Boolean(currency && ANG_CURRENCY_RE.test(currency));
+  const hasUnitDenominator = Boolean(denom1 || denom2);
+
+  let normalized = '';
+  if (num.includes(' ')) {
+    // Space-grouped thousands: `1 200`, `1 200,50`, `1 200.50` (first group must be [1-9]\d{0,2}, subsequent groups 3 digits)
+    const sp = /^([1-9]\d{0,2}(?: \d{3})+)(?:([.,])(\d+))?$/.exec(num);
+    if (!sp) return null;
+    normalized = sp[1].replace(/ /g, '') + (sp[3] !== undefined ? `.${sp[3]}` : '');
+  } else {
+    const dotCount = (num.match(/\./g) || []).length;
+    const commaCount = (num.match(/,/g) || []).length;
+    if (dotCount === 0 && commaCount === 0) {
+      if (!/^\d+$/.test(num)) return null;
+      normalized = num;
+    } else if (dotCount > 0 && commaCount > 0) {
+      if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d+$/.test(num)) {
+        normalized = num.replace(/,/g, '');
+      } else if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d+$/.test(num)) {
+        normalized = num.replace(/\./g, '').replace(',', '.');
+      } else {
+        return null;
+      }
+    } else if (dotCount >= 2) {
+      if (!/^[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(num)) return null;
+      normalized = num.replace(/\./g, '');
+    } else if (commaCount >= 2) {
+      if (!/^[1-9]\d{0,2}(?:,\d{3}){2,}$/.test(num)) return null;
+      normalized = num.replace(/,/g, '');
+    } else {
+      // Single `.` or single `,`
+      const sep = dotCount === 1 ? '.' : ',';
+      const [intPart, fracPart] = num.split(sep);
+      if (fracPart.length !== 3) {
+        normalized = `${intPart}.${fracPart}`;
+      } else {
+        const validThousandsHead = /^[1-9]\d{0,2}$/.test(intPart);
+        const isThousands =
+          validThousandsHead &&
+          !hasUnitDenominator &&
+          ((sep === '.' && isEuCurrency) || (sep === ',' && isAngCurrency));
+        normalized = isThousands ? `${intPart}${fracPart}` : `${intPart}.${fracPart}`;
+      }
+    }
+  }
+
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) return null;
+  const signed = isNegative ? -parsed : parsed;
+  return Object.is(signed, -0) ? 0 : signed;
+}
+
 interface AccessTracker {
   onAccess: (path: string[]) => void;
   objPaths: WeakMap<object, string[][]>;
@@ -279,10 +380,13 @@ function evalScalarExpr(raw: string, scope: ExprScope, depth: number, tracker?: 
       const b = evalScalarExpr(parts[1], scope, depth + 1, tracker);
       if (op === '==') return a === b || (a == null && b == null);
       if (op === '!=') return !(a === b || (a == null && b == null));
-      if (op === '<=') return Number(a) <= Number(b);
-      if (op === '>=') return Number(a) >= Number(b);
-      if (op === '<') return Number(a) < Number(b);
-      if (op === '>') return Number(a) > Number(b);
+      const na = parseStrictLocalizedNumber(a);
+      const nb = parseStrictLocalizedNumber(b);
+      if (na === null || nb === null) return false;
+      if (op === '<=') return na <= nb;
+      if (op === '>=') return na >= nb;
+      if (op === '<') return na < nb;
+      if (op === '>') return na > nb;
     }
   }
 
@@ -447,10 +551,12 @@ function callPureBuiltin(name: string, args: unknown[], tracker?: AccessTracker)
   const extractNums = (xs: unknown[], field?: string): number[] =>
     xs
       .map((x) => (field && x && typeof x === 'object' ? safeGet(x, field, tracker) : x))
-      .map((v) => Number(v))
-      .filter((n) => Number.isFinite(n));
+      .map((v) => parseStrictLocalizedNumber(v))
+      .filter((n): n is number => n !== null);
 
   switch (name) {
+    case 'num':
+      return parseStrictLocalizedNumber(args[0]);
     case 'count':
       return toArr(args[0]).length;
     case 'sum': {
@@ -517,7 +623,11 @@ function applyPipeStage(
     const res = [...arr].sort((a, b) => {
       const va = evalExprInternal(lam.body, { ...scope, [lam.param]: a }, depth + 1, tracker);
       const vb = evalExprInternal(lam.body, { ...scope, [lam.param]: b }, depth + 1, tracker);
-      if (typeof va === 'number' && typeof vb === 'number') return va - vb;
+      const na = parseStrictLocalizedNumber(va);
+      const nb = parseStrictLocalizedNumber(vb);
+      if (na !== null && nb !== null) return na - nb;
+      if (na !== null && nb === null) return -1;
+      if (na === null && nb !== null) return 1;
       return String(va ?? '').localeCompare(String(vb ?? ''));
     });
     propagatePaths(res);
@@ -547,6 +657,9 @@ function applyPipeStage(
     }
     propagatePaths(out);
     return out;
+  }
+  if (op === 'num') {
+    return Array.isArray(input) ? input.map((el) => parseStrictLocalizedNumber(el)) : parseStrictLocalizedNumber(input);
   }
   if (op === 'count' || op === 'sum' || op === 'min' || op === 'max') {
     const extra = argSrc ? [evalScalarExpr(argSrc, scope, depth + 1, tracker)] : [];

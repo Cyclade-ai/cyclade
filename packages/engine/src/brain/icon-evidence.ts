@@ -64,7 +64,10 @@ function combine(n: CycladeNode, other: Vote, shape?: IconShape | null) {
   if (shape === null) return;
   const primary = (n.iconScore ?? 0) >= MIN_SUPPORT ? n.iconConcept : undefined;
   if (primary && primary === other?.concept && other.score >= MIN_SUPPORT) {
-    if (supportsPrimary(shape, primary)) n.iconConsistent = true;
+    if (supportsPrimary(shape, primary)) {
+      n.iconConsistent = true;
+      if (shape && shape.concept === primary && supportedShape(shape)) n.iconShapeMatch = shape.concept;
+    }
     return;
   }
   const confirmedStroke = !!shape?.crossedStrokes && supportedShape(shape) &&

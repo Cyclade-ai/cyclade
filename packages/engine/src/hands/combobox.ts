@@ -236,12 +236,22 @@ const bindList = (pick: string) => String.raw`function(want, peer) {
         const explicit = chosen.isConnected && selected(chosen) && caption(chosen) === label &&
           optionValue(chosen) === key;
         // A searchable widget may close on an exact query without changing
-        // its text. A read-only trigger closing alone proves nothing.
+        // its text. A read-only trigger closing alone proves nothing unless its
+        // rendered text changed to contain the exact chosen option label.
         const closed = wasExpanded === 'true' && expanded() === 'false';
+        const escapeRe = s => s.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+        const hasExactLabel = (hay, needle) =>
+          Boolean(needle) && new RegExp('(?:^|[\\s:\\u2013\\u2014\\-\\/|,()\\[\\]])' + escapeRe(needle) + '(?:$|[\\s:\\u2013\\u2014\\-\\/|,()\\[\\]])', 'i').test(hay);
+        const acceptedTriggerText =
+          closed &&
+          Boolean(now) &&
+          now !== prior &&
+          (hasExactLabel(now, label) || (Boolean(bareLabel) && hasExactLabel(now, bareLabel))) &&
+          !(hasExactLabel(prior, label) || (Boolean(bareLabel) && hasExactLabel(prior, bareLabel)));
         const acceptedDisplay = closed && !now && initialDisplay && initialDisplay !== label && display() === label;
         const acceptedQuery = editable && closed && matches &&
           now === clean(want) && !chosen.matches('[aria-selected="false"],[aria-checked="false"]');
-        if ((explicit && (!wasSelected || matches)) || (matches && now !== prior) || acceptedDisplay || acceptedQuery) return label;
+        if ((explicit && (!wasSelected || matches)) || (matches && now !== prior) || acceptedTriggerText || acceptedDisplay || acceptedQuery) return label;
       }
       return null;
     },
@@ -324,8 +334,17 @@ export async function selectFromList(
       await beforePress?.();
       if ((await call(plan, 'function(){return this.unchanged()}', true))?.value !== true) throw changed;
     });
-    const text = (await call(plan, 'function(){return this.receipt()}', true))?.value;
-    return typeof text === 'string' && text ? { ok: true, value: text, method } : unavailable;
+    // The option click has ALREADY been dispatched: navigation or context destruction during receipt
+    // must return `combobox-unverified` (never throw raw CDP -32000 or report pre-dispatch failure).
+    let text: unknown;
+    try {
+      text = (await call(plan, 'function(){return this.receipt()}', true))?.value;
+    } catch {
+      return { ok: false, value: '', method: 'combobox-unverified' };
+    }
+    return typeof text === 'string' && text
+      ? { ok: true, value: text, method }
+      : { ok: false, value: '', method: 'combobox-unverified' };
   } catch (error) {
     if (error === changed || error instanceof BlockedClickError) return unavailable;
     throw error;

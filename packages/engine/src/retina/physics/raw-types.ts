@@ -45,6 +45,8 @@ export interface RawNodeInfo {
   roleAttr: string;
   text: string;
   nameHint: string;
+  /** Strictly internal accessible names for Commit Gate escalation & TOCTOU — never rendered to 1D. */
+  guardNameHints?: string[];
   valeur: string;
   placeholder: string;
   href: string;
@@ -66,6 +68,8 @@ export interface RawNodeInfo {
   isBreadcrumb: boolean;
   isMainContent: boolean;
   isClipped: boolean;
+  scrollClippedOut?: boolean;
+  paintClipVpRect?: Rect;
   clippedLinkBox?: Rect;
   clickPoint: [number, number];
   forAttr: string;
@@ -123,6 +127,7 @@ export interface RawNodeInfo {
   sensitiveSubmission?: number;
   sensitiveEnter?: number;
   defaultSubmitterId?: number;
+  labelTargetBackendId?: number;
   domName?: string;
   testId?: string;
   autocomplete?: string;

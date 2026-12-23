@@ -32,7 +32,7 @@ export function availableEnabler(node: CycladeNode | undefined): boolean {
   // Opening a collapsed menu exposes choices. The model's edge alone
   // cannot say which of those choices would enable a separate control.
   if (a.expanded === false && menuTriggers.has(a)) return false;
-  return a.inViewport && !a.occluded && !a.opticallyInvisible && !a.disabled && !a.pointerNone;
+  return a.inViewport && !a.occluded && !a.opticallyInvisible && !a.scrollClippedOut && !a.disabled && !a.pointerNone;
 }
 
 export function sameSpaPageUrl(urlA: string, urlB: string): boolean {
@@ -49,7 +49,7 @@ export function sameSpaPageUrl(urlA: string, urlB: string): boolean {
 
 /** Vérifie que la valeur textuelle d'un contrôle (`<input>`, `<textarea>`, `<select>`, `contenteditable`) est humainement lisible à l'écran (P0-2 Anti-IPI). */
 export function isControlValueOpticallyVisible(a: AtomeVisuel): boolean {
-  if (a.textMasked || a.occluded || a.opticallyInvisible || !a.inViewport) return false;
+  if (a.textMasked || a.occluded || a.opticallyInvisible || a.scrollClippedOut || !a.inViewport) return false;
   if (a.vpRect[2] < 16 || a.vpRect[3] < 8) return false;
   if (a.optique.opacity < 0.25) return false;
   if (a.optique.fontSize < 6) return false;
@@ -62,6 +62,7 @@ export function isAuditedVisibleSource(src: AtomeVisuel, dst: AtomeVisuel): bool
   return (
     !src.occluded &&
     !src.opticallyInvisible &&
+    !src.scrollClippedOut &&
     src.vpRect[2] >= 2 &&
     src.vpRect[3] >= 2 &&
     (!dst.inViewport || src.inViewport)

@@ -343,7 +343,7 @@ export async function typeTextNode(
   ref: NodeRef,
   text: string,
   opts: { blur?: boolean; strictOcclusion?: boolean } = {},
-): Promise<void> {
+): Promise<{ preBlurValue: string | null }> {
   const { backendId: backend, sessionId: sess } = _h(ref);
   const pose = await callOnNode(
     host,
@@ -372,7 +372,7 @@ export async function typeTextNode(
         `Field rejected "${text.slice(0, 30)}": native date/time inputs only accept ISO format (YYYY-MM-DD, HH:MM, YYYY-MM-DDTHH:MM, YYYY-MM, YYYY-Www).`,
       );
     }
-    return;
+    return { preBlurValue: pose };
   }
 
   let vp = await verifiedPoint(host, backend, sess);
@@ -527,7 +527,7 @@ export async function typeTextNode(
     await host.send('Input.insertText', { text });
   }
 
-  await callOnNode(
+  const preBlur = await callOnNode(
     host,
     backend,
     `function(){try{
@@ -538,10 +538,15 @@ export async function typeTextNode(
       if(this.tagName!=='INPUT' && this.tagName!=='TEXTAREA'){
         this.dispatchEvent(new Event('change',{bubbles:true}));
       }
+      const beforeBlur = this.isConnected
+        ? (typeof this.value === 'string' ? this.value : (this.isContentEditable ? (this.innerText || '') : null))
+        : null;
       if(${Boolean(opts.blur)} && this.getRootNode().activeElement===this) this.blur();
-    }catch(e){}}`,
+      return beforeBlur;
+    }catch(e){return null;}}`,
     sess,
-  ).catch(() => {});
+  ).catch(() => null);
+  return { preBlurValue: typeof preBlur === 'string' ? preBlur : null };
 }
 
 export async function pressKey(host: CdpHost, key: string, sessionId?: string | null): Promise<void> {

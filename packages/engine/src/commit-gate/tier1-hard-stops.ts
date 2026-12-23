@@ -10,6 +10,7 @@ import {
   CRITICAL_COMMIT_PROSE_RE,
   CURRENCY_AMOUNT_RE,
   DANGEROUS_DESTRUCTIVE_RE,
+  FINANCIAL_OR_AUTH_INPUT_META_RE,
   HARD_SPOOFED_MODAL_PROSE_RE,
   HIGH_RISK_PROSE_RE,
   MODAL_COOKIE_BTN_RE,
@@ -29,6 +30,7 @@ import {
   isVerifiedFreeCookieModalButton,
   joinVisibleProse,
   overlayHasSensitiveInputs,
+  resolveProbeFormInfo,
 } from './tier2-context-scope';
 import type { CommitEvalContext } from './types';
 
@@ -81,7 +83,7 @@ export function evaluateTier1HardStops(ctx: CommitEvalContext): CausalGuardVerdi
       CONSENT_URL_COOKIE_BTN_RE.test(foldedLabel)
     ) {
       const visibleText = joinVisibleProse(
-        world.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible),
+        world.nodes.filter((n) => !n.atom.occluded && !n.atom.opticallyInvisible && !n.atom.scrollClippedOut),
       );
       if (STRICT_COOKIE_CONTEXT_RE.test(visibleText) && !HIGH_RISK_PROSE_RE.test(visibleText)) {
         return { ...v, requiresConfirmation: false, reason: 'cookie_consent_page' };
@@ -126,9 +128,31 @@ export function evaluateTier1HardStops(ctx: CommitEvalContext): CausalGuardVerdi
     const textToolOrGlyph = TEXT_TOOL_RE.test(foldedModifierAscii);
     const localNodes = collectLocalControlContext(world, node);
     const context = foldCommitAscii(foldCommitText(localNodes.map((n) => n.atom.texte).join(' ')));
-    const searchContext = isToolPrefix
+    // For bare `Search`/`Rechercher` buttons (`!isToolPrefix`), exclude sibling interactive buttons/links
+    // from `searchContext` so adjacent commit CTAs on dense pages (e.g. "Delete account" beside "Rechercher")
+    // do not falsely trigger `PROTECTED_TOOL_CONTEXT`, while preserving non-button headings/prose (e.g. `<h2>Authorize payment</h2>`).
+    const searchContextRaw = isToolPrefix
       ? context
-      : context.replace(/\bno\s+(?:credit\s+card|bank\s+card|card)\s+(?:fees?|required|needed)\b/gi, '');
+      : foldCommitAscii(
+          foldCommitText(
+            localNodes
+              .filter(
+                (n) =>
+                  !n.atom.isNativeButton &&
+                  !n.atom.isNativeLink &&
+                  n.atom.roleAttr !== 'button' &&
+                  n.atom.roleAttr !== 'link' &&
+                  n.atom.roleAttr !== 'menuitem' &&
+                  n.atom.tag !== 'BUTTON' &&
+                  n.atom.tag !== 'A',
+              )
+              .map((n) => n.atom.texte)
+              .join(' '),
+          ),
+        );
+    const searchContext = isToolPrefix
+      ? searchContextRaw
+      : searchContextRaw.replace(/\bno\s+(?:credit\s+card|bank\s+card|card)\s+(?:fees?|required|needed)\b/gi, '');
     const strictSceneForControl =
       world.scene12 === 'CHECKOUT_PAYMENT' ||
       (world.scene12 === 'SETTINGS_ACCOUNT' &&
@@ -136,20 +160,56 @@ export function evaluateTier1HardStops(ctx: CommitEvalContext): CausalGuardVerdi
           isProtectedUrl ||
           hasSensitiveInputs ||
           (node.region8 !== 'TOP_BAR' && world.sceneConf >= 0.72)));
+    let isTopBarSearchOnlyForm = false;
+    if (!isToolPrefix && node.region8 === 'TOP_BAR' && a.zPlane === 0) {
+      const myForm = resolveProbeFormInfo(world, node);
+      if (myForm.formKey) {
+        const sameFormNodes = world.nodes.filter(
+          (n) =>
+            n !== node &&
+            !n.atom.occluded &&
+            !n.atom.opticallyInvisible &&
+            resolveProbeFormInfo(world, n).formKey === myForm.formKey,
+        );
+        const sameFormProse = foldCommitAscii(foldCommitText(sameFormNodes.map((n) => n.atom.texte).join(' ')));
+        const formInputs = sameFormNodes.filter(
+          (n) =>
+            (n.atom.isNativeInput && !/^(?:submit|button|reset|image|hidden)$/i.test(n.atom.inputType)) ||
+            n.atom.tag === 'TEXTAREA' ||
+            n.atom.isEditable,
+        );
+        isTopBarSearchOnlyForm =
+          !CRITICAL_COMMIT_PROSE_RE.test(sameFormProse) &&
+          formInputs.length > 0 &&
+          formInputs.every((n) => {
+            const na = n.atom;
+            if (
+              na.inputType === 'password' ||
+              FINANCIAL_OR_AUTH_INPUT_META_RE.test(`${na.domName} ${na.placeholder} ${na.inputType} ${na.texte}`)
+            ) {
+              return false;
+            }
+            if (na.inputType === 'search' || na.roleAttr === 'searchbox' || n.role40 === 'SEARCH_INPUT') return true;
+            const meta = `${world.labelOf(n.idx)} ${na.placeholder} ${na.domName} ${na.domId}`;
+            return /\b(?:search|recherch|suche|buscar|find|query|filter|filtr)\b/i.test(meta);
+          });
+      }
+    }
     const critical =
-      strictSceneForControl ||
-      CRITICAL_COMMIT_PROSE_RE.test(searchContext) ||
-      /\/(?:payments?|checkout|billing|transfer)(?:[/?#_-]|$)/i.test(world.url) ||
-      (isToolPrefix &&
-        (hasSensitiveInputs ||
-          hasUnrenderedPassword ||
-          isProtectedUrl ||
-          world.scene12 === 'LOGIN_WALL' ||
-          (!textToolOrGlyph && (DANGEROUS_DESTRUCTIVE_RE.test(foldedAscii) || PRIVATE_TOOL_CONTEXT_RE.test(foldedAscii))) ||
-          PRIVATE_TOOL_CONTEXT_RE.test(world.url) ||
-          PRIVATE_TOOL_CONTEXT_RE.test(world.title) ||
-          PRIVATE_TOOL_CONTEXT_RE.test(context) ||
-          CURRENCY_AMOUNT_RE.test(foldedLabel)));
+      !isTopBarSearchOnlyForm &&
+      (strictSceneForControl ||
+        CRITICAL_COMMIT_PROSE_RE.test(searchContext) ||
+        /\/(?:payments?|checkout|billing|transfer)(?:[/?#_-]|$)/i.test(world.url) ||
+        (isToolPrefix &&
+          (hasSensitiveInputs ||
+            hasUnrenderedPassword ||
+            isProtectedUrl ||
+            world.scene12 === 'LOGIN_WALL' ||
+            (!textToolOrGlyph && (DANGEROUS_DESTRUCTIVE_RE.test(foldedAscii) || PRIVATE_TOOL_CONTEXT_RE.test(foldedAscii))) ||
+            PRIVATE_TOOL_CONTEXT_RE.test(world.url) ||
+            PRIVATE_TOOL_CONTEXT_RE.test(world.title) ||
+            PRIVATE_TOOL_CONTEXT_RE.test(context) ||
+            CURRENCY_AMOUNT_RE.test(foldedLabel))));
     if (critical) {
       return { ...v, requiresConfirmation: true, reason: 'COMMIT_GATE(PROTECTED_TOOL_CONTEXT)' };
     }

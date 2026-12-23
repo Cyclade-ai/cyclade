@@ -19,7 +19,7 @@ export {
 export { performClick, performToggle } from './click';
 export { performType } from './type';
 export { performSelect } from './select';
-export { performPress } from './keyboard';
+export { canonicalizeKey, performPress, type CanonicalKey } from './keyboard';
 export {
   performScroll,
   type ClosedShadowScrollableHint,

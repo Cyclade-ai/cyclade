@@ -9,6 +9,7 @@ import { FORBIDDEN_PROTO_KEYS } from '../security/redact';
 import { matchesRegionName } from '../shared/regions';
 import { matchesExtractRoleGroup } from './anchor-learn';
 import { resolveSemanticAnchor } from './anchor-score';
+import { parseStrictLocalizedNumber } from './expr';
 import { interpolateTemplate, type WebMcpReplayPage } from './replay-types';
 import { validateSafeDeclarativeRegex } from './schema-regex';
 import type { WebMcpExpectation, WebMcpExtractSource, WebMcpExtractStep, WebMcpRegionFilter } from './schema-types';
@@ -33,11 +34,15 @@ function getByDotPath(root: unknown, fieldPath: string): unknown {
   return cur;
 }
 
+function isNonEmptyExtractVal(v: unknown): boolean {
+  if (v === undefined || v === null || v === '') return false;
+  if (Array.isArray(v) && v.length === 0) return false;
+  return true;
+}
+
 function parseExtractedValue(raw: unknown, parseAs?: 'string' | 'number' | 'boolean' | 'array' | 'object'): unknown {
   if (parseAs === 'number') {
-    if (typeof raw === 'number') return raw;
-    const m = /-?\d+(?:[.,]\d+)?/.exec(String(raw ?? '').replace(/[\s\u00a0]/g, ''));
-    return m ? Number(m[0].replace(',', '.')) : null;
+    return parseStrictLocalizedNumber(raw);
   }
   if (parseAs === 'boolean') return Boolean(raw);
   if (parseAs === 'array') return Array.isArray(raw) ? raw : raw != null && raw !== '' ? [raw] : [];
@@ -102,7 +107,167 @@ const CONTENT_COLLECTION_ROLES = new Set([
   'PROSE_BLOCK',
   'TABLE_CELL',
 ]);
+const NO_TEXT_DEDUP_ROLES = new Set([
+  'PRICE_VALUE',
+  'METRIC_VALUE',
+  'RATING_BADGE',
+  'TABLE_CELL',
+  'PROSE_BLOCK',
+  'ENTITY_METRIC',
+]);
+const GRID_COLUMN_RECOVERY_ROLES = new Set([
+  'CARD_LINK',
+  'PRICE_VALUE',
+  'METRIC_VALUE',
+  'RATING_BADGE',
+  'HEADING_SECTION',
+]);
 const BARE_METRIC_TOKEN_RE = /^(?:[★☆]\s*)?\d+(?:[.,\s]\d+)?\s*[kKmMbB%]?$/;
+const BARE_PRICE_PREFIX_RE = /^(?:[àa]\s+partir\s+de|from|d[eè]s)\s+/i;
+
+function isFakeBarePriceCardLink(nd: CycladeNode, txt: string, href: string): boolean {
+  if (nd.atom.isNativeLink || href) return false;
+  const t = txt.trim();
+  if (!t || t.length > 64) return false;
+  const stripped = t.replace(BARE_PRICE_PREFIX_RE, '').trim();
+  return parseStrictLocalizedNumber(stripped) !== null;
+}
+
+function sortReadingOrderNodes(nodes: CycladeNode[]): CycladeNode[] {
+  if (nodes.length <= 1) return [...nodes];
+  const byY = [...nodes].sort(
+    (a, b) => a.atom.docRect[1] - b.atom.docRect[1] || a.atom.docRect[0] - b.atom.docRect[0] || a.idx - b.idx,
+  );
+  const rows: Array<{ top: number; bot: number; sumCy: number; sumH: number; items: CycladeNode[] }> = [];
+  for (const nd of byY) {
+    const r = nd.atom.docRect;
+    const cy = r[1] + r[3] * 0.5;
+    const last = rows[rows.length - 1];
+    if (last) {
+      const avgCy = last.sumCy / last.items.length;
+      const avgH = last.sumH / last.items.length;
+      const vOverlap = Math.min(last.bot, r[1] + r[3]) - Math.max(last.top, r[1]);
+      if (vOverlap > 0 || Math.abs(cy - avgCy) <= Math.max(24, avgH * 0.6)) {
+        last.items.push(nd);
+        last.top = Math.min(last.top, r[1]);
+        last.bot = Math.max(last.bot, r[1] + r[3]);
+        last.sumCy += cy;
+        last.sumH += r[3];
+        continue;
+      }
+    }
+    rows.push({ top: r[1], bot: r[1] + r[3], sumCy: cy, sumH: r[3], items: [nd] });
+  }
+  const out: CycladeNode[] = [];
+  for (const row of rows) {
+    row.items.sort((a, b) => a.atom.docRect[0] - b.atom.docRect[0] || a.idx - b.idx);
+    out.push(...row.items);
+  }
+  return out;
+}
+
+function computeScreensBelow(world: CycladeWorld): { scrollY: number; screensBelow: number } {
+  const vpH =
+    world.visualViewport?.height && world.visualViewport.height > 0
+      ? world.visualViewport.height
+      : (world.viewport?.height ?? 0);
+  const docH = world.scroll?.docHeight ?? 0;
+  const scrollY = Math.max(0, world.scroll?.y ?? 0);
+  if (vpH <= 0 || docH <= 0) return { scrollY, screensBelow: 0 };
+  const vvOy =
+    world.visualViewport && Number.isFinite(world.visualViewport.offsetTop) ? world.visualViewport.offsetTop : 0;
+  const visBotDoc = Math.max(0, scrollY + vvOy) + vpH;
+  let maxDocBottom = Math.max(vpH, docH);
+  for (const nd of world.nodes) {
+    const a = nd.atom;
+    if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) continue;
+    const bottom = a.docRect[1] + a.docRect[3];
+    if (bottom > maxDocBottom) maxDocBottom = Math.ceil(bottom);
+  }
+  const screensBelow = Math.round((Math.max(0, maxDocBottom - visBotDoc) / vpH) * 10) / 10;
+  return { scrollY, screensBelow };
+}
+
+function assignCardSiblings(
+  keptNodes: CycladeNode[],
+  world: CycladeWorld,
+): { pricesByCardIdx: Map<number, string>; ratingsByCardIdx: Map<number, string> } {
+  const pricesByCardIdx = new Map<number, string>();
+  const ratingsByCardIdx = new Map<number, string>();
+  if (keptNodes.length === 0) return { pricesByCardIdx, ratingsByCardIdx };
+
+  const keptByIdx = new Map<number, CycladeNode>();
+  for (const k of keptNodes) keptByIdx.set(k.idx, k);
+
+  const sameEntityMap = world.edges?.sameEntity;
+  const linkedOwner = (candIdx: number): CycladeNode | null => {
+    if (!sameEntityMap) return null;
+    for (const [aIdx, peers] of sameEntityMap.entries()) {
+      if (aIdx === candIdx) {
+        for (const p of peers) {
+          const hit = keptByIdx.get(p);
+          if (hit) return hit;
+        }
+      } else if (keptByIdx.has(aIdx) && peers.includes(candIdx)) {
+        return keptByIdx.get(aIdx)!;
+      }
+    }
+    return null;
+  };
+
+  const assignRole = (role: 'PRICE_VALUE' | 'RATING_BADGE', outMap: Map<number, string>) => {
+    const bestDistByCard = new Map<number, number>();
+    for (const cand of world.nodes) {
+      const ca = cand.atom;
+      if (!ca || ca.occluded || ca.opticallyInvisible || ca.scrollClippedOut) continue;
+      if (cand.role40 !== role) continue;
+      if (cand.region8 === 'TOP_BAR' || cand.region8 === 'BOTTOM_BAR') continue;
+      const txt = ca.texte.trim();
+      if (!txt) continue;
+
+      let owner = linkedOwner(cand.idx);
+      let ownerDist = 0;
+      if (!owner) {
+        const cr = ca.docRect;
+        const cCx = cr[0] + cr[2] * 0.5;
+        const cCy = cr[1] + cr[3] * 0.5;
+        let bestCard: CycladeNode | null = null;
+        let bestDist = Infinity;
+        for (const card of keptNodes) {
+          if (card.atom.zPlane !== ca.zPlane) continue;
+          const kr = card.atom.docRect;
+          const kCx = kr[0] + kr[2] * 0.5;
+          const kCy = kr[1] + kr[3] * 0.5;
+          const dy = cCy - kCy;
+          if (dy < -80 || dy > 280) continue;
+          const hOverlap = Math.min(kr[0] + kr[2], cr[0] + cr[2]) - Math.max(kr[0], cr[0]);
+          const dx = Math.abs(cCx - kCx);
+          if (hOverlap <= 0 && dx > Math.max(220, kr[2] * 1.1)) continue;
+          // Prefer prices/ratings in the same column just below the card title
+          const dist = Math.hypot(dx * 1.4, dy < 0 ? Math.abs(dy) * 1.8 : dy);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestCard = card;
+          }
+        }
+        owner = bestCard;
+        ownerDist = bestDist;
+      }
+
+      if (owner) {
+        const prevDist = bestDistByCard.get(owner.idx);
+        if (prevDist === undefined || ownerDist < prevDist) {
+          bestDistByCard.set(owner.idx, ownerDist);
+          outMap.set(owner.idx, txt);
+        }
+      }
+    }
+  };
+
+  assignRole('PRICE_VALUE', pricesByCardIdx);
+  assignRole('RATING_BADGE', ratingsByCardIdx);
+  return { pricesByCardIdx, ratingsByCardIdx };
+}
 
 function isPrimaryEntityNode(nd: CycladeNode): boolean {
   return Boolean(
@@ -127,7 +292,7 @@ function extractNodePrimaryText(
     const valDst = world.edges.valueOf.get(nd.idx)?.[0];
     if (valDst !== undefined) {
       const dstNode = world.nodes[valDst];
-      if (dstNode && !dstNode.atom.occluded && !dstNode.atom.opticallyInvisible) {
+      if (dstNode && !dstNode.atom.occluded && !dstNode.atom.opticallyInvisible && !dstNode.atom.scrollClippedOut) {
         const dstTxt = dstNode.atom.texte.trim();
         if (dstTxt) return dstTxt;
       }
@@ -161,11 +326,16 @@ export function runExtractStep(
   const emptyFields: string[] = [];
   const extractWarnings: string[] = [];
   const failedRequiredFields: string[] = [];
+  const arrayFieldMeta: Array<{ fieldName: string; length: number; cap: number; isArrayMode: boolean }> = [];
 
   for (const [fieldName, spec] of Object.entries(step.fields)) {
     if (FORBIDDEN_PROTO_KEYS.has(fieldName)) continue;
     let val: unknown = undefined;
+    let fieldCap = Infinity;
+    let fieldArrayMode = spec.parseAs === 'array';
     for (const src of spec.sources) {
+      let srcCap = Infinity;
+      let srcArrayMode = spec.parseAs === 'array';
       if (src.kind === 'page_meta') {
         if (src.metaKey === 'url') val = world.url;
         else if (src.metaKey === 'title') val = world.title;
@@ -175,12 +345,12 @@ export function runExtractStep(
         if (src.amontField) {
           for (let i = recent.length - 1; i >= 0; i--) {
             const hit = getByDotPath(recent[i].data, src.amontField);
-            if (hit !== undefined && hit !== '') {
+            if (isNonEmptyExtractVal(hit)) {
               val = hit;
               break;
             }
           }
-        } else if (recent.length > 0) {
+        } else if (recent.length > 0 && isNonEmptyExtractVal(recent[recent.length - 1].data)) {
           val = recent[recent.length - 1].data;
         }
       } else if (src.kind === 'semantic') {
@@ -204,12 +374,12 @@ export function runExtractStep(
         const excludedRegions: WebMcpRegionFilter[] | null =
           Array.isArray(src.excludeRegions) && src.excludeRegions.length > 0 ? src.excludeRegions : null;
         const maxItems = src.limit ?? src.maxItems;
+        if (maxItems !== undefined) srcCap = maxItems;
         const minLen = src.minTextLength ?? 0;
         const extractAttr = src.extract ?? 'text';
         const MAX_REGEX_INPUT_CHARS = 4096;
 
-        const matchesSemanticFilters = (nd: CycladeNode, t: string, href: string): boolean => {
-          if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(nd, rg))) return false;
+        const matchesNonRegionFilters = (nd: CycladeNode, t: string, href: string): boolean => {
           if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(nd, rg))) return false;
           if (minLen > 0 && t.length < minLen) return false;
           const lowerT = t.toLowerCase();
@@ -222,19 +392,42 @@ export function runExtractStep(
           return true;
         };
 
-        const formatExtractedNode = (nd: CycladeNode, txt: string, href: string): unknown => {
+        const matchesSemanticFilters = (nd: CycladeNode, t: string, href: string): boolean => {
+          if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(nd, rg))) return false;
+          return matchesNonRegionFilters(nd, t, href);
+        };
+
+        const formatExtractedNode = (
+          nd: CycladeNode,
+          txt: string,
+          href: string,
+          cardInfo?: { price?: string; rating?: string },
+        ): unknown => {
           if (extractAttr === 'href') return href;
           if (extractAttr === 'value') return (nd.liveValue || nd.atom.valeur || txt).trim();
           if (extractAttr === 'entity') {
             return { text: txt, ...(href ? { href } : {}), role40: nd.role40, region8: nd.region8 };
           }
+          if (extractAttr === 'card') {
+            const pNum = cardInfo?.price ? parseStrictLocalizedNumber(cardInfo.price) : null;
+            return {
+              text: txt,
+              ...(href ? { href } : {}),
+              ...(cardInfo?.price ? { price: cardInfo.price } : {}),
+              ...(pNum !== null ? { priceNumber: pNum } : {}),
+              ...(cardInfo?.rating ? { rating: cardInfo.rating } : {}),
+              role40: nd.role40,
+              region8: nd.region8,
+            };
+          }
           return txt;
         };
 
-        if (spec.parseAs === 'array' || src.all) {
+        if (spec.parseAs === 'array' || src.all || extractAttr === 'card') {
+          srcArrayMode = true;
           const wantLbl = (src.label || '').trim().toLowerCase();
-          let rawMatched = world.nodes.filter((nd) => {
-            if (nd.atom.occluded || nd.atom.opticallyInvisible) return false;
+          const matchesNodeBasics = (nd: CycladeNode, allowRegionCheck: boolean): boolean => {
+            if (nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.scrollClippedOut) return false;
             const t = extractNodePrimaryText(nd, world, src, true);
             if (!t && extractAttr !== 'href') return false;
             if (src.role40 && nd.role40 !== src.role40) return false;
@@ -243,8 +436,119 @@ export function runExtractStep(
               return false;
             }
             const href = (nd.atom.href || '').trim();
-            return matchesSemanticFilters(nd, t, href);
-          });
+            if (src.role40 === 'CARD_LINK' && isFakeBarePriceCardLink(nd, t, href)) return false;
+            return allowRegionCheck ? matchesSemanticFilters(nd, t, href) : matchesNonRegionFilters(nd, t, href);
+          };
+
+          let rawMatched = world.nodes.filter((nd) => matchesNodeBasics(nd, true));
+
+          // Column-1 LEFT_RAIL recovery Y-aligned with MAIN_STAGE product grid (preserves region: "MAIN_CONTENT")
+          const wantsMainContent = Boolean(
+            allowedRegions && allowedRegions.some((rg) => rg === 'MAIN_CONTENT' || rg === 'MAIN'),
+          );
+          const leftRailExcluded = Boolean(excludedRegions && excludedRegions.includes('LEFT_RAIL'));
+          if (wantsMainContent && !leftRailExcluded && rawMatched.length > 0) {
+            const mainStagePeers = rawMatched.filter((nd) => nd.region8 === 'MAIN_STAGE');
+            if (mainStagePeers.length > 0) {
+              const matchedIdxSet = new Set(rawMatched.map((nd) => nd.idx));
+              const recovered: CycladeNode[] = [];
+              for (const cand of world.nodes) {
+                if (matchedIdxSet.has(cand.idx)) continue;
+                if (cand.region8 !== 'LEFT_RAIL') continue;
+                if (!GRID_COLUMN_RECOVERY_ROLES.has(cand.role40)) continue;
+                if (!matchesNodeBasics(cand, false)) continue;
+                const cr = cand.atom.docRect;
+                const cCy = cr[1] + cr[3] * 0.5;
+                const isGridCol1 = mainStagePeers.some((peer) => {
+                  if (peer.role40 !== cand.role40 || peer.atom.zPlane !== cand.atom.zPlane) return false;
+                  const pr = peer.atom.docRect;
+                  if (cr[0] >= pr[0] - 20) return false;
+                  const pCy = pr[1] + pr[3] * 0.5;
+                  const vOverlap = Math.min(cr[1] + cr[3], pr[1] + pr[3]) - Math.max(cr[1], pr[1]);
+                  const yAligned = vOverlap > 0 || Math.abs(cCy - pCy) <= Math.max(48, Math.max(cr[3], pr[3]) * 0.75);
+                  if (!yAligned) return false;
+                  const wRatio = pr[2] > 0 ? cr[2] / pr[2] : 1;
+                  const minRatio = cand.role40 === 'CARD_LINK' || cand.role40 === 'HEADING_SECTION' ? 0.45 : 0.3;
+                  const maxRatio = cand.role40 === 'CARD_LINK' || cand.role40 === 'HEADING_SECTION' ? 2.2 : 3.0;
+                  return wRatio >= minRatio && wRatio <= maxRatio;
+                });
+                if (isGridCol1) {
+                  recovered.push(cand);
+                  matchedIdxSet.add(cand.idx);
+                }
+              }
+              if (recovered.length > 0) {
+                rawMatched = sortReadingOrderNodes([...rawMatched, ...recovered]);
+              }
+            }
+          }
+
+          // Single-result fallback: when CARD_LINK yields 0 matches, recover a NAV_LINK/INLINE_LINK co-located with a unique PRICE_VALUE
+          if (rawMatched.length === 0 && src.role40 === 'CARD_LINK') {
+            const visiblePrices = world.nodes.filter((nd) => {
+              const a = nd.atom;
+              if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) return false;
+              if (nd.role40 !== 'PRICE_VALUE') return false;
+              if (nd.region8 === 'TOP_BAR' || nd.region8 === 'BOTTOM_BAR') return false;
+              if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(nd, rg))) return false;
+              if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(nd, rg))) {
+                // Allow LEFT_RAIL single-result price when MAIN_CONTENT requested and LEFT_RAIL not excluded
+                if (!(wantsMainContent && !leftRailExcluded && nd.region8 === 'LEFT_RAIL')) return false;
+              }
+              return a.texte.trim().length > 0;
+            });
+            const isSinglePriceCluster =
+              visiblePrices.length === 1 ||
+              (visiblePrices.length === 2 &&
+                Math.abs(visiblePrices[0].atom.docRect[1] - visiblePrices[1].atom.docRect[1]) <= 80 &&
+                Math.abs(visiblePrices[0].atom.docRect[0] - visiblePrices[1].atom.docRect[0]) <= 220);
+            if (isSinglePriceCluster) {
+              const anchorPrice = visiblePrices[0];
+              const pr = anchorPrice.atom.docRect;
+              const pCx = pr[0] + pr[2] * 0.5;
+              const pCy = pr[1] + pr[3] * 0.5;
+              const sameEntity = world.edges?.sameEntity;
+              let bestLink: CycladeNode | null = null;
+              let bestLinkDist = Infinity;
+              for (const cand of world.nodes) {
+                const a = cand.atom;
+                if (!a || a.occluded || a.opticallyInvisible || a.scrollClippedOut) continue;
+                if (!a.isNativeLink) continue;
+                if (cand.role40 !== 'NAV_LINK' && cand.role40 !== 'INLINE_LINK') continue;
+                if (cand.region8 === 'TOP_BAR' || cand.region8 === 'BOTTOM_BAR') continue;
+                if (a.zPlane !== anchorPrice.atom.zPlane) continue;
+                const t = extractNodePrimaryText(cand, world, src, true);
+                const href = (a.href || '').trim();
+                if (!t && extractAttr !== 'href') continue;
+                if (wantLbl && !t.toLowerCase().includes(wantLbl) && !world.labelOf(cand.idx).toLowerCase().includes(wantLbl)) {
+                  continue;
+                }
+                if (excludedRegions && excludedRegions.some((rg) => matchesRegionName(cand, rg))) continue;
+                if (allowedRegions && !allowedRegions.some((rg) => matchesRegionName(cand, rg))) {
+                  if (!(wantsMainContent && !leftRailExcluded && cand.region8 === 'LEFT_RAIL')) continue;
+                }
+                if (!matchesNonRegionFilters(cand, t, href)) continue;
+
+                const isGraphLinked = Boolean(
+                  sameEntity &&
+                    (sameEntity.get(cand.idx)?.includes(anchorPrice.idx) ||
+                      sameEntity.get(anchorPrice.idx)?.includes(cand.idx)),
+                );
+                const cr = a.docRect;
+                const cCx = cr[0] + cr[2] * 0.5;
+                const cCy = cr[1] + cr[3] * 0.5;
+                const dx = Math.abs(cCx - pCx);
+                const dy = pCy - cCy; // positive when link is above price
+                if (!isGraphLinked && (dx > 280 || dy < -100 || dy > 220)) continue;
+                const dist = isGraphLinked ? 0 : Math.hypot(dx, Math.abs(dy));
+                if (dist < bestLinkDist) {
+                  bestLinkDist = dist;
+                  bestLink = cand;
+                }
+              }
+              if (bestLink) rawMatched = [bestLink];
+            }
+          }
 
           const targetRoleName = src.role40 || src.roleGroup || '';
           if (rawMatched.length > 0 && !allowedRegions && !excludedRegions && CONTENT_COLLECTION_ROLES.has(targetRoleName)) {
@@ -291,20 +595,53 @@ export function runExtractStep(
               }
             }
 
-            const dedupedItems: unknown[] = [];
+            const skipTextDedupForSource = Boolean(
+              (src.role40 && NO_TEXT_DEDUP_ROLES.has(src.role40)) ||
+                (src.roleGroup && NO_TEXT_DEDUP_ROLES.has(src.roleGroup)),
+            );
             const keptNodes: CycladeNode[] = [];
+            const keptPayloads: Array<{ nd: CycladeNode; txt: string; href: string }> = [];
+            const seenHref = new Set<string>();
             const seenNorm = new Set<string>();
             for (const nd of rawMatched) {
               if (droppedIdx.has(nd.idx)) continue;
               const txt = textOfNode(nd);
               const href = (nd.atom.href || '').trim();
-              const dedupKey = extractAttr === 'href' ? href.toLowerCase() : normExtractCmp(txt);
-              if (!dedupKey || seenNorm.has(dedupKey)) continue;
-              seenNorm.add(dedupKey);
+              if (extractAttr === 'href') {
+                const hk = href.toLowerCase();
+                if (!hk || seenHref.has(hk)) continue;
+                seenHref.add(hk);
+              } else if (skipTextDedupForSource || NO_TEXT_DEDUP_ROLES.has(nd.role40)) {
+                // Never deduplicate identical values on PRICE_VALUE / METRIC_VALUE / RATING_BADGE / TABLE_CELL / PROSE_BLOCK!
+                if (!txt) continue;
+              } else if (href) {
+                const hk = href.toLowerCase();
+                if (seenHref.has(hk)) continue;
+                seenHref.add(hk);
+              } else {
+                const tk = normExtractCmp(txt);
+                if (!tk || seenNorm.has(tk)) continue;
+                seenNorm.add(tk);
+              }
               keptNodes.push(nd);
-              dedupedItems.push(formatExtractedNode(nd, txt, href));
-              if (maxItems && dedupedItems.length >= maxItems) break;
+              keptPayloads.push({ nd, txt, href });
+              if (maxItems && keptNodes.length >= maxItems) break;
             }
+
+            const cardSiblings = extractAttr === 'card' ? assignCardSiblings(keptNodes, world) : null;
+            const dedupedItems: unknown[] = keptPayloads.map(({ nd, txt, href }) =>
+              formatExtractedNode(
+                nd,
+                txt,
+                href,
+                cardSiblings
+                  ? {
+                      price: cardSiblings.pricesByCardIdx.get(nd.idx),
+                      rating: cardSiblings.ratingsByCardIdx.get(nd.idx),
+                    }
+                  : undefined,
+              ),
+            );
 
             if (dedupedItems.length > 0) {
               val = dedupedItems;
@@ -346,10 +683,16 @@ export function runExtractStep(
           );
           if (r.resolved && r.nodeIdx >= 0) {
             const nd = world.nodes[r.nodeIdx];
-            const txt = extractNodePrimaryText(nd, world, src, false);
-            const href = (nd.atom.href || '').trim();
-            if ((txt || extractAttr === 'href') && matchesSemanticFilters(nd, txt, href)) {
-              val = formatExtractedNode(nd, txt, href);
+            if (!nd.atom.scrollClippedOut) {
+              const txt = extractNodePrimaryText(nd, world, src, false);
+              const href = (nd.atom.href || '').trim();
+              if (
+                (txt || extractAttr === 'href') &&
+                !(src.role40 === 'CARD_LINK' && isFakeBarePriceCardLink(nd, txt, href)) &&
+                matchesSemanticFilters(nd, txt, href)
+              ) {
+                val = formatExtractedNode(nd, txt, href);
+              }
             }
           }
           if (val === undefined) {
@@ -366,12 +709,13 @@ export function runExtractStep(
             const wantLbl = (src.label || '').trim().toLowerCase();
             if (hasExplicitFilters || src.role40 || src.roleGroup) {
               const filteredHits = world.nodes.filter((nd) => {
-                if (nd.atom.occluded || nd.atom.opticallyInvisible) return false;
+                if (nd.atom.occluded || nd.atom.opticallyInvisible || nd.atom.scrollClippedOut) return false;
                 if (src.role40 && nd.role40 !== src.role40) return false;
                 if (src.roleGroup && !matchesExtractRoleGroup(nd.role40, src.roleGroup)) return false;
                 const txt = extractNodePrimaryText(nd, world, src, false);
                 const href = (nd.atom.href || '').trim();
                 if (!txt && extractAttr !== 'href') return false;
+                if (src.role40 === 'CARD_LINK' && isFakeBarePriceCardLink(nd, txt, href)) return false;
                 if (
                   wantLbl &&
                   !txt.toLowerCase().includes(wantLbl) &&
@@ -392,7 +736,11 @@ export function runExtractStep(
           }
         }
       }
-      if (val !== undefined && val !== '') break;
+      if (isNonEmptyExtractVal(val)) {
+        fieldCap = srcCap;
+        fieldArrayMode = srcArrayMode || Array.isArray(val);
+        break;
+      }
     }
 
     const parsedVal = parseExtractedValue(val, spec.parseAs);
@@ -401,6 +749,9 @@ export function runExtractStep(
       parsedVal === undefined || parsedVal === null || parsedVal === '' || (Array.isArray(parsedVal) && parsedVal.length === 0);
     if (isEmpty) emptyFields.push(fieldName);
     const itemCount = Array.isArray(parsedVal) ? parsedVal.length : isEmpty ? 0 : 1;
+    if (Array.isArray(parsedVal)) {
+      arrayFieldMeta.push({ fieldName, length: parsedVal.length, cap: fieldCap, isArrayMode: fieldArrayMode });
+    }
     if (spec.minItems !== undefined && itemCount < spec.minItems) {
       extractWarnings.push(`extract field "${fieldName}" returned ${itemCount} item(s), below minItems=${spec.minItems}.`);
       if (spec.required) failedRequiredFields.push(`${fieldName} (${itemCount} < minItems=${spec.minItems})`);
@@ -408,6 +759,48 @@ export function runExtractStep(
       failedRequiredFields.push(`${fieldName} (empty)`);
     }
   }
+
+  // Parallel array length mismatch warning across sibling non-empty arrays sharing the same cap
+  const nonEmptyArrays = arrayFieldMeta.filter((m) => m.length > 0);
+  if (nonEmptyArrays.length >= 2) {
+    const byCap = new Map<number, typeof nonEmptyArrays>();
+    for (const m of nonEmptyArrays) {
+      const grp = byCap.get(m.cap) ?? [];
+      grp.push(m);
+      byCap.set(m.cap, grp);
+    }
+    for (const grp of byCap.values()) {
+      if (grp.length < 2) continue;
+      const distinctLens = new Set(grp.map((m) => m.length));
+      if (distinctLens.size > 1) {
+        const desc = grp.map((m) => `${m.fieldName}=${m.length}`).join(', ');
+        extractWarnings.push(
+          `Parallel array length mismatch (${desc}) — some cards may be missing values or filtered separately; consider extract: "card" for card-grouped output.`,
+        );
+      }
+    }
+  }
+
+  // Scroll-reveal lowOpacityBelowFold warning
+  const lowOpBelow = world.security?.lowOpacityBelowFold ?? world.retina?.champ?.security?.lowOpacityBelowFold ?? 0;
+  if (lowOpBelow > 0 && (emptyFields.length > 0 || arrayFieldMeta.length > 0)) {
+    extractWarnings.push(
+      `Page has ${lowOpBelow} lowOpacityBelowFold element(s) hidden by scroll-reveal animation — scroll before extract to capture below-the-fold content.`,
+    );
+  }
+
+  // Unscrolled multi-screen array extraction warning (e.g. 4 visible products out of 8 when screensBelow >= 0.5)
+  const { scrollY, screensBelow } = computeScreensBelow(world);
+  if (scrollY <= 40 && screensBelow >= 0.5) {
+    const uncappedArrays = arrayFieldMeta.filter((m) => m.isArrayMode && m.length > 0 && m.length < m.cap);
+    if (uncappedArrays.length > 0) {
+      const names = uncappedArrays.map((m) => `${m.fieldName}(${m.length})`).join(', ');
+      extractWarnings.push(
+        `Extracted array field(s) [${names}] on an unscrolled multi-screen page (${screensBelow.toFixed(1)} screens below) — additional items below the fold were not captured; scroll or paginate to extract the full list.`,
+      );
+    }
+  }
+
   return { outputs: out, emptyFields, extractWarnings, failedRequiredFields };
 }
 
@@ -437,7 +830,7 @@ export function verifyStepExpectation(
   }
   if (Array.isArray(expect.textContainsAny) && expect.textContainsAny.length > 0) {
     const visibleHay = world.nodes
-      .filter((nd) => !nd.atom.occluded && !nd.atom.opticallyInvisible && nd.atom.texte)
+      .filter((nd) => !nd.atom.occluded && !nd.atom.opticallyInvisible && !nd.atom.scrollClippedOut && nd.atom.texte)
       .map((nd) => nd.atom.texte)
       .join('\n')
       .toLowerCase();

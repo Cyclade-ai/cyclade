@@ -20,6 +20,25 @@ All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engin
 
 ---
 
+## Patch v1.2.2
+
+All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engine`, and `@cyclade/mcp`) ship together at **`1.2.2`**. The **`Cyclade-1.1`** model weights on Hugging Face ([`Cyclade-AI/cyclade-1`](https://huggingface.co/Cyclade-AI/cyclade-1), tag `v1.1.0`) are **unchanged** — users already on `v1.2.0` or `v1.2.1` do **not** need to re-pull model weights (users upgrading from `v1.0.x` or `v1.1.x` should run `npx -y @cyclade/mcp@1.2.2 pull`).
+
+### Security Hardening (Anti-IPI, Commit Gate, Dialogs, SSRF & Secrets)
+- **Zero-day `overflow-y:auto` Anti-IPI closure (`computePaintClipRect`)**: Computes true cumulative painted clip rectangles across ancestor `overflow: hidden|clip|auto|scroll|overlay` containers and CSS `clip-path: inset()`, closing clipped-offscreen prompt-injection leaks across `Cyclade-1D` (including `includeOffscreen`), control labels, and `find()`, while preserving genuine inner-pane scrolling and carousel neighbor visibility.
+- **Icon-only Commit Gate (`guardNameHint`) & modal guards**: Extracts icon-button accessible names strictly into isolated `guardNameHint` (never leaked into `Cyclade-1D` or error output) across `aria-label`, `title`, `aria-labelledby`, `<svg><title>`, `<img alt>`, and `<button title>`, blocks bare `"Delete"`/`"Remove"` icons, enforces anti-downgrade TOCTOU checks, and gates textless icon CTAs inside payment modals and CRUD `<dialog>` elements while keeping close crosses usable.
+- **Native JS dialog fail-closed & SSRF DNS resilience**: Handles native `alert()`/`confirm()`/`prompt()`/`beforeunload` dialogs fail-closed via `CommitGateError` without leaking prompt text; cancels timed-out per-lookup `c-ares` DNS resolvers with bounded concurrency limiters and strict fail-closed transient error handling ([PR #13](https://github.com/Cyclade-ai/cyclade/pull/13)); redacts secrets across `network`, `console`, and trace evidence; and confines `loadRegisteredFlow` against symlink escapes.
+
+### Perception, Layout, Hands & CDP Reliability
+- **Tables, lists, sliders & layout**: Preserves inline-rich `<li>` prose with `<kbd>`/`<code>`/`<a>`, `display:contents` flattening, strict zero-slack overflow containment, and Blink `::first-letter` glyph delegation ([PR #16](https://github.com/Cyclade-ai/cyclade/pull/16) + follow-up `::first-letter` & `inlineList` fixes); keeps row-structured table columns in `MAIN` instead of `LEFT_RAIL` ([PR #14](https://github.com/Cyclade-ai/cyclade/pull/14)) alongside right-rail model vetoing; matches untruncated LOI 2 inline link labels up to 240 chars ([PR #15](https://github.com/Cyclade-ai/cyclade/pull/15)); recovers `<p>` slider labels, clickable-row `<td>`/`<th>` cell text (with per-table `incompleteVisibleTables`), and painted non-`<button>` `+/-` icon buttons.
+- **Honest action verification & browser surface**: Reports explicit `unverified` outcomes instead of silent success when clicks or form actions produce no observable state change; adds PDF detection (filtering OOPIF viewer chrome), download filename sanitization, scoped TLS `NavigationError` hints, versioned model storage directories (backward-compatible with `v1.2.1` installs), and compact MCP diagnostics (`TOOLS` `<= 6000` chars, `0` `confirm_commit`).
+
+### `.webmcp` Compilation, Extraction & Flows
+- **Strict input validation & safe `readOnlyHint`**: Rejects unknown or missing required parameters fail-closed (while preserving `0`/`false`), compiles `readOnlyHint` safely (`GET` search = `true`, mutations / TodoMVC = `false`), removes ghost `mcpName` references, exposes `invokeVia` + `signatureStatus`, and hardens obstacle dismissal resilience (`autoDismiss`, mid-chain, `dismiss_obstacles`).
+- **Localized numeric expressions & multi-output flows**: Adds `parseStrictLocalizedNumber` across `expr.ts` (`num`/`min`/`max`/`sum`/`<`/`>`/`sortBy`) and `parseAs: 'number'`, supports multi-interpolated templates and native expressions in `flow.outputs`, upgrades card/catalog extraction (`extract:card`, identical-price preservation, `LEFT_RAIL` Col-1 recovery, semantic-before-amont resolution), and emits explicit warnings on zero-match roles or unscrolled multi-screen catalogs.
+
+---
+
 ## Patch v1.2.1
 
 All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engine`, and `@cyclade/mcp`) ship together at **`1.2.1`**. The **`Cyclade-1.1`** model weights on Hugging Face ([`Cyclade-AI/cyclade-1`](https://huggingface.co/Cyclade-AI/cyclade-1), tag `v1.1.0`) are **unchanged** — users already on `v1.2.0` do **not** need to re-pull model weights (users upgrading from `v1.0.x` or `v1.1.x` should run `npx -y @cyclade/mcp@1.2.1 pull`).
@@ -53,5 +72,5 @@ All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engin
 
 ## Credits
 
-- **Oleg Puzanov ([@puzanov](https://github.com/puzanov))** — Cyrillic & `RUB`/`₽` Commit Gate stake detection ([PR #8](https://github.com/Cyclade-ai/cyclade/pull/8)), `<label>` text preservation ([PR #9](https://github.com/Cyclade-ai/cyclade/pull/9)), and inline-rich / multi-line HTML table row support ([PR #10](https://github.com/Cyclade-ai/cyclade/pull/10)).
+- **Oleg Puzanov ([@puzanov](https://github.com/puzanov))** — Cyrillic & `RUB`/`₽` Commit Gate stake detection ([PR #8](https://github.com/Cyclade-ai/cyclade/pull/8)), `<label>` text preservation ([PR #9](https://github.com/Cyclade-ai/cyclade/pull/9)), inline-rich / multi-line HTML table row support ([PR #10](https://github.com/Cyclade-ai/cyclade/pull/10)), isolated/cancellable SSRF DNS resolvers with bounded concurrency ([PR #13](https://github.com/Cyclade-ai/cyclade/pull/13)), row-structured table column preservation in `MAIN` ([PR #14](https://github.com/Cyclade-ai/cyclade/pull/14)), untruncated LOI 2 inline link splicing ([PR #15](https://github.com/Cyclade-ai/cyclade/pull/15)), and Anti-IPI-guarded inline-rich `<li>` prose preservation ([PR #16](https://github.com/Cyclade-ai/cyclade/pull/16)).
 - **[@jameswagar](https://github.com/jameswagar)** — reported and diagnosed concurrent DNS guard timeouts on heavy CDN-backed pages and false-positive `LOGIN_WALL` labels without password inputs ([Issue #7](https://github.com/Cyclade-ai/cyclade/issues/7)).

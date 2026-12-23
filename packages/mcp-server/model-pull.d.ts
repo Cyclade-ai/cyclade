@@ -109,6 +109,16 @@ export declare function verifyLocalModels(
   modelsDir: string,
   opts?: { sha256?: string; manifest?: string },
 ): Promise<VerifyLocalModelsResult>;
+export declare function defaultVersionedModelsDir(baseModelsDir: string, revision?: string): string;
+export declare function resolveModelsDirWithLegacyFallback(
+  baseModelsDir: string,
+  opts?: { revision?: string; manifest?: string; sha256?: string },
+): Promise<{
+  dir: string;
+  check: VerifyLocalModelsResult;
+  legacyFallback: boolean;
+  legacyCheck?: VerifyLocalModelsResult;
+}>;
 export declare function buildModelManifest(
   modelsDir: string,
   opts?: { model?: string; outPath?: string },

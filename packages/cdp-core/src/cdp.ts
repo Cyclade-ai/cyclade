@@ -66,12 +66,14 @@ import {
 
 export {
   BlockedClickError,
+  CHROME_PDF_VIEWER_EXT_PREFIX,
   FieldFocusError,
   HORS_DE_LA_PAGE,
   PANNEAU_FERME,
   mkRef,
   modificateursCdp,
   pointDrifted,
+  sanitizeDownloadFilename,
   sleep,
   type CdpNetworkTap,
   type CdpSend,
@@ -96,12 +98,14 @@ export class CdpSession {
   readonly transport: CdpTransport;
   private unsubMsg: (() => void) | null = null;
   private unsubDetach: (() => void) | null = null;
-  acceptDialogs = true;
+  acceptDialogs = false;
   private dialogHandler: DialogHandler | null = null;
   dialogs: DialogRecord[] = [];
+  private readonly consumedDialogs = new WeakSet<DialogRecord>();
   console: ConsoleEntry[] = [];
   network: NetEntry[] = [];
   downloads: DownloadRecord[] = [];
+  downloadSeq = 0;
   tabEvents: TabEvent[] = [];
   private readonly eventListeners = new Map<keyof CdpSessionEventMap, Set<(payload: unknown) => void>>();
   private readonly routes: RouteEntry[] = [];
@@ -114,9 +118,14 @@ export class CdpSession {
   private fetchMode: 'off' | 'auth' | 'doc' | 'all' = 'off';
   private closeEmitted = false;
   private readonly consumedDownloads = new WeakSet<DownloadRecord>();
+  private readonly surfacedDownloadState = new Map<string, string>();
   private readonly pendingStorageOrigins = new Map<string, StorageOriginState>();
   private storageHydrationScriptId: string | null = null;
   lastMainDocStatus: number | null = null;
+  lastMainDocError: string | null = null;
+  mainFrameMimeType = '';
+  private readonly childFrameMimes = new Map<string, string>();
+  private readonly pdfViewerOopifSessions = new Set<string>();
   private readonly netById = new Map<string, NetEntry>();
   navEpoch = 0;
   hardNavEpoch = 0;
@@ -184,6 +193,9 @@ export class CdpSession {
       this.detached = true;
       this.vivante = false;
       this.mainFrameId = null;
+      this.mainFrameMimeType = '';
+      this.childFrameMimes.clear();
+      this.pdfViewerOopifSessions.clear();
       this.oopif.clear();
       this.clearAllIsolatedWorlds();
       const orphelines = [...this.enVol];
@@ -280,18 +292,34 @@ export class CdpSession {
     if (handler === 'accept') {
       this.acceptDialogs = true;
       this.dialogHandler = null;
-    } else if (handler === 'dismiss') {
+    } else if (handler === 'dismiss' || handler === null) {
       this.acceptDialogs = false;
       this.dialogHandler = null;
     } else {
+      // Fail-closed baseline whenever a custom handler is attached so timeouts/errors never auto-accept.
+      this.acceptDialogs = false;
       this.dialogHandler = handler;
     }
   }
 
+  /** Returns native JS dialogs observed since the last call (marks each record consumed). */
+  consumeDialogs(): DialogRecord[] {
+    const out: DialogRecord[] = [];
+    for (const rec of this.dialogs) {
+      if (this.consumedDialogs.has(rec)) continue;
+      this.consumedDialogs.add(rec);
+      out.push({ ...rec });
+    }
+    return out;
+  }
+
   recordDownload(rec: DownloadRecord): void {
-    const idx = this.downloads.findIndex((d) => d.path && rec.path && d.path === rec.path);
+    const idx = this.downloads.findIndex(
+      (d) => (rec.guid && d.guid === rec.guid) || (d.path && rec.path && d.path === rec.path),
+    );
     if (idx >= 0) this.downloads[idx] = rec;
     else {
+      this.downloadSeq += 1;
       this.downloads.push(rec);
       if (this.downloads.length > 200) this.downloads.shift();
     }
@@ -300,8 +328,83 @@ export class CdpSession {
     }
   }
 
+  /** Returns downloads newly observed or whose state transitioned since the last consume call. */
+  consumeDownloads(): DownloadRecord[] {
+    const out: DownloadRecord[] = [];
+    for (const rec of this.downloads) {
+      const key = rec.guid || rec.path || `${rec.at}:${rec.filename}`;
+      if (this.surfacedDownloadState.get(key) === rec.state) continue;
+      this.surfacedDownloadState.set(key, rec.state);
+      if (this.surfacedDownloadState.size > 400) {
+        const oldest = this.surfacedDownloadState.keys().next().value;
+        if (oldest !== undefined) this.surfacedDownloadState.delete(oldest);
+      }
+      out.push({ ...rec });
+    }
+    return out;
+  }
+
   getMainFrameId(): string | null {
     return this.mainFrameId;
+  }
+
+  getMainFrameMimeType(): string {
+    return this.mainFrameMimeType;
+  }
+
+  hasEmbeddedPdf(): boolean {
+    for (const mime of this.childFrameMimes.values()) {
+      if (mime === 'application/pdf' || mime.startsWith('application/pdf;')) return true;
+    }
+    const mainIsPdf =
+      this.mainFrameMimeType === 'application/pdf' || this.mainFrameMimeType.startsWith('application/pdf;');
+    return !mainIsPdf && this.pdfViewerOopifSessions.size > 0;
+  }
+
+  private ingestFrameTreeMimes(
+    node: { frame?: { id?: string; parentId?: string; mimeType?: string }; childFrames?: unknown[] } | undefined,
+  ): void {
+    if (!node) return;
+    const f = node.frame;
+    if (f) {
+      const mime = typeof f.mimeType === 'string' ? f.mimeType.toLowerCase() : '';
+      if (!f.parentId) {
+        if (mime && !this.mainFrameMimeType) this.mainFrameMimeType = mime;
+      } else if (f.id && mime) {
+        this.childFrameMimes.set(f.id, mime);
+      }
+    }
+    if (Array.isArray(node.childFrames)) {
+      for (const child of node.childFrames) {
+        this.ingestFrameTreeMimes(
+          child as { frame?: { id?: string; parentId?: string; mimeType?: string }; childFrames?: unknown[] },
+        );
+      }
+    }
+  }
+
+  /**
+   * Returns event-tracked main/child frame MIME telemetry with zero extra CDP overhead.
+   * Only falls back lazily to `Page.getFrameTree` when the main frame MIME is still unknown.
+   */
+  async resolveFrameMimes(): Promise<{ mainMime: string; hasEmbeddedPdf: boolean }> {
+    if (!this.mainFrameMimeType && !this.gone && !this.detached && this.vivante) {
+      const epoch = this.hardNavEpoch;
+      try {
+        const tree = (await this.cdpRace(
+          this.transport.sendCommand('Page.getFrameTree', {}),
+          'Page.getFrameTree',
+          800,
+          true,
+        )) as { frameTree?: { frame?: { id?: string; parentId?: string; mimeType?: string }; childFrames?: unknown[] } };
+        if (!this.gone && !this.detached && this.hardNavEpoch === epoch && tree?.frameTree) {
+          this.ingestFrameTreeMimes(tree.frameTree);
+        }
+      } catch {
+        /* non-fatal fallback */
+      }
+    }
+    return { mainMime: this.mainFrameMimeType, hasEmbeddedPdf: this.hasEmbeddedPdf() };
   }
 
   private async readInitialFrame(): Promise<void> {
@@ -313,7 +416,7 @@ export class CdpSession {
         'Page.getFrameTree',
         1200,
         true,
-      )) as { frameTree?: { frame?: { id?: string; parentId?: string } } };
+      )) as { frameTree?: { frame?: { id?: string; parentId?: string; mimeType?: string }; childFrames?: unknown[] } };
       const frame = tree?.frameTree?.frame;
       if (
         !this.gone &&
@@ -326,6 +429,7 @@ export class CdpSession {
         frame.id.trim()
       ) {
         this.mainFrameId = frame.id;
+        this.ingestFrameTreeMimes(tree.frameTree);
       }
     } catch {
       // Without a verified root, protected actions still wait for frameNavigated.
@@ -861,7 +965,11 @@ export class CdpSession {
   ): Promise<void> {
     return clickNodeImpl(this.host, ref, etape, beforePress);
   }
-  typeTextNode(ref: NodeRef, text: string, opts: { blur?: boolean; strictOcclusion?: boolean } = {}): Promise<void> {
+  typeTextNode(
+    ref: NodeRef,
+    text: string,
+    opts: { blur?: boolean; strictOcclusion?: boolean } = {},
+  ): Promise<{ preBlurValue: string | null }> {
     return typeTextNodeImpl(this.host, ref, text, opts);
   }
   pressKey(key: string, sessionId?: string | null): Promise<void> {

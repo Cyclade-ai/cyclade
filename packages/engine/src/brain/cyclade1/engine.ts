@@ -26,6 +26,9 @@ import { UNIVERSAL_ICON_CONCEPTS } from "./icon-concepts";
 import { cosineVec } from "./similarity-guard";
 import { Potion101JsTokenizer } from "./tokenizer";
 
+/** Canonical versioned model directory segment (`~/.cyclade/models/v1.1.0/`). */
+export const DEFAULT_MODEL_VERSION = 'v1.1.0';
+
 /** Canonical SHA-256 digest of the official Cyclade-1.1 Potion-101 vocabulary (`potion101_32k/potion101_vocab.json`). */
 export const CANONICAL_POTION101_VOCAB_SHA256 =
   '9e7090e382a75f85f7788f7644554924c31c234b387352be83439af935ac3a1c';
@@ -321,8 +324,10 @@ export class Cyclade1OnnxEngine {
         ? path.join(home, '.cyclade')
         : '';
     if (cycladeHome) {
-      const candidate = path.join(cycladeHome, 'models', 'cyclade-1-int8.onnx');
-      if (fs.existsSync(candidate)) return candidate;
+      const versioned = path.join(cycladeHome, 'models', DEFAULT_MODEL_VERSION, 'cyclade-1-int8.onnx');
+      if (fs.existsSync(versioned)) return versioned;
+      const legacy = path.join(cycladeHome, 'models', 'cyclade-1-int8.onnx');
+      if (fs.existsSync(legacy)) return legacy;
     }
     return null;
   }
@@ -350,6 +355,7 @@ export class Cyclade1OnnxEngine {
         ? path.join(home, '.cyclade')
         : '';
     const candidates = [
+      cycladeHome ? path.join(cycladeHome, 'models', DEFAULT_MODEL_VERSION, 'potion101_32k') : '',
       cycladeHome ? path.join(cycladeHome, 'models', 'potion101_32k') : '',
       ...(explicitCycladeHome
         ? []

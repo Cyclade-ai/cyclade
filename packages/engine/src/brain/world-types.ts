@@ -141,6 +141,8 @@ export interface PageSignals {
   httpStatus?: number;
   antiBot?: AntiBotSignal;
   consentWall?: boolean;
+  pdfDocument?: boolean;
+  embeddedPdf?: boolean;
 }
 
 export interface CycladeWorld {
@@ -173,6 +175,8 @@ export interface CycladeWorld {
   readonly potionLoaded: boolean;
   readonly hasScrim: boolean;
   readonly occludedCount: number;
+  /** Number of Plan-0 atoms occluded specifically by a `zPlane >= 1` overlay/scrim (excludes same-plane Plan-0 overlaps). */
+  readonly occludedByOverlayCount?: number;
   readonly blockingOverlay: boolean;
   readonly loading: boolean;
   readonly security?: PerceptualSecurityStats;

@@ -338,6 +338,43 @@ export async function verifyLocalModels(modelsDir, opts = {}) {
   return { ok, modelsDir: dir, manifestUsed: manifestSource || undefined, files: results };
 }
 
+/** Returns the versioned model directory (`<baseModelsDir>/<revision>`, e.g. `~/.cyclade/models/v1.1.0`). */
+export function defaultVersionedModelsDir(baseModelsDir, revision = DEFAULT_HF_REVISION) {
+  const safeRev = assertSafeRelPath(revision);
+  if (safeRev.includes('/')) {
+    throw new Error(`Unsafe model revision segment: "${revision}"`);
+  }
+  return path.resolve(baseModelsDir, safeRev);
+}
+
+/**
+ * Resolves the active local models directory with read-only legacy fallback:
+ * checks `<baseModelsDir>/<revision>` first; if absent, checks legacy `<baseModelsDir>`
+ * read-only for 100% backward compatibility with existing verified v1.2.1 installs.
+ * Fresh pulls/repairs still target the versioned directory.
+ */
+export async function resolveModelsDirWithLegacyFallback(baseModelsDir, opts = {}) {
+  const revision = opts.revision || DEFAULT_HF_REVISION;
+  const legacyDir = path.resolve(baseModelsDir);
+  const versionedDir = defaultVersionedModelsDir(legacyDir, revision);
+  const versionedCheck = await verifyLocalModels(versionedDir, opts);
+  if (versionedCheck.ok) {
+    return { dir: versionedDir, check: versionedCheck, legacyFallback: false };
+  }
+  const hasAnyVersioned = versionedCheck.files.some((f) => f.present);
+  if (!hasAnyVersioned) {
+    const legacyCheck = await verifyLocalModels(legacyDir, opts);
+    if (legacyCheck.ok) {
+      return { dir: legacyDir, check: legacyCheck, legacyFallback: true };
+    }
+    const hasLegacyMismatch = legacyCheck.files.some((f) => f.mismatch);
+    if (hasLegacyMismatch) {
+      return { dir: versionedDir, check: versionedCheck, legacyFallback: false, legacyCheck };
+    }
+  }
+  return { dir: versionedDir, check: versionedCheck, legacyFallback: false };
+}
+
 /**
  * Build a deterministic Hugging Face release bundle manifest (`manifest.json`)
  * with exact SHA-256 digests and byte sizes for all present artifacts in `modelsDir`.

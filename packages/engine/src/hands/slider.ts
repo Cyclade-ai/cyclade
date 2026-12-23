@@ -18,6 +18,7 @@ export async function setRangeSliderViaNativeProtocol(
   if (!oid) return null;
 
   let r: { result?: { value?: { ok: boolean; value: string; method: string } | null } } | null = null;
+  let evalThrew = false;
   try {
     r = (await sendFn('Runtime.callFunctionOn', {
       objectId: oid,
@@ -137,28 +138,33 @@ export async function setRangeSliderViaNativeProtocol(
           }
           const finalSnap = applyRaw(bestIdx, true);
           await commitRelease(finalSnap);
+          const curVt = numOf(el.getAttribute('aria-valuetext'));
+          const ok = Number.isFinite(curVt) && Math.abs(curVt - want) < 1e-6;
           return {
-            ok: Math.abs(numOf(el.getAttribute('aria-valuetext')) - want) < 1e-6,
+            ok,
             value: el.getAttribute('aria-valuetext') || el.value,
-            method: 'range-valuetext-bsearch',
+            method: ok ? 'range-valuetext-bsearch' : 'slider-unverified',
           };
         }
       }
 
       const finalSnap = applyRaw(want, true);
       await commitRelease(finalSnap);
+      const actual = el.valueAsNumber;
+      const ok = el.isConnected && Number.isFinite(actual) && Math.abs(actual - want) < 1e-6;
       return {
-        ok: Math.abs(el.valueAsNumber - want) < 1e-6,
+        ok,
         value: el.getAttribute('aria-valuetext') || el.value,
-        method: 'range-native',
+        method: ok ? 'range-native' : 'slider-unverified',
       };
     }`,
       returnByValue: true,
-    }).catch(() => null)) as { result?: { value?: { ok: boolean; value: string; method: string } | null } } | null;
+    }).catch(() => { evalThrew = true; return null; })) as { result?: { value?: { ok: boolean; value: string; method: string } | null } } | null;
   } finally {
     void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});
   }
 
+  if (evalThrew) return { ok: false, value: '', method: 'slider-unverified' };
   return r?.result?.value ?? null;
 }
 
@@ -342,10 +348,11 @@ export async function setAriaSliderValue(
       }
     }
 
+    const ok = Math.abs(cur - want) < 1e-6;
     return {
-      ok: Math.abs(cur - want) < 1e-6,
+      ok,
       value: curStr,
-      method: usedDrag ? 'aria-slider-drag+keys' : 'aria-slider-keys',
+      method: ok ? (usedDrag ? 'aria-slider-drag+keys' : 'aria-slider-keys') : 'slider-unverified',
     };
   } finally {
     void sendFn('Runtime.releaseObject', { objectId: oid }).catch(() => {});

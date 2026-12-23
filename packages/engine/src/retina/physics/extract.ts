@@ -56,6 +56,7 @@ export function extraireChampPhysique(snap: unknown, opts: OptionsPhysique = {})
     strippedHiddenNodes: 0,
     unicodeStrippedNodes: 0,
     pixelAuditedNodes: 0,
+    lowOpacityBelowFold: 0,
     reasons: {},
   };
   const countedHiddenNodes = new Set<string>();

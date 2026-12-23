@@ -146,8 +146,12 @@ async function setVirtualEditorValue(
   const res = probe?.result?.value;
   if (!res) return null;
   if (res.kind === 'done') {
+    if (!res.ok && res.method === 'virtual-editor-covered') {
+      return { ok: false, value: res.value, method: 'virtual-editor-covered' };
+    }
     await sleep(30);
-    return { ok: res.ok && valueMatches(text, res.value, false), value: res.value, method: res.method };
+    const ok = res.ok && valueMatches(text, res.value, false);
+    return { ok, value: res.value, method: ok ? res.method : 'type-unverified' };
   }
 
   const focused = async () => (await cdp.readControlContactState(mkRef(backendId, sessionId)))?.focused;
@@ -157,12 +161,13 @@ async function setVirtualEditorValue(
   await performPress(cdp, 'Meta+a', sessionId);
   if (!(await focused())) return lost;
   await performPress(cdp, 'Backspace', sessionId);
-  if (!(await focused())) return lost;
+  if (!(await focused())) return { ok: false, value: '', method: 'type-unverified' };
   if (text.length > 0) await sendFn('Input.insertText', { text });
   await sleep(35);
   const state = await cdp.readControlContactState(mkRef(backendId, sessionId));
   const value = state?.value ?? null;
-  return { ok: valueMatches(text, value, false), value: value ?? '', method: 'virtual-editor-kbd' };
+  const ok = valueMatches(text, value, false);
+  return { ok, value: value ?? '', method: ok ? 'virtual-editor-kbd' : 'type-unverified' };
 }
 
 /** Saisie adaptative framework-proof (CDP keys + CodeMirror/Ace/Monaco + React/Vue + contenteditable + sliders). */
@@ -170,7 +175,13 @@ export async function performType(
   cdp: CdpSession,
   node: CycladeNode,
   text: string,
-  opts: { submit?: boolean; blur?: boolean; onKeysSent?: () => void; beforeSubmit?: () => Promise<void> } = {},
+  opts: {
+    submit?: boolean;
+    blur?: boolean;
+    onKeysSent?: () => void;
+    beforeSubmit?: () => Promise<void>;
+    getAppRequestSeq?: () => number;
+  } = {},
 ): Promise<{ ok: boolean; value: string; method: string; blocked?: string }> {
   const a = node.atom;
   const sessionId = a.frameSessionId ?? null;
@@ -207,11 +218,18 @@ export async function performType(
       return fail('field_changed');
     }
     const status = await replaceNumber(cdp, node, beforeSt.value, text, doBlur, !!opts.submit);
-    if (status !== 'ok') return fail(status);
+    if (status !== 'ok') {
+      if (status === 'edit_unverified' || status === 'value_changed') {
+        return { ok: false, value: '', method: 'type-unverified', blocked: status };
+      }
+      return fail(status);
+    }
     opts.onKeysSent?.();
     await sleep(30);
     const current = await cdp.readControlContactState(ref).catch(() => null);
-    if (!current?.connected || current.inputType !== 'number' || current.value !== text) return fail('value_changed');
+    if (!current?.connected || current.inputType !== 'number' || current.value !== text) {
+      return { ok: false, value: '', method: 'type-unverified', blocked: 'value_changed' };
+    }
     if (opts.submit) {
       if (!current.focused || current.readOnly || current.disabled) return fail('field_changed');
       await submit();
@@ -260,8 +278,10 @@ export async function performType(
   if (!native && !(a.isEditable && beforeSt.isContentEditable)) {
     return { ok: false, value: '', method: 'not-editable', blocked: 'not_editable' };
   }
+  const seqBeforeKeys = opts.getAppRequestSeq?.() ?? 0;
+  let typedRes: { preBlurValue: string | null } | undefined;
   try {
-    await cdp.typeTextNode(ref, safeText, { blur: doBlur, strictOcclusion: true });
+    typedRes = await cdp.typeTextNode(ref, safeText, { blur: doBlur, strictOcclusion: true });
   } catch (error) {
     if (!(error instanceof FieldFocusError)) throw error;
     return { ok: false, value: '', method: 'cdp-keys', blocked: 'focus_changed' };
@@ -302,15 +322,27 @@ export async function performType(
     }
   }
 
+  const appSeqAdvanced = opts.getAppRequestSeq ? opts.getAppRequestSeq() !== seqBeforeKeys : false;
+  const changedBeforeBlur =
+    typedRes?.preBlurValue !== null &&
+    typedRes?.preBlurValue !== undefined &&
+    typedRes.preBlurValue !== beforeSt.value;
   if (!matches(finalVal)) {
-    const after2 = await setInputViaNativeProtocol(cdp, a.backendId, sessionId, safeText, doBlur);
-    if (after2 !== null) {
-      finalVal = after2;
-      method = 'native-protocol';
+    // Only invoke the native-protocol fallback when the field stayed completely unchanged
+    // both before and after blur (`finalVal === beforeSt.value && !changedBeforeBlur`) AND no app XHR/fetch
+    // fired during `typeTextNode` (prevents double server POST AND double synchronous blur-commit!).
+    if (finalVal === beforeSt.value && !changedBeforeBlur && !appSeqAdvanced) {
+      const after2 = await setInputViaNativeProtocol(cdp, a.backendId, sessionId, safeText, doBlur);
+      if (after2 !== null) {
+        finalVal = after2;
+        method = 'native-protocol';
+      }
+    } else {
+      method = 'type-unverified';
     }
   }
 
-  if (!matches(finalVal)) return { ok: false, value: finalVal ?? '', method };
+  if (!matches(finalVal)) return { ok: false, value: finalVal ?? '', method: 'type-unverified' };
   if (opts.submit) {
     if (isComboboxOrSearch) await sleep(65);
     await submit();

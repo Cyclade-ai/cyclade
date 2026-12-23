@@ -1,5 +1,5 @@
 import { declaredWrites, sensitiveFormRoute, writeParameter } from "../form-action";
-import type { BoiteVisuelle, Rect } from "../physics-types";
+import { sanitizePerceptualText, type BoiteVisuelle, type Rect } from "../physics-types";
 import {
   EDITORIAL_HEADING_TAGS,
   INTERACTIVE_TAGS,
@@ -13,6 +13,7 @@ import {
   rectArea,
 } from "./css-optics";
 import type { DocFullState } from "./doc-helpers";
+import { buildLabelActionBinder, resolveLabelledByGuardHints } from "./guard-hints";
 import type { RawNodeInfo } from "./raw-types";
 
 export function finalizeDocCandidates(d: DocFullState): void {
@@ -23,6 +24,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
     strAt,
     nodeType,
     nodeName,
+    nodeValue,
     backendIds,
     attrsArr,
     shadowTypeRaw,
@@ -123,10 +125,12 @@ export function finalizeDocCandidates(d: DocFullState): void {
   };
   const sensitiveButton = (ni: number) => activation(ni) |
     Number(routeWrites.has(ni) || (postOwners.has(ni) && fieldWrites.has(postOwners.get(ni)!)));
+  const bindLabelActionTarget = buildLabelActionBinder(d, sensitiveButton);
   const implicitWrites = new Map<number, number>();
   for (const r of raws) {
     if (r.isSubmitButton) r.sensitiveSubmission = sensitiveButton(r.ni);
     else if (r.isClickable || r.editable) r.sensitiveSubmission = activation(r.ni);
+    if (bindLabelActionTarget) bindLabelActionTarget(r);
     const owner = implicitOwners.get(r.ni);
     if (owner !== undefined) {
       if (!implicitWrites.has(owner)) {
@@ -147,7 +151,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
       }
     }
     const rtxt = (r.text || r.nameHint || '').trim().slice(0, 120);
-    if (r.idAttr && rtxt) {
+    if (r.idAttr && rtxt && !r.scrollClippedOut) {
       const sk = `${r.shadowScope}:${r.idAttr}`;
       const first = textByScopeId.get(sk);
       if (!first) textByScopeId.set(sk, { text: rtxt, bid: r.bid });
@@ -170,7 +174,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
         }
         r.isClickable = true;
       }
-      if (rtxt) {
+      if (rtxt && !r.scrollClippedOut) {
         if (r.forAttr) {
           const fk = `${r.shadowScope}:${r.forAttr}`;
           const first = labelTextByFor.get(fk);
@@ -336,23 +340,24 @@ export function finalizeDocCandidates(d: DocFullState): void {
 
   // ── Extraction des Enceintes Visuelles (Boîtes Gestalt) + détection Scrim ──
   for (const r of raws) {
-    // Exclure les pseudo-éléments CSS (`::BEFORE`, `::AFTER`, `::MARKER`) : un voile décoratif de hero `::AFTER`
-    // en `position: absolute` ne doit JAMAIS devenir le `scrim` global et polluer le Plan Z !
-    if (r.tag.startsWith('::')) continue;
+    // Exclure les pseudo-éléments CSS (`::BEFORE`, `::AFTER`, `::MARKER`) et boîtes entièrement rognées hors
+    // de leur ancêtre scrollable/clippant (`scrollClippedOut`) : une boîte invisible ne doit JAMAIS devenir `scrim`/`blockingOverlay` !
+    if (r.tag.startsWith('::') || r.scrollClippedOut) continue;
     const area = rectArea(r.docRect);
     if (area < 900) continue; // trop petit pour être une enceinte
     const isVisualBox = r.optique.hasBorder || r.optique.hasShadow || r.optique.bgDelta >= 0.055 || r.scrollable || r.roleAttr === 'dialog' || r.tag === 'DIALOG' || r.tag === 'FORM' || r.tag === 'FIELDSET';
     // Scrim / voile de fond :
     //   - `position: fixed|sticky` couvrant ≥ 45 % du viewport, semi-transparent (`0.15..0.92`) et ≤ 4 enfants ;
     //   - OU `position: absolute` plein-cadre (commençant près du haut `vy <= 40` et couvrant ≥ 72 % du viewport).
-    const coversVp = intersectionArea(r.vpRect, [0, 0, vw, vh]) / vpArea;
+    const boxVisVp = r.paintClipVpRect ?? r.vpRect;
+    const coversVp = intersectionArea(boxVisVp, [0, 0, vw, vh]) / vpArea;
     const effBgAlpha = r.optique.ownBgAlpha * r.optique.opacity;
     const hasTintScrim = effBgAlpha >= 0.15 && (r.childCount === 0 ? effBgAlpha <= 0.96 : effBgAlpha <= 0.92);
     const hasBlurScrim = Boolean(r.hasBackdropBlur) && r.optique.opacity >= 0.5 && effBgAlpha <= 0.96;
     const isScrim =
       (hasTintScrim || hasBlurScrim) &&
       r.childCount <= 4 &&
-      ((r.fixedOrSticky && coversVp >= 0.45) || (r.position === 'absolute' && coversVp >= 0.72 && r.vpRect[1] <= 40));
+      ((r.fixedOrSticky && coversVp >= 0.45) || (r.position === 'absolute' && coversVp >= 0.72 && boxVisVp[1] <= 40));
     if (!isVisualBox && !isScrim) continue;
     // Éviter le wrapper pleine-page non-scrim
     if (!isScrim && r.docRect[2] >= vw * 0.98 && r.docRect[3] >= state.docHeight * 0.92 && !r.fixedOrSticky) continue;
@@ -362,6 +367,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
       tag: r.tag,
       docRect: r.docRect,
       vpRect: r.vpRect,
+      ...(r.paintClipVpRect ? { paintClipVpRect: r.paintClipVpRect } : {}),
       paintOrder: r.paintOrder,
       zPlane: 0,
       fixedOrSticky: r.fixedOrSticky,
@@ -381,8 +387,8 @@ export function finalizeDocCandidates(d: DocFullState): void {
       r.position === 'absolute' &&
       effBgAlpha >= 0.85 &&
       (r.optique.hasShadow || r.optique.hasBorder) &&
-      rectArea(r.vpRect) >= 8000 &&
-      rectArea(r.vpRect) <= vpArea * 0.85 &&
+      rectArea(boxVisVp) >= 8000 &&
+      rectArea(boxVisVp) <= vpArea * 0.85 &&
       r.tag !== 'BODY' &&
       r.tag !== 'MAIN' &&
       r.tag !== 'HEADER' &&
@@ -601,6 +607,8 @@ export function finalizeDocCandidates(d: DocFullState): void {
     }
   }
 
+  resolveLabelledByGuardHints(d);
+
   // Un atome est retenu s'il est :
   //  - un contrôle natif ou cliquable feuille / semi-feuille ;
   //  - une vraie image / photo / hero / avatar / logo visible (`isMediaImage`) ;
@@ -710,7 +718,13 @@ export function finalizeDocCandidates(d: DocFullState): void {
     };
     const hasPaintedPseudoIcon = (k: number): boolean => {
       const kr = niRect[k];
-      if (!kr || kr[2] < 4 || kr[3] < 4 || kr[2] > 64 || kr[3] > 64) return false;
+      const validPseudoDim = Boolean(
+        kr &&
+          ((kr[2] >= 4 && kr[3] >= 4) ||
+            (kr[2] >= 8 && kr[3] >= 2) ||
+            (kr[3] >= 8 && kr[2] >= 2)),
+      );
+      if (!kr || !validPseudoDim || kr[2] > 64 || kr[3] > 64) return false;
       const kd = styleAt(k, 0);
       const kv = styleAt(k, 1);
       if (kd === 'none' || kv === 'hidden' || kv === 'collapse') return false;
@@ -777,6 +791,15 @@ export function finalizeDocCandidates(d: DocFullState): void {
         r.toolbarGlyph = maskedGlyph(r);
         if (r.toolbarGlyph) r.graphicOnly = true;
       }
+      if (r.buttonGlyph || r.toolbarGlyph) {
+        const wiped = r.text.replace(/\s+/g, ' ').trim().slice(0, 256);
+        if (wiped) {
+          const existing = r.guardNameHints ?? [];
+          if (!existing.some((h) => h.toLowerCase() === wiped.toLowerCase())) {
+            r.guardNameHints = [wiped, ...existing].slice(0, 4);
+          }
+        }
+      }
     }
     if (!r.text && r.nameHint && !r.externalLabelBids?.length &&
         (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button') &&
@@ -786,7 +809,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
       r.graphicOnly = true;
     }
     if (graphic && !r.text && !r.externalLabelBids?.length &&
-        (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button' || r.cursorPointer)) r.graphicOnly = true;
+        (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button' || r.cursorPointer || r.hasListener)) r.graphicOnly = true;
     const isZeroTextIconBtn = r.toolbarGlyph || smallControl &&
       (graphic ||
         ((r.tag === 'BUTTON' || r.roleAttr === 'button' || (r.tag === 'A' && (r.hasListener || r.cursorPointer))) &&
@@ -838,7 +861,8 @@ export function finalizeDocCandidates(d: DocFullState): void {
     // Éviter le doublon d'un <a> image-seule quand son enfant <img> porte déjà le href et l'imgSrc
     if (r.isImgLinkOnly && rawImgByParent.has(r.ni)) continue;
 
-    // Éviter le doublon d'un <span>/<i> interne à l'intérieur d'un <button>/<a> déjà retenu (texte identique ou icône vide)
+    // Éviter le doublon d'un <span>/<b>/<i> interne à l'intérieur d'un <button>/<a> déjà retenu
+    // (texte identique, icône vide, ou enfant de formatage inline dont le texte est déjà contenu dans le `<a>`/`<button>` parent de la même cellule).
     if (!isNativeControl && !isRoleControl && !r.hasListener && !isMediaImage && r.parentIdx >= 0) {
       const p = rawByNi[r.parentIdx];
       if (
@@ -847,6 +871,32 @@ export function finalizeDocCandidates(d: DocFullState): void {
         ((p.text === r.text && r.text.length > 0) || (!r.text && !r.nameHint && !p.text))
       ) {
         continue;
+      }
+      if (
+        r.tableCell &&
+        r.text.length > 0 &&
+        /^(?:SPAN|B|STRONG|EM|I|SMALL|SUP|SUB|U|MARK|TIME|CODE|ABBR)$/.test(r.tag)
+      ) {
+        let dupInCellParent = false;
+        let up = r.parentIdx;
+        for (let hop = 0; hop < 3 && up >= 0; hop++, up = parentOf(up)) {
+          const ap = rawByNi[up];
+          if (!ap) continue;
+          if (
+            (ap.tag === 'A' || ap.tag === 'BUTTON' || ap.roleAttr === 'link' || ap.roleAttr === 'button') &&
+            ap.tableCell &&
+            ap.tableCell.table === r.tableCell.table &&
+            ap.tableCell.row === r.tableCell.row &&
+            ap.tableCell.cell === r.tableCell.cell &&
+            ap.text.length >= r.text.length &&
+            ap.text.replace(/\s+/g, ' ').includes(r.text.replace(/\s+/g, ' '))
+          ) {
+            dupInCellParent = true;
+            break;
+          }
+          if (INTERACTIVE_TAGS.has(ap.tag) || ap.tag === 'TD' || ap.tag === 'TH') break;
+        }
+        if (dupInCellParent) continue;
       }
     }
     preCandidates.push(r);

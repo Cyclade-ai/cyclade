@@ -118,7 +118,7 @@ export function relativeMatcher(world: CycladeWorld, spec: SemanticAnchor['relat
   }
   const peers: Array<{ idx: number; fixed: boolean; variable: boolean }> = [];
   for (const { idx, atom } of world.nodes) {
-    if (!atom.texte || atom.occluded || atom.opticallyInvisible) continue;
+    if (!atom.texte || atom.occluded || atom.opticallyInvisible || atom.scrollClippedOut) continue;
     const padded = ' ' + fold(atom.texte) + ' ';
     const contains = (part: string) => padded.includes(' ' + part + ' ');
     const fixed = alternatives.some(contains);

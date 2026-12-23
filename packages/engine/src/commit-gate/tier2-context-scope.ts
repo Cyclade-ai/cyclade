@@ -44,6 +44,7 @@ export function hasFinancialOrAuthInputs(world: CycladeWorld): boolean {
     (n) =>
       !n.atom.occluded &&
       !n.atom.opticallyInvisible &&
+      !n.atom.scrollClippedOut &&
       n.atom.isNativeInput &&
       FINANCIAL_OR_AUTH_INPUT_META_RE.test(
         `${n.atom.domName} ${n.atom.placeholder} ${n.atom.inputType} ${n.atom.texte}`,
@@ -57,6 +58,7 @@ export function hasFinancialInputsOnly(world: CycladeWorld): boolean {
     (n) =>
       !n.atom.occluded &&
       !n.atom.opticallyInvisible &&
+      !n.atom.scrollClippedOut &&
       n.atom.isNativeInput &&
       FINANCIAL_INPUT_META_RE.test(
         `${n.atom.domName} ${n.atom.placeholder} ${n.atom.inputType} ${n.atom.texte}`,
@@ -90,7 +92,7 @@ export function isTransactionalContext(world: CycladeWorld): boolean {
   if (TRANSACTIONAL_URL_RE.test(world.url || '')) return true;
   for (const nd of world.nodes) {
     const a = nd.atom;
-    if (a.occluded || a.opticallyInvisible) continue;
+    if (a.occluded || a.opticallyInvisible || a.scrollClippedOut) continue;
     if (a.frameOrigin === 'cross-origin' && a.isNativeInput) return true;
     if (
       a.isNativeInput &&
@@ -121,6 +123,7 @@ export function collectSameOverlayNodes(world: CycladeWorld, node: CycladeNode):
         (a.zPlane >= 1 && a.fixedRootId > 0 && n.atom.zPlane >= 1 && n.atom.fixedRootId === a.fixedRootId)) &&
       !n.atom.occluded &&
       !n.atom.opticallyInvisible &&
+      !n.atom.scrollClippedOut &&
       (n.atom.frameSessionId || '') === fSid &&
       (n.atom.frameId || '') === fId,
   );
@@ -237,6 +240,7 @@ export function collectLocalControlContext(world: CycladeWorld, node: CycladeNod
       n !== node &&
       !n.atom.occluded &&
       !n.atom.opticallyInvisible &&
+      !n.atom.scrollClippedOut &&
       (n.atom.frameSessionId || '') === fSid &&
       (n.atom.frameId || '') === fId &&
       n.atom.zPlane === a.zPlane &&

@@ -27,6 +27,7 @@ export function detectPageSignals(
   title: string,
   nodes: readonly CycladeNode[],
   httpStatus?: number | null,
+  pdf?: { mainPdf?: boolean; embeddedPdf?: boolean },
 ): PageSignals | undefined {
   const cleanTitle = sanitizePerceptualText(title || '').clean.replace(/\s+/g, ' ').trim();
   let visibleCount = 0;
@@ -99,10 +100,15 @@ export function detectPageSignals(
     CONSENT_WALL_ACCEPT_RE.test(joinedInteractive) &&
     !CONSENT_WALL_REJECT_RE.test(joinedInteractive);
 
-  if (validStatus === undefined && !antiBot && !consentWall) return undefined;
+  const pdfDocument = Boolean(pdf?.mainPdf);
+  const embeddedPdf = !pdfDocument && Boolean(pdf?.embeddedPdf);
+
+  if (validStatus === undefined && !antiBot && !consentWall && !pdfDocument && !embeddedPdf) return undefined;
   return {
     ...(validStatus !== undefined ? { httpStatus: validStatus } : {}),
     ...(antiBot ? { antiBot } : {}),
     ...(consentWall ? { consentWall: true } : {}),
+    ...(pdfDocument ? { pdfDocument: true } : {}),
+    ...(embeddedPdf ? { embeddedPdf: true } : {}),
   };
 }

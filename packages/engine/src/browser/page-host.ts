@@ -1,4 +1,4 @@
-import type { CdpSession } from '@cyclade/cdp-core';
+import type { CdpSession, DownloadRecord } from '@cyclade/cdp-core';
 import type { Cyclade1OnnxEngine } from '../brain/cyclade1';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
 import type { CommitGateRequest } from '../hands/hands';
@@ -65,7 +65,7 @@ export interface PageRuntimeHost {
     gotoOpts?: GotoOptions,
     openingForm?: { signal?: AbortSignal },
   ): Promise<{
-    result: PageActionOutcome & { url: string; httpStatus?: number; botChallenge?: boolean };
+    result: PageActionOutcome & { url: string; httpStatus?: number; botChallenge?: boolean; download?: DownloadRecord };
     paint: FieldPaint;
   }>;
   enforceCommitGate(

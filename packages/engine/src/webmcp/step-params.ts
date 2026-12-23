@@ -3,7 +3,8 @@
  */
 
 import { foldLabel as foldCmp } from '../labels';
-import { isMainContentRegion } from '../shared/regions';
+import { isMainContentRegion, matchesRegionName } from '../shared/regions';
+import { matchesExtractRoleGroup } from './anchor-learn';
 import { isSensitiveFieldLabel, sanitizeSecretValue } from './schema-regex';
 import type {
   SemanticAnchor,
@@ -19,6 +20,10 @@ export const SHORT_NUMERIC_DAY_RE = /^\d{1,2}$/;
 const PRICE_OR_METRIC_RE = /(?:€|\$|£|¥|\b(?:eur|usd|gbp|km|mi|results?|resultats?|avis|reviews?)\b|%)/i;
 const PLURAL_COLLECTION_KEY_RE =
   /^(?:items|results|creators|listings|hotels|products|offers|cards|reviews|articles|posts|entries|records|rows|profiles|users|companies|jobs|flights|events|places|matches|tracks|videos|books|stories|deals|creators_list|repos|repositories|trains|trips|routes|tickets|packages|issues|commits|prs|pull_requests|branches|releases|messages|emails|orders|invoices|contacts|tasks|notes|files|channels|comments|locations|stations|tools|skills)$/i;
+const PRICE_KEY_RE = /^(?:(?:[a-z0-9]+_)?(?:price|prices|prix|tarif|tarifs|cost|costs|amount|amounts|montant|montants))$/i;
+const PLURAL_PRICE_KEY_RE = /^(?:(?:[a-z0-9]+_)?(?:prices|prix|tarifs|costs|amounts|montants))$/i;
+const RATING_KEY_RE = /^(?:(?:[a-z0-9]+_)?(?:rating|ratings|note|notes|score|scores|stars|etoiles))$/i;
+const PLURAL_RATING_KEY_RE = /^(?:(?:[a-z0-9]+_)?(?:ratings|notes|scores|stars|etoiles))$/i;
 
 export function substituteParamInText(
   rawText: string,
@@ -318,7 +323,49 @@ export function synthesizeExtractStep(
         bestRole = r;
       }
     }
+    const lwMainHeadingCount = lwMain.filter((nd) => nd.role40 === 'HEADING_SECTION').length;
+    if (lwMainHeadingCount >= 2 && lwMainHeadingCount >= bestCount) {
+      return 'HEADING_SECTION';
+    }
     return bestCount >= 2 ? bestRole : 'CARD_LINK';
+  };
+
+  const countSemanticMatchesInLastWorld = (semSrc: WebMcpExtractSource): number => {
+    if (!lw) return -1;
+    const allowedRegs =
+      semSrc.region !== undefined ? (Array.isArray(semSrc.region) ? semSrc.region : [semSrc.region]) : null;
+    const excludedRegs =
+      Array.isArray(semSrc.excludeRegions) && semSrc.excludeRegions.length > 0 ? semSrc.excludeRegions : null;
+    const staticTextContains =
+      semSrc.textContains && !semSrc.textContains.includes('{{') ? semSrc.textContains.trim().toLowerCase() : '';
+    const staticHrefContains =
+      semSrc.hrefContains && !semSrc.hrefContains.includes('{{') ? semSrc.hrefContains.trim().toLowerCase() : '';
+    const staticExcludeTexts: string[] = Array.isArray(semSrc.excludeTextContains)
+      ? semSrc.excludeTextContains
+          .filter((ex) => !ex.includes('{{'))
+          .map((ex) => ex.trim().toLowerCase())
+          .filter(Boolean)
+      : semSrc.excludeTextContains && !semSrc.excludeTextContains.includes('{{')
+        ? [semSrc.excludeTextContains.trim().toLowerCase()].filter(Boolean)
+        : [];
+    const minLen = semSrc.minTextLength ?? 0;
+    let count = 0;
+    for (const nd of lwVisible) {
+      if (nd.atom.scrollClippedOut) continue;
+      if (semSrc.role40 && nd.role40 !== semSrc.role40) continue;
+      if (semSrc.roleGroup && !matchesExtractRoleGroup(nd.role40, semSrc.roleGroup)) continue;
+      if (allowedRegs && !allowedRegs.some((rg) => matchesRegionName(nd, rg))) continue;
+      if (excludedRegs && excludedRegs.some((rg) => matchesRegionName(nd, rg))) continue;
+      const txt = nd.atom.texte.trim();
+      if (minLen > 0 && txt.length < minLen) continue;
+      const lowerT = txt.toLowerCase();
+      if (staticTextContains && !lowerT.includes(staticTextContains)) continue;
+      if (staticExcludeTexts.length > 0 && staticExcludeTexts.some((ex) => lowerT.includes(ex))) continue;
+      const href = (nd.atom.href || '').trim().toLowerCase();
+      if (staticHrefContains && !href.includes(staticHrefContains)) continue;
+      count++;
+    }
+    return count;
   };
 
   const matchesExactWordInWorld = (key: string): boolean => {
@@ -330,7 +377,23 @@ export function synthesizeExtractStep(
   for (const k of normalizedOutputKeys) {
     const explicitRole = effectiveExtractRoles[k];
     const fFilter = opts.extractFilters?.[k];
-    const hasCollectionFilter = Boolean(fFilter && (fFilter.limit || fFilter.maxItems || fFilter.hrefContains || fFilter.hrefPattern));
+    const hasExplicitFilter = Boolean(fFilter && Object.keys(fFilter).length > 0);
+    const hasCollectionFilter = Boolean(
+      fFilter &&
+        (fFilter.limit ||
+          fFilter.maxItems ||
+          fFilter.hrefContains ||
+          fFilter.hrefPattern ||
+          fFilter.extract === 'card' ||
+          fFilter.extract === 'entity'),
+    );
+    const inferredSemanticRole: 'PRICE_VALUE' | 'RATING_BADGE' | undefined = !explicitRole
+      ? PRICE_KEY_RE.test(k)
+        ? 'PRICE_VALUE'
+        : RATING_KEY_RE.test(k)
+          ? 'RATING_BADGE'
+          : undefined
+      : undefined;
     const looksCollection =
       Boolean(explicitRole) ||
       hasCollectionFilter ||
@@ -345,17 +408,56 @@ export function synthesizeExtractStep(
         ...(isMultiGroup ? { roleGroup: explicitRole } : { role40: explicitRole }),
         ...(!fFilter?.region &&
         !fFilter?.excludeRegions &&
-        (explicitRole === 'CARD_LINK' || explicitRole === 'HEADING_MAIN' || explicitRole === 'HEADING_SECTION')
+        (explicitRole === 'CARD_LINK' ||
+          explicitRole === 'HEADING_MAIN' ||
+          explicitRole === 'HEADING_SECTION' ||
+          explicitRole === 'PRICE_VALUE' ||
+          explicitRole === 'RATING_BADGE')
           ? { region: 'MAIN_CONTENT', excludeRegions: ['TOP_BAR', 'BOTTOM_BAR'] }
           : {}),
         all: true,
       };
+      const semSrc = applyExtractFilterToSource(baseSem, fFilter);
       synthFields[k] = {
-        sources: [{ kind: 'amont', amontField: k }, applyExtractFilterToSource(baseSem, fFilter)],
+        // Explicit role -> prioritize semantic before amont
+        sources: [semSrc, { kind: 'amont', amontField: k }],
         parseAs: 'array',
         ...(fFilter?.minItems !== undefined ? { minItems: fFilter.minItems } : {}),
         ...(fFilter?.required !== undefined ? { required: fFilter.required } : {}),
       };
+      if (lw && countSemanticMatchesInLastWorld(semSrc) === 0) {
+        compileWarnings.push(
+          `Output key "${k}" requested role ${explicitRole}, which matched 0 visible nodes on the current page; verify via webmcp_run or adjust extract_roles/extract_filters.`,
+        );
+      }
+    } else if (inferredSemanticRole) {
+      const isPluralSemanticKey =
+        inferredSemanticRole === 'PRICE_VALUE' ? PLURAL_PRICE_KEY_RE.test(k) : PLURAL_RATING_KEY_RE.test(k);
+      const lwRoleCount = lw
+        ? lwVisible.filter((nd) => nd.role40 === inferredSemanticRole && isMainContentRegion(nd)).length
+        : 0;
+      const isArray = isPluralSemanticKey || hasCollectionFilter || lwRoleCount >= 2;
+      if (isArray) synthesizedArrayKeys.add(k);
+      const baseSem: WebMcpExtractSource = {
+        kind: 'semantic',
+        role40: inferredSemanticRole,
+        ...(!fFilter?.region && !fFilter?.excludeRegions
+          ? { region: 'MAIN_CONTENT', excludeRegions: ['TOP_BAR', 'BOTTOM_BAR'] }
+          : {}),
+        ...(isArray ? { all: true } : {}),
+      };
+      const semSrc = applyExtractFilterToSource(baseSem, fFilter);
+      synthFields[k] = {
+        sources: hasExplicitFilter ? [semSrc, { kind: 'amont', amontField: k }] : [{ kind: 'amont', amontField: k }, semSrc],
+        parseAs: isArray ? 'array' : 'string',
+        ...(fFilter?.minItems !== undefined ? { minItems: fFilter.minItems } : {}),
+        ...(fFilter?.required !== undefined ? { required: fFilter.required } : {}),
+      };
+      if (lw && countSemanticMatchesInLastWorld(semSrc) === 0) {
+        compileWarnings.push(
+          `Output key "${k}" inferred ${inferredSemanticRole}, which matched 0 visible nodes on the current page; verify via webmcp_run or pass extract_roles/extract_filters.`,
+        );
+      }
     } else if (looksCollection) {
       synthesizedArrayKeys.add(k);
       const inferredRole = inferMainCollectionRole();
@@ -366,21 +468,22 @@ export function synthesizeExtractStep(
         excludeRegions: ['TOP_BAR', 'BOTTOM_BAR'],
         all: true,
       };
+      const semSrc = applyExtractFilterToSource(baseSem, fFilter);
       synthFields[k] = {
-        sources: [{ kind: 'amont', amontField: k }, applyExtractFilterToSource(baseSem, fFilter)],
+        sources: hasExplicitFilter ? [semSrc, { kind: 'amont', amontField: k }] : [{ kind: 'amont', amontField: k }, semSrc],
         parseAs: 'array',
         ...(fFilter?.minItems !== undefined ? { minItems: fFilter.minItems } : {}),
         ...(fFilter?.required !== undefined ? { required: fFilter.required } : {}),
       };
-      if (lw && lwMain.filter((nd) => nd.role40 === inferredRole).length === 0) {
+      if (lw && countSemanticMatchesInLastWorld(semSrc) === 0) {
         compileWarnings.push(
           `Output key "${k}" inferred ${inferredRole} in MAIN_CONTENT, which matched 0 nodes on the current page; verify via webmcp_run or pass extract_roles/extract_filters.`,
         );
       }
     } else {
-      const baseSem = applyExtractFilterToSource({ kind: 'semantic', label: k }, fFilter);
+      const semSrc = applyExtractFilterToSource({ kind: 'semantic', label: k }, fFilter);
       synthFields[k] = {
-        sources: [{ kind: 'amont', amontField: k }, baseSem],
+        sources: hasExplicitFilter ? [semSrc, { kind: 'amont', amontField: k }] : [{ kind: 'amont', amontField: k }, semSrc],
         parseAs: 'string',
         ...(fFilter?.minItems !== undefined ? { minItems: fFilter.minItems } : {}),
         ...(fFilter?.required !== undefined ? { required: fFilter.required } : {}),

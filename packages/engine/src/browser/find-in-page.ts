@@ -24,6 +24,7 @@ export type FindInPageResult = PageActionOutcome & {
   matches: Array<{ y: number; text: string }>;
   occludedByOverlay?: boolean;
   occludedCount?: number;
+  lowOpacityBelowFold?: number;
 };
 
 /**
@@ -103,15 +104,15 @@ export async function executeFindInPage(
     else if (low.includes(qLow)) score = 2;
     else if (words.length >= 2 && words.every((w) => low.includes(w))) score = 1;
     if (score > 0) {
-      const unauditedBg = !a.inViewport && Boolean(a.hasBgImage);
+      const unauditedOrClipped = !a.inViewport && (Boolean(a.hasBgImage) || Boolean(a.scrollClippedOut));
       rawHits.push({
         x: Math.round(a.docRect[0]),
         y: Math.round(a.docRect[1]),
-        text: unauditedBg ? '' : hay.slice(0, 90),
+        text: unauditedOrClipped ? '' : hay.slice(0, 90),
         score,
         backendId: a.backendId,
         ...(a.frameSessionId ? { frameSessionId: a.frameSessionId } : {}),
-        ...(!a.inViewport ? { needsVerify: true } : {}),
+        ...(!a.inViewport || a.scrollClippedOut ? { needsVerify: true } : {}),
       });
     }
   }
@@ -230,7 +231,9 @@ export async function executeFindInPage(
             );
             if (!isRoot && (!sawFixed || isFixedBlock)) {
               const cr = cur.getBoundingClientRect();
-              if ((cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden') && (cr.width <= 2 || cr.height <= 2)) { hidden = true; break; }
+              const clipsX = cs.overflowX === 'hidden' || cs.overflowX === 'clip' || cs.overflowX === 'auto' || cs.overflowX === 'scroll' || cs.overflowX === 'overlay';
+              const clipsY = cs.overflowY === 'hidden' || cs.overflowY === 'clip' || cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowY === 'overlay';
+              if ((clipsX && cr.width <= 2) || (clipsY && cr.height <= 2)) { hidden = true; break; }
             }
             if (cs.position === 'fixed') sawFixed = true;
           }
@@ -329,7 +332,9 @@ export async function executeFindInPage(
                         const isRoot = cur === document.body || cur === document.documentElement;
                         if (!isRoot && !sawFixed) {
                           const cr = cur.getBoundingClientRect();
-                          if ((cs.overflow === 'hidden' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden') && (cr.width <= 2 || cr.height <= 2)) return null;
+                          const clipsX = cs.overflowX === 'hidden' || cs.overflowX === 'clip' || cs.overflowX === 'auto' || cs.overflowX === 'scroll' || cs.overflowX === 'overlay';
+                          const clipsY = cs.overflowY === 'hidden' || cs.overflowY === 'clip' || cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowY === 'overlay';
+                          if ((clipsX && cr.width <= 2) || (clipsY && cr.height <= 2)) return null;
                         }
                         if (cs.position === 'fixed') sawFixed = true;
                       }
@@ -371,7 +376,9 @@ export async function executeFindInPage(
   fullMatches.sort((a, b) => Number(!!b.exact) - Number(!!a.exact) || a.y - b.y || a.x - b.x);
   if (fullMatches.length === 0) {
     const obs = { world, view1d: host.lastView ?? (await host.observe()).view1d };
-    const occludedByOverlay = Boolean(world.blockingOverlay || world.occludedCount > 0);
+    const overlayOcc = world.occludedByOverlayCount ?? 0;
+    const occludedByOverlay = Boolean(world.blockingOverlay || overlayOcc > 0);
+    const lowOpacityBelowFold = world.security?.lowOpacityBelowFold ?? world.retina.champ.security?.lowOpacityBelowFold ?? 0;
     host.notifyDone('find', t0, false, q);
     return {
       ok: false,
@@ -380,7 +387,8 @@ export async function executeFindInPage(
       currentMatch: 0,
       matches: [],
       occludedByOverlay,
-      ...(occludedByOverlay ? { occludedCount: world.occludedCount } : {}),
+      ...(occludedByOverlay ? { occludedCount: overlayOcc || world.occludedCount } : {}),
+      ...(lowOpacityBelowFold > 0 ? { lowOpacityBelowFold } : {}),
       ...obs,
     };
   }
@@ -436,19 +444,27 @@ export async function executeFindInPage(
   if (!scrolledViaNode) {
     await performScroll(host.cdp, 'down', vh, undefined, Math.max(0, target.y));
   }
-  const obs = await host.observe({ focus: q, maxChars: 12_000 });
+  const requiresPostScrollVerify = target.backendId === 0 || Boolean(target.needsVerify);
+  // Anti-IPI: never pass an unverified `focus: q` before Layer 1B RGB proves the hit is visible,
+  // so a failed camouflaged/offscreen find() query can never be echoed into `view1d.text`.
+  const obs = await host.observe(
+    requiresPostScrollVerify ? { maxChars: 12_000 } : { focus: q, maxChars: 12_000 },
+  );
 
-  if (target.backendId === 0 || target.needsVerify) {
+  if (requiresPostScrollVerify) {
     const verifiedNode = obs.world.nodes.find((nd) => {
       const a = nd.atom;
-      if (a.occluded || a.opticallyInvisible || a.tag.startsWith('::')) return false;
+      if (a.occluded || a.opticallyInvisible || a.scrollClippedOut || a.tag.startsWith('::')) return false;
       if (!a.inViewport) return false;
       const hay = normalizeLabel(searchText(nd, obs.world));
       if (!hay) return false;
       return hay.includes(qLow) || (words.length >= 2 && words.every((w) => hay.includes(w)));
     });
     if (!verifiedNode) {
-      const occludedByOverlay = Boolean(obs.world.blockingOverlay || obs.world.occludedCount > 0);
+      const overlayOcc = obs.world.occludedByOverlayCount ?? 0;
+      const occludedByOverlay = Boolean(obs.world.blockingOverlay || overlayOcc > 0);
+      const lowOpacityBelowFold =
+        obs.world.security?.lowOpacityBelowFold ?? obs.world.retina.champ.security?.lowOpacityBelowFold ?? 0;
       host.notifyDone('find', t0, false, q);
       return {
         ok: false,
@@ -457,13 +473,22 @@ export async function executeFindInPage(
         currentMatch: 0,
         matches: [],
         occludedByOverlay,
-        ...(occludedByOverlay ? { occludedCount: obs.world.occludedCount } : {}),
+        ...(occludedByOverlay ? { occludedCount: overlayOcc || obs.world.occludedCount } : {}),
+        ...(lowOpacityBelowFold > 0 ? { lowOpacityBelowFold } : {}),
         ...obs,
       };
     }
     if (!target.text) {
       target.text = searchText(verifiedNode, obs.world).slice(0, 90);
     }
+    const focusedView = projectWorldTo1D(obs.world, {
+      focus: q,
+      maxChars: 12_000,
+      taintedValues: host.taintedSecrets,
+      taintedBackendIds: host.taintedBackendIds,
+    });
+    obs.view1d = focusedView;
+    host.lastView = focusedView;
   }
 
   const publicMatches = fullMatches.slice(0, 12).map(({ y, text }) => ({ y, text }));

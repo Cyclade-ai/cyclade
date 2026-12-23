@@ -145,7 +145,7 @@ export const VALID_WEBMCP_REGIONS = new Set<WebMcpRegionFilter>([
   'PANEL',
 ]);
 
-export type WebMcpExtractAttribute = 'text' | 'href' | 'value' | 'entity';
+export type WebMcpExtractAttribute = 'text' | 'href' | 'value' | 'entity' | 'card';
 
 /** Declarative per-field extraction filter (zero JS, zero CSS/XPath selectors). */
 export interface WebMcpExtractFilter {

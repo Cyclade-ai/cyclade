@@ -62,6 +62,7 @@ function auditPixels(
   const strippedByRgbBids = new Set<number>();
   const deferredExternalLabelAtoms: Array<typeof champ.atomes[number]> = [];
   const deferredNativeInputLabels: Array<typeof champ.atomes[number]> = [];
+  const deferredImageInputLabels: Array<typeof champ.atomes[number]> = [];
   const pendingChecks: AtomeVisuel[] = [];
   let checkCaptions: Map<number, AtomeVisuel | null> | undefined;
   // Compact visible transient click-through toasts/status banners (`nonBlockingOverlay` boxes or `pointer-events: none`
@@ -136,6 +137,7 @@ function auditPixels(
       strippedByRgbBids,
       deferredExternalLabelAtoms,
       deferredNativeInputLabels,
+      deferredImageInputLabels,
     });
     strippedNow += special.stripped;
     if (special.handled) continue;
@@ -688,6 +690,17 @@ function auditPixels(
         champ.security.strippedHiddenNodes += 1;
         champ.security.reasons.low_contrast_pixel = (champ.security.reasons.low_contrast_pixel ?? 0) + 1;
       }
+    }
+  }
+  // Passe 2c : un `<input type="image">` visuellement peint ne conserve son libellé `<label>` / `aria-labelledby`
+  // externe que si TOUS ses labels sources sont vérifiés optiquement visibles dans le viewport (strict allowlist),
+  // sans jamais masquer l'image elle-même.
+  for (const a of deferredImageInputLabels) {
+    if (!a.externalLabelBids || !a.externalLabelBids.every((bid) => verifiedVisibleBids.has(bid))) {
+      a.texte = '';
+      strippedNow += 1;
+      champ.security.strippedHiddenNodes += 1;
+      champ.security.reasons.low_contrast_pixel = (champ.security.reasons.low_contrast_pixel ?? 0) + 1;
     }
   }
   return strippedNow;

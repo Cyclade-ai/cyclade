@@ -4,8 +4,11 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
+import { AbortError, SsrfBlockedError } from '../browser/errors';
 import { assertSafeNavigationUrl, type NavigationGuardOptions } from '../browser/security';
-import { CommitGateError, evaluateEffectiveCommitGuard } from '../commit-gate';
+import { ActionPolicyError, CommitGateError, evaluateEffectiveCommitGuard } from '../commit-gate';
+import { canonicalizeKey } from '../hands/keyboard';
+import { sensitiveSubmissions } from '../retina/control-identity';
 import {
   FORBIDDEN_PROTO_KEYS,
   expandSecretVariants,
@@ -32,6 +35,7 @@ import {
   interpolateTemplate,
   interpolateUrlTemplate,
   resolveSecrets,
+  validateSchemaInputs,
   type WebMcpExecutionResult,
   type WebMcpReplayContext,
   type WebMcpStepTrace,
@@ -55,6 +59,21 @@ function hasEmptyBlockingOverlay(w: CycladeWorld): boolean {
     Boolean(w.blockingOverlay) &&
     !w.nodes.some((nd) => !nd.atom.occluded && nd.interactive && isInOverlay(nd))
   );
+}
+
+function isFatalObstacleError(err: unknown): boolean {
+  if (
+    err instanceof CommitGateError ||
+    err instanceof ActionPolicyError ||
+    err instanceof SsrfBlockedError ||
+    err instanceof AbortError
+  ) {
+    return true;
+  }
+  if (err instanceof Error) {
+    return /domain confinement violated|SSRF|Commit Gate|Action policy blocked/i.test(err.message);
+  }
+  return false;
 }
 
 export async function executeWebMcpTool(
@@ -110,28 +129,16 @@ export async function executeWebMcpTool(
     activeOverlay = ov;
   }
 
-  const args: Record<string, unknown> = {};
-  if (rawArgs && typeof rawArgs === 'object') {
-    for (const [rk, rv] of Object.entries(rawArgs)) {
-      if (FORBIDDEN_PROTO_KEYS.has(rk)) continue;
-      args[rk] = rv;
-    }
-  }
-  const schemaProps = (tool.inputSchema as { properties?: Record<string, { default?: unknown }> } | undefined)?.properties;
-  if (schemaProps && typeof schemaProps === 'object') {
-    for (const [pk, pv] of Object.entries(schemaProps)) {
-      if (FORBIDDEN_PROTO_KEYS.has(pk)) continue;
-      if ((!Object.prototype.hasOwnProperty.call(args, pk) || args[pk] === undefined) && pv && pv.default !== undefined) {
-        args[pk] = pv.default;
-      }
-    }
-  }
-  const rawRequiredInputs = (tool.inputSchema as { required?: unknown } | undefined)?.required;
-  const requiredInputKeys = new Set<string>(
-    Array.isArray(rawRequiredInputs)
-      ? rawRequiredInputs.filter((k): k is string => typeof k === 'string' && !FORBIDDEN_PROTO_KEYS.has(k))
-      : [],
+  const inputValidation = validateSchemaInputs(
+    tool.inputSchema as Record<string, unknown> | undefined,
+    rawArgs,
+    `${doc.id}/${toolName}`,
   );
+  if (!inputValidation.ok) {
+    return result.fail('error', '', { error: inputValidation.error });
+  }
+  const args = inputValidation.args;
+  const requiredInputKeys = inputValidation.requiredKeys;
 
   const page = ctx.page;
   const pageNavPolicy = typeof page.getNavigationSecurityPolicy === 'function' ? page.getNavigationSecurityPolicy() : undefined;
@@ -183,7 +190,8 @@ export async function executeWebMcpTool(
     const handler = ctx.onCommitGate ?? page.getCommitGateHandler?.();
     if (typeof handler === 'function') {
       try {
-        return Boolean(await handler({ action, target: targetLabel, url: urlNow, reason }));
+        const d: unknown = await handler({ action, target: targetLabel, url: urlNow, reason });
+        return d === true || d === 'allow';
       } catch {
         return false;
       }
@@ -243,25 +251,49 @@ export async function executeWebMcpTool(
     });
   }
 
+  const formatReplayDialogWarning = (
+    dialogs: Array<{ dialogType: string; accepted: boolean }>,
+  ): string | null => {
+    if (!dialogs.length) return null;
+    const counts = new Map<string, number>();
+    for (const d of dialogs) {
+      const kind = d.dialogType === 'confirm' || d.dialogType === 'prompt' || d.dialogType === 'alert' || d.dialogType === 'beforeunload'
+        ? d.dialogType
+        : 'dialog';
+      const outcome = kind === 'alert' ? 'acknowledged' : d.accepted ? 'accepted' : 'dismissed';
+      const label = `${kind} (${outcome})`;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    const parts = Array.from(counts.entries()).map(([label, n]) => (n > 1 ? `${n}x ${label}` : label));
+    return `Native JS dialog(s) triggered during replay: ${parts.join(', ')}`;
+  };
+
   let secretVariants: string[] = [];
   const finalizeResult = (res: WebMcpExecutionResult): WebMcpExecutionResult => {
-    if (secretVariants.length === 0) return res;
+    const replayDialogs = typeof page.consumeDialogs === 'function' ? page.consumeDialogs() : [];
+    const dialogWarn = formatReplayDialogWarning(replayDialogs);
+    const mergedWarnings = dialogWarn
+      ? [...(res.warnings ?? []), dialogWarn]
+      : res.warnings;
+    const baseRes: WebMcpExecutionResult =
+      mergedWarnings && mergedWarnings.length > 0 ? { ...res, warnings: mergedWarnings } : res;
+    if (secretVariants.length === 0) return baseRes;
     return {
-      ...res,
-      url: redactExpandedSecretsInString(res.url, secretVariants),
-      outputs: redactExpandedSecretsInValue(res.outputs, secretVariants) as Record<string, unknown>,
-      steps: res.steps.map((s) => ({ ...s, note: redactExpandedSecretsInString(s.note, secretVariants) })),
-      ...(res.warnings ? { warnings: res.warnings.map((w) => redactExpandedSecretsInString(w, secretVariants)) } : {}),
-      ...(res.healRequest
-        ? { healRequest: redactExpandedSecretsInValue(res.healRequest, secretVariants) as WebMcpExecutionResult['healRequest'] }
+      ...baseRes,
+      url: redactExpandedSecretsInString(baseRes.url, secretVariants),
+      outputs: redactExpandedSecretsInValue(baseRes.outputs, secretVariants) as Record<string, unknown>,
+      steps: baseRes.steps.map((s) => ({ ...s, note: redactExpandedSecretsInString(s.note, secretVariants) })),
+      ...(baseRes.warnings ? { warnings: baseRes.warnings.map((w) => redactExpandedSecretsInString(w, secretVariants)) } : {}),
+      ...(baseRes.healRequest
+        ? { healRequest: redactExpandedSecretsInValue(baseRes.healRequest, secretVariants) as WebMcpExecutionResult['healRequest'] }
         : {}),
-      ...(res.commitGate
-        ? { commitGate: redactExpandedSecretsInValue(res.commitGate, secretVariants) as WebMcpExecutionResult['commitGate'] }
+      ...(baseRes.commitGate
+        ? { commitGate: redactExpandedSecretsInValue(baseRes.commitGate, secretVariants) as WebMcpExecutionResult['commitGate'] }
         : {}),
-      ...(res.antiBot
-        ? { antiBot: redactExpandedSecretsInValue(res.antiBot, secretVariants) as WebMcpExecutionResult['antiBot'] }
+      ...(baseRes.antiBot
+        ? { antiBot: redactExpandedSecretsInValue(baseRes.antiBot, secretVariants) as WebMcpExecutionResult['antiBot'] }
         : {}),
-      ...(res.error !== undefined ? { error: redactExpandedSecretsInString(res.error, secretVariants) } : {}),
+      ...(baseRes.error !== undefined ? { error: redactExpandedSecretsInString(baseRes.error, secretVariants) } : {}),
     };
   };
 
@@ -274,6 +306,8 @@ export async function executeWebMcpTool(
   };
 
   // Pause live trace recording during replay so `.webmcp` execution NEVER pollutes `CausalTraceBuffer`!
+  // Also drain any pre-existing unconsumed dialogs so only dialogs triggered by THIS replay are reported.
+  if (typeof page.consumeDialogs === 'function') page.consumeDialogs();
   const traceBuf = page.trace;
   traceBuf?.pause?.();
   try {
@@ -342,15 +376,32 @@ export async function executeWebMcpTool(
         const prefer = doc.obstacles.prefer ?? 'reject';
         const exitNode = findObstacleDismissNode(obs.world, prefer);
         if (exitNode) {
-          obs = await page.click(exitNode.idx, commitActionOpts(false));
-          steps.push({
-            stepId: 'auto_dismiss_obstacles',
-            kind: 'dismiss_obstacles',
-            ok: true,
-            speed: 2,
-            note: `auto-dismissed @${exitNode.idx} (${prefer})`,
-            elapsedMs: Date.now() - tObs,
-          });
+          const prevObsUrl = obs.world.url || '';
+          try {
+            obs = await page.click(exitNode.idx, commitActionOpts(false));
+            checkMidChainOrigin(prevObsUrl, obs.world.url);
+            steps.push({
+              stepId: 'auto_dismiss_obstacles',
+              kind: 'dismiss_obstacles',
+              ok: true,
+              speed: 2,
+              note: `auto-dismissed @${exitNode.idx} (${prefer})`,
+              elapsedMs: Date.now() - tObs,
+            });
+          } catch (err) {
+            if (isFatalObstacleError(err)) throw err;
+            steps.push({
+              stepId: 'auto_dismiss_obstacles',
+              kind: 'dismiss_obstacles',
+              ok: true,
+              speed: 2,
+              skipped: true,
+              note: `auto-dismiss click non-fatal (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`,
+              elapsedMs: Date.now() - tObs,
+            });
+            obs = await page.observe();
+            checkMidChainOrigin(prevObsUrl, obs.world.url);
+          }
         }
       }
 
@@ -394,18 +445,35 @@ export async function executeWebMcpTool(
         if (!exitNode) return false;
         const tObs = Date.now();
         const prevObsUrl = obs.world.url || '';
-        obs = await page.click(exitNode.idx, commitActionOpts(false));
-        checkMidChainOrigin(prevObsUrl, obs.world.url);
+        const prevObsWorld = obs.world;
         midChainDismissCount++;
-        steps.push({
-          stepId: `auto_dismiss_mid_chain_${midChainDismissCount}`,
-          kind: 'dismiss_obstacles',
-          ok: true,
-          speed: 2,
-          note: `mid-chain auto-dismissed @${exitNode.idx} (${prefer})`,
-          elapsedMs: Date.now() - tObs,
-        });
-        return true;
+        try {
+          obs = await page.click(exitNode.idx, commitActionOpts(false));
+          checkMidChainOrigin(prevObsUrl, obs.world.url);
+          steps.push({
+            stepId: `auto_dismiss_mid_chain_${midChainDismissCount}`,
+            kind: 'dismiss_obstacles',
+            ok: true,
+            speed: 2,
+            note: `mid-chain auto-dismissed @${exitNode.idx} (${prefer})`,
+            elapsedMs: Date.now() - tObs,
+          });
+          return true;
+        } catch (err) {
+          if (isFatalObstacleError(err)) throw err;
+          steps.push({
+            stepId: `auto_dismiss_mid_chain_${midChainDismissCount}`,
+            kind: 'dismiss_obstacles',
+            ok: true,
+            speed: 2,
+            skipped: true,
+            note: `mid-chain auto-dismiss non-fatal (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`,
+            elapsedMs: Date.now() - tObs,
+          });
+          obs = await page.observe();
+          checkMidChainOrigin(prevObsUrl, obs.world.url);
+          return obs.world !== prevObsWorld;
+        }
       };
 
       const resolveAnchorResilient = async (anchor: SemanticAnchor, isTemplatedLabel: boolean, allowViewSettle: boolean) => {
@@ -520,12 +588,44 @@ export async function executeWebMcpTool(
           const exitNode = findObstacleDismissNode(obs.world, prefer, hintAnchor);
           if (exitNode) {
             const prevUrl = obs.world.url || '';
-            obs = await page.click(exitNode.idx, commitActionOpts(false));
-            checkMidChainOrigin(prevUrl, obs.world.url);
-            steps.push({ stepId: step.id, kind: 'dismiss_obstacles', ok: true, speed: 2, note: `dismissed @${exitNode.idx} (${prefer})`, elapsedMs: Date.now() - tStep });
+            try {
+              obs = await page.click(exitNode.idx, commitActionOpts(false));
+              checkMidChainOrigin(prevUrl, obs.world.url);
+              steps.push({ stepId: step.id, kind: 'dismiss_obstacles', ok: true, speed: 2, note: `dismissed @${exitNode.idx} (${prefer})`, elapsedMs: Date.now() - tStep });
+            } catch (err) {
+              if (isFatalObstacleError(err)) throw err;
+              steps.push({
+                stepId: step.id,
+                kind: 'dismiss_obstacles',
+                ok: true,
+                speed: 2,
+                skipped: true,
+                note: `dismiss_obstacles non-fatal (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`,
+                elapsedMs: Date.now() - tStep,
+              });
+              obs = await page.observe();
+              checkMidChainOrigin(prevUrl, obs.world.url);
+            }
           } else if (obs.world.blockingOverlay) {
-            obs = await page.press('Escape', commitActionOpts(false));
-            steps.push({ stepId: step.id, kind: 'dismiss_obstacles', ok: true, speed: 2, note: 'pressed Escape on blocking overlay', elapsedMs: Date.now() - tStep });
+            const prevUrl = obs.world.url || '';
+            try {
+              obs = await page.press('Escape', commitActionOpts(false));
+              checkMidChainOrigin(prevUrl, obs.world.url);
+              steps.push({ stepId: step.id, kind: 'dismiss_obstacles', ok: true, speed: 2, note: 'pressed Escape on blocking overlay', elapsedMs: Date.now() - tStep });
+            } catch (err) {
+              if (isFatalObstacleError(err)) throw err;
+              steps.push({
+                stepId: step.id,
+                kind: 'dismiss_obstacles',
+                ok: true,
+                speed: 2,
+                skipped: true,
+                note: `dismiss_obstacles Escape non-fatal (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`,
+                elapsedMs: Date.now() - tStep,
+              });
+              obs = await page.observe();
+              checkMidChainOrigin(prevUrl, obs.world.url);
+            }
           } else {
             steps.push({ stepId: step.id, kind: 'dismiss_obstacles', ok: true, speed: 2, skipped: true, note: 'no obstacle present (skipped)', elapsedMs: Date.now() - tStep });
           }
@@ -561,9 +661,7 @@ export async function executeWebMcpTool(
               step.action === 'press_enter'
                 ? 'Enter'
                 : String(step.value !== undefined ? interpolateTemplate(step.value, args, {}) : 'Enter') || 'Enter';
-            const trimmedKey = rawKey.trim();
-            const isEnterKey = /(?:^|\+)(?:enter|return|numpadenter)$/i.test(trimmedKey);
-            const isSpaceKey = /(?:^|\+)(?:space)$/i.test(trimmedKey) || rawKey === ' ';
+            const { isEnter: isEnterKey, isSpace: isSpaceKey } = canonicalizeKey(rawKey);
             const formHit = isEnterKey ? safeEvaluateFormSubmitCommitGuard(obs.world, null) : null;
             let spaceHit: { label: string; reason: string } | null = null;
             if (isSpaceKey) {
@@ -575,7 +673,7 @@ export async function executeWebMcpTool(
                   fa.tag === 'TEXTAREA' ||
                   fa.isEditable ||
                   /^(?:textbox|searchbox|combobox)$/i.test(fa.roleAttr || '');
-                if (!isTextCtrl) {
+                if (!isTextCtrl || sensitiveSubmissions.has(fa)) {
                   const sv = evaluateEffectiveCommitGuard(obs.world, focusedNode);
                   if (sv.requiresConfirmation) {
                     spaceHit = { label: obs.world.labelOf(focusedNode.idx) || `@${focusedNode.idx}`, reason: sv.reason };
@@ -661,9 +759,8 @@ export async function executeWebMcpTool(
           if (isSecretVal && obs.world.url) checkOrigin(obs.world.url);
           const val = step.value !== undefined ? interpolateTemplate(step.value, args, secrets) : undefined;
           const pressKeyStr = step.action === 'press' ? String(val ?? 'Enter') : '';
-          const isEnterLikePress =
-            step.action === 'press_enter' ||
-            (step.action === 'press' && /(?:^|\+)(?:enter|return|numpadenter)$/i.test(pressKeyStr.trim()));
+          const canonicalPress = step.action === 'press' ? canonicalizeKey(pressKeyStr) : null;
+          const isEnterLikePress = step.action === 'press_enter' || Boolean(canonicalPress?.isEnter);
           const isNewlineFillSubmit = step.action === 'fill' && typeof val === 'string' && /[\r\n]/.test(val);
           const { guard, guardLabel } = evaluateReplayControlGuard(obs.world, node, anchor.label, {
             isSelectAction: step.action === 'select',
@@ -740,7 +837,7 @@ export async function executeWebMcpTool(
                     (!worldBeforeAct.blockingOverlay && obs.world.blockingOverlay) ||
                     hasEmptyBlockingOverlay(obs.world),
                 )
-              : step.action === 'press' && !/^(?:escape|esc|tab|arrow)/i.test(String(val ?? ''));
+              : step.action === 'press' && !canonicalPress?.isEscape && !/^(?:tab|arrow)/i.test(canonicalPress?.mainKey ?? '');
           prevStepChangedView = step.action === 'click' || isEnterLikePress;
           if (step.action === 'fill') {
             filled = { anchor: step.anchor, source: node.atom, url: prevUrlBeforeAct, value: String(val ?? '') };
@@ -933,6 +1030,19 @@ export async function executeWebMcpTool(
     })();
     return finalizeResult(rawRes);
   } catch (err) {
+    if (err instanceof CommitGateError) {
+      return finalizeResult(
+        result.fail('commit_gate_blocked', page.world?.url || '', {
+          commitGate: {
+            stepId: 'commit_gate',
+            label: err.target,
+            reason: err.verdict.reason,
+            message: err.message,
+          },
+          error: err.message,
+        }),
+      );
+    }
     return finalizeResult(
       result.fail('error', page.world?.url || '', { error: err instanceof Error ? err.message : String(err) }),
     );

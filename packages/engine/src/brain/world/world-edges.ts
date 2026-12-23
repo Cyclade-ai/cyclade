@@ -25,6 +25,7 @@ export interface WorldEdgesAndLabelsResult {
   edges: CycladeEdgeGraph;
   hasScrim: boolean;
   blockingOverlay: boolean;
+  occludedByZ1Count: number;
   labelOf: (idx: number) => string;
 }
 
@@ -125,7 +126,7 @@ export function buildWorldEdgesAndLabels(params: {
   for (const sources of w3cLabeledBy.values()) {
     for (const src of sources) if (nodes[src].atom.tag === 'LABEL') boundLabels.add(src);
   }
-  const canInferLabel = (src: number, dst: number): boolean => {
+  const canInferLabel = (src: number, dst: number, labelProb?: number): boolean => {
     const a = nodes[src].atom, b = nodes[dst].atom;
     if (foldedLabels.has(b) || tileChecks.has(b) || toolbarGlyphs.has(b) || w3cLabeledBy.has(dst) || boundLabels.has(src)) return false;
     if (a.frameId !== b.frameId || a.frameSessionId !== b.frameSessionId || a.zPlane !== b.zPlane) return false;
@@ -133,7 +134,31 @@ export function buildWorldEdgesAndLabels(params: {
     if (a.tag === 'LABEL') return !a.forAttr || a.forAttr === b.domId;
     if (/^H[1-6]$/.test(a.tag) || a.isNativeInput || a.isNativeButton || a.isNativeSelect || a.isNativeLink) return false;
     // A card or list item above a search bar is content, even when its left edge lines up.
-    if (/^(LI|ARTICLE|P|TR)$/.test(a.tag) && nodes[src].role40 !== 'FIELD_LABEL') return false;
+    if (/^(LI|ARTICLE|TR)$/.test(a.tag) && nodes[src].role40 !== 'FIELD_LABEL') return false;
+    if (a.tag === 'P') {
+      const sRole = nodes[src].role40;
+      const txt = a.texte.trim();
+      const isSliderDst = b.inputType === 'range' || b.roleAttr === 'slider';
+      const isNonLabelRoleOrAmount =
+        sRole === 'ALERT_ERROR' ||
+        sRole === 'PRICE_VALUE' ||
+        sRole === 'METRIC_VALUE' ||
+        sRole === 'RESULT_COUNTER' ||
+        sRole === 'RATING_BADGE' ||
+        sRole === 'HEADING_MAIN' ||
+        a.optique.redSalience >= 0.4 ||
+        /[$€£¥₩₹]\s*\d|\d\s*[$€£¥₩₹]/.test(txt);
+      if (isNonLabelRoleOrAmount) return false;
+      if (sRole === 'FIELD_LABEL') return true;
+      const isSearchDst = b.inputType === 'search' || b.roleAttr === 'searchbox' || nodes[dst].role40 === 'SEARCH_INPUT';
+      if (!isFormTarget(b) || isSearchDst) return false;
+      if (sRole === 'FILTER_GROUP') return true;
+      const isShortNonProse = txt.length > 0 && txt.length <= 64 && !a.isProseBlock && !/[.!?]\s+\S/.test(txt);
+      if (!isShortNonProse) return false;
+      if (sRole === 'HEADING_SECTION') return isSliderDst && a.optique.fontSize <= 17;
+      if ((labelProb !== undefined && labelProb >= 0.75) || isSliderDst) return true;
+      return false;
+    }
     return true;
   };
 
@@ -173,7 +198,7 @@ export function buildWorldEdgesAndLabels(params: {
       const dy = Math.abs(sa.docRect[1] - da.docRect[1]);
       if (
         isAuditedVisibleSource(sa, da) &&
-        canInferLabel(s, d) &&
+        canInferLabel(s, d, labelProb) &&
         sTxt.length > 0 &&
         sTxt.length <= 80 &&
         dx <= 320 &&
@@ -390,15 +415,18 @@ export function buildWorldEdgesAndLabels(params: {
     ? [z1MinX, z1MinY, z1MaxX - z1MinX, z1MaxY - z1MinY]
     : null;
 
-  // Distinguer les éléments réellement occultés par un calque `zPlane >= 1` des simples chevauchements intra-plan (`zPlane === 0`)
+  // Distinguer les éléments réellement occultés par un calque `zPlane >= 1` (y compris un CTA `position: fixed`
+  // `zPlane >= 1` masqué par une bannière cookies/modale `zPlane >= 1` de paintOrder supérieur) des simples
+  // chevauchements intra-plan (`zPlane === 0`).
   let occludedByZ1Count = 0;
   let occludedByZ1InVp = 0;
   for (let i = 0; i < n; i++) {
     const a = nodes[i].atom;
-    if (!a.occluded || a.zPlane !== 0) continue;
+    if (!a.occluded) continue;
     const hitByZ1 =
       (a.occludedBy > 0 && z1BoxIds.has(a.occludedBy)) ||
-      (a.occludedBy === 0 &&
+      (a.zPlane === 0 &&
+        a.occludedBy === 0 &&
         (z1OverlayBoxes.some((br) => rectOverlaps(a.vpRect, br)) ||
           (z1UnionRect !== null && rectOverlaps(a.vpRect, z1UnionRect))));
     if (hitByZ1) {
@@ -591,5 +619,5 @@ export function buildWorldEdgesAndLabels(params: {
       .trim();
   };
 
-  return { edges, hasScrim, blockingOverlay, labelOf };
+  return { edges, hasScrim, blockingOverlay, occludedByZ1Count, labelOf };
 }

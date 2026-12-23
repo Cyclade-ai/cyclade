@@ -636,6 +636,8 @@ describe('Cyclade v1.2.1 Lot B — browser, CDP, Retina & Lens unit fixes', () =
       opts: {},
       pendingAction: null as unknown,
       lastClick: null,
+      lastBlockedSsrf: null,
+      guardOriginUrl: '',
       taintedSecrets: new Set<string>(),
       network: { inflightAppCount: 0, appRequestSeq: 0 },
       cdp: {
@@ -659,6 +661,7 @@ describe('Cyclade v1.2.1 Lot B — browser, CDP, Retina & Lens unit fixes', () =
         evaluate: async () => null,
       },
       guardPolicy: async () => {},
+      enforceLandedUrlSafe: async () => world.url,
       ensureWorld: async () => world,
       resolveNode: () => selNode,
       checkAborted: () => {},

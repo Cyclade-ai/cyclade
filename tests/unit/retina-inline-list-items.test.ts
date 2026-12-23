@@ -314,6 +314,60 @@ describe('Inline-rich <li> prose preservation under Anti-IPI guards', () => {
     const k14c = addEl(li14, 'KBD', [322, 749, 22, 18], inlineStyle);
     addTxt(k14c, 'F3', [322, 749, 22, 18]);
 
+    // Case 15: Blink `::first-letter` glyph delegation (`<span>c</span>opy...` where `#text "c"` has `[0,0,0,0]`
+    // while sibling `::FIRST-LETTER` paints `"C"` at `[120, 775, 13, 20]`): visible `::first-letter` MUST retain
+    // `"copy"` without splitting `"c opy"`, whereas `opacity:0` `::first-letter` MUST stay blocked (Anti-IPI).
+    const li15a = addEl(ul, 'LI', [120, 772, 500, 24], liStyle);
+    addEl(li15a, '::FIRST-LETTER', [120, 774, 13, 20], inlineStyle, [], 'C');
+    addEl(li15a, '::MARKER', [104, 774, 10, 16], inlineStyle, [], '•');
+    const flSpanA = addEl(li15a, 'SPAN', [120, 774, 13, 20], inlineStyle);
+    addTxt(flSpanA, 'c', [0, 0, 0, 0]);
+    addTxt(li15a, 'opy the ', [133, 774, 64, 20]);
+    const flBoldA = addEl(li15a, 'B', [197, 774, 6, 20], inlineStyle);
+    addTxt(flBoldA, 'f', [197, 774, 6, 20]);
+    addTxt(li15a, 'iles to a ', [203, 774, 67, 20]);
+    const flSpanZ = addEl(li15a, 'SPAN', [270, 774, 9, 20], inlineStyle);
+    addTxt(flSpanZ, 'z', [270, 774, 9, 20]);
+    addTxt(li15a, 'ipped folder.', [279, 774, 98, 20]);
+
+    const li15b = addEl(ul, 'LI', [120, 798, 500, 24], liStyle);
+    addEl(li15b, '::FIRST-LETTER', [120, 800, 13, 20], hiddenOpacityStyle, [], 'X');
+    addEl(li15b, '::MARKER', [104, 800, 10, 16], inlineStyle, [], '•');
+    const flSpanB = addEl(li15b, 'SPAN', [120, 800, 13, 20], inlineStyle);
+    addTxt(flSpanB, 'x', [0, 0, 0, 0]);
+    addTxt(li15b, 'ray hidden ', [133, 800, 80, 20]);
+    const flBoldB = addEl(li15b, 'B', [213, 800, 6, 20], inlineStyle);
+    addTxt(flBoldB, 'm', [213, 800, 6, 20]);
+    addTxt(li15b, 'ode ', [219, 800, 32, 20]);
+    const flCodeB = addEl(li15b, 'CODE', [251, 800, 28, 20], inlineStyle);
+    addTxt(flCodeB, 'ok', [251, 800, 28, 20]);
+    addTxt(li15b, '.', [279, 800, 6, 20]);
+
+    // Case 15c: `<li>` with ONLY SPAN/B/EM children (>3 children, directTxt >= 12) where one <span> has cursor:pointer
+    // MUST NOT fall back to `subtreeText` and swallow the interactive span label.
+    const li15c = addEl(ul, 'LI', [120, 824, 500, 24], liStyle);
+    addEl(li15c, '::MARKER', [104, 826, 10, 16], inlineStyle, [], '•');
+    addTxt(li15c, 'Manage billing settings: ', [120, 826, 170, 20]);
+    const s15c1 = addEl(li15c, 'SPAN', [290, 826, 40, 20], inlineStyle);
+    addTxt(s15c1, 'plan', [290, 826, 40, 20]);
+    const s15c2 = addEl(li15c, 'EM', [332, 826, 30, 20], inlineStyle);
+    addTxt(s15c2, 'pro', [332, 826, 30, 20]);
+    const s15cPtr = addEl(li15c, 'SPAN', [366, 826, 70, 20], pointerInlineStyle);
+    addTxt(s15cPtr, 'CancelPlan', [366, 826, 70, 20]);
+
+    // Case 15d: Preceding zero-area mismatched `#text` ("XY") MUST NOT hijack `::first-letter` ("C") delegation
+    const li15d = addEl(ul, 'LI', [120, 850, 500, 24], liStyle);
+    addEl(li15d, '::FIRST-LETTER', [120, 852, 13, 20], inlineStyle, [], 'C');
+    addEl(li15d, '::MARKER', [104, 852, 10, 16], inlineStyle, [], '•');
+    const flSpanDecoy = addEl(li15d, 'SPAN', [120, 852, 13, 20], inlineStyle);
+    addTxt(flSpanDecoy, 'XY', [0, 0, 0, 0]);
+    const flSpanReal = addEl(li15d, 'SPAN', [120, 852, 13, 20], inlineStyle);
+    addTxt(flSpanReal, 'c', [0, 0, 0, 0]);
+    addTxt(li15d, 'heck guard ', [133, 852, 80, 20]);
+    const flBoldD = addEl(li15d, 'B', [213, 852, 32, 20], inlineStyle);
+    addTxt(flBoldD, 'pass', [213, 852, 32, 20]);
+    addTxt(li15d, '.', [245, 852, 6, 20]);
+
     const snapshot = {
       documents: [
         {
@@ -434,6 +488,24 @@ describe('Inline-rich <li> prose preservation under Anti-IPI guards', () => {
     const contentsSplitLi14 = liAtoms.find((a) => a.texte.includes('microscope'));
     assert.ok(contentsSplitLi14, 'Expected Case 14 <li> with multi-child display:contents wrapper');
     assert.equal(contentsSplitLi14.texte, 'Use microscope with F1 F2 F3');
+
+    const flVisibleLi15a = liAtoms.find((a) => a.texte.includes('zipped folder'));
+    assert.ok(flVisibleLi15a, 'Expected Case 15a <li> with visible ::first-letter delegation');
+    assert.equal(flVisibleLi15a.texte, 'copy the files to a zipped folder.');
+
+    const flHiddenLi15b = liAtoms.find((a) => a.texte.includes('ray hidden'));
+    assert.ok(flHiddenLi15b, 'Expected Case 15b <li> with opacity:0 ::first-letter');
+    assert.equal(flHiddenLi15b.texte, 'ray hidden mode ok.');
+
+    assert.equal(
+      liAtoms.some((a) => a.texte.includes('CancelPlan')),
+      false,
+      'Case 15c: <li> with cursor:pointer <span> MUST NOT fall back to subtreeText and swallow interactive span',
+    );
+
+    const flGuardLi15d = liAtoms.find((a) => a.texte.includes('heck guard'));
+    assert.ok(flGuardLi15d, 'Expected Case 15d <li> with decoy zero-area #text before ::first-letter');
+    assert.equal(flGuardLi15d.texte, 'check guard pass.');
 
     // End-to-end Lens 1D check on Case 1: link splices inline and <kbd> atoms are absorbed cleanly
     const case1Atoms = champ.atomes.filter((a) => a.docRect[1] >= 75 && a.docRect[1] <= 135);

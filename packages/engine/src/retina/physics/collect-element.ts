@@ -60,6 +60,7 @@ export function collectDocumentElements(d: DocFullState): void {
     parseAttrs,
     formOwner,
     nearestForm,
+    computePaintClipRect,
     checkAncestorOverflowClip,
     hiddenInputsById,
     hiddenInputByParent,
@@ -347,6 +348,17 @@ export function collectDocumentElements(d: DocFullState): void {
           if (hasHiddenTxt) {
             const reason = op < 0.02 ? 'low_opacity' : rawDocRect && (rawDocRect[0] + rawDocRect[2] <= -50 || rawDocRect[1] + rawDocRect[3] <= -50) ? 'offscreen_pos' : 'collapsed_box';
             recordHidden(docKey, ni, reason);
+            if (
+              reason === 'low_opacity' &&
+              rawDocRect &&
+              rawDocRect[1] >= scrollY + vh - 20 &&
+              rawDocRect[2] >= 20 &&
+              rawDocRect[3] >= 10 &&
+              rawDocRect[0] + rawDocRect[2] > 0 &&
+              rawDocRect[0] < vw + 200
+            ) {
+              state.security.lowOpacityBelowFold = (state.security.lowOpacityBelowFold ?? 0) + 1;
+            }
           }
         }
         return;
@@ -385,6 +397,17 @@ export function collectDocumentElements(d: DocFullState): void {
       const hasTxt = (directTextByParent[ni]?.length ?? 0) > 0 || Boolean(niLayoutText[ni]) || tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA';
       if (hasTxt && selfHideReason !== 'css_hidden') {
         recordHidden(docKey, ni, selfHideReason);
+        if (
+          selfHideReason === 'low_opacity' &&
+          rawDocRect &&
+          rawDocRect[1] >= scrollY + vh - 20 &&
+          rawDocRect[2] >= 20 &&
+          rawDocRect[3] >= 10 &&
+          rawDocRect[0] + rawDocRect[2] > 0 &&
+          rawDocRect[0] < vw + 200
+        ) {
+          state.security.lowOpacityBelowFold = (state.security.lowOpacityBelowFold ?? 0) + 1;
+        }
       }
       if (isHardVisualHide) {
         if (tag === 'INPUT' && NATIVE_CHECK_TYPES.has(inputType)) registerHiddenCheckRadio();
@@ -406,15 +429,17 @@ export function collectDocumentElements(d: DocFullState): void {
     const position = styleAt(ni, 4);
     const fixedRootId = fixedRootOf(ni);
     let effectiveRawRect: Rect = virtualEditorRect ?? rawDocRect!;
+    const includeScrollInHardClip = fixedRootId > 0 || ctx.depth > 0;
     let clipInfo =
       isProxyCheckWithLabel || virtualEditorRect
-        ? { hidden: false, clipped: false }
-        : checkAncestorOverflowClip(ni, effectiveRawRect, position, fixedRootId > 0 || ctx.depth > 0);
+        ? { hidden: false, clipped: false, visibleRect: effectiveRawRect }
+        : computePaintClipRect(ni, effectiveRawRect, position, includeScrollInHardClip);
     if (clipInfo.hidden && tag === 'TEXTAREA') {
       const rescuedRect = findVirtualEditorHostRect();
       if (rescuedRect) {
+        virtualEditorRect = rescuedRect;
         effectiveRawRect = rescuedRect;
-        clipInfo = { hidden: false, clipped: false };
+        clipInfo = { hidden: false, clipped: false, visibleRect: rescuedRect };
       }
     }
     if (clipInfo.hidden) {
@@ -433,6 +458,32 @@ export function collectDocumentElements(d: DocFullState): void {
         docRect = visInter;
       }
     }
+
+    // Compute full painted clip rect (including scrollable `overflow: auto|scroll|overlay` ancestors)
+    // for accurate occlusion (`z-occlusion.ts` / `boites`) and zero-day Anti-IPI `scrollClippedOut` isolation,
+    // without pruning Plan 0 inner-pane controls needed by `revealClippedControlInInnerPane()` & `find()`.
+    const paintClipInfo =
+      isProxyCheckWithLabel || virtualEditorRect
+        ? { hidden: false, clipped: false, visibleRect: docRect }
+        : includeScrollInHardClip
+          ? clipInfo
+          : computePaintClipRect(ni, docRect, position, true);
+    let paintVisibleDoc: Rect = paintClipInfo.visibleRect;
+    let scrollClippedOut = paintClipInfo.hidden || paintVisibleDoc[2] < 2 || paintVisibleDoc[3] < 2;
+    if (!scrollClippedOut && ctx.clipRect) {
+      const pInter = intersectRect(paintVisibleDoc, ctx.clipRect);
+      if (!pInter || pInter[2] < 2 || pInter[3] < 2) {
+        scrollClippedOut = true;
+        paintVisibleDoc = [paintVisibleDoc[0], paintVisibleDoc[1], 0, 0];
+      } else {
+        paintVisibleDoc = pInter;
+      }
+    }
+    const paintClipVpRect: Rect | undefined = scrollClippedOut
+      ? [paintVisibleDoc[0] - scrollX, paintVisibleDoc[1] - scrollY, 0, 0]
+      : paintClipInfo.clipped || frameClipped
+        ? [paintVisibleDoc[0] - scrollX, paintVisibleDoc[1] - scrollY, paintVisibleDoc[2], paintVisibleDoc[3]]
+        : undefined;
 
     if (ctx.depth === 0) {
       if (docRect[0] + docRect[2] > state.docWidth && docRect[0] + docRect[2] < 8000) state.docWidth = Math.ceil(docRect[0] + docRect[2]);
@@ -576,6 +627,8 @@ export function collectDocumentElements(d: DocFullState): void {
       fixedRootId,
       docRect,
       frameClipped,
+      scrollClippedOut,
+      paintClipVpRect,
       fixedOrSticky,
       globalPo,
       vpRect,
