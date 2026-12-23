@@ -763,10 +763,20 @@ export function finalizeDocCandidates(d: DocFullState): void {
       r.roleAttr === 'treeitem';
     const hasDirectText = (directTextByParent[r.ni]?.length ?? 0) > 0;
     const isEditableControl = r.editable && r.docRect[2] >= 24 && r.docRect[3] >= 16 && rectArea(r.docRect) < vpArea * 0.65;
+    const isNonIconNativeInput =
+      r.tag === 'LABEL' ||
+      r.tag === 'SELECT' ||
+      r.tag === 'TEXTAREA' ||
+      NATIVE_CHECK_TYPES.has(r.inputType) ||
+      (r.tag === 'INPUT' &&
+        r.inputType !== 'image' &&
+        r.inputType !== 'button' &&
+        r.inputType !== 'submit' &&
+        r.inputType !== 'reset');
     const smallControl =
       (isNativeControl || isRoleControl || r.hasListener || r.cursorPointer || r.isClickable) &&
       r.docRect[2] >= 12 && r.docRect[2] <= 96 && r.docRect[3] >= 12 && r.docRect[3] <= 96;
-    const graphic = smallControl && hasVisualIconGraphic(d, r.ni);
+    const graphic = smallControl && !isNonIconNativeInput && hasVisualIconGraphic(d, r.ni);
     if (smallControl && r.tag === 'BUTTON' && r.text && r.text.length <= 52) {
       r.buttonGlyph = buttonGlyph(r);
       if (!r.buttonGlyph) {

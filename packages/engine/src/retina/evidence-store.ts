@@ -73,6 +73,7 @@ export interface AtomEvidence {
   guardNameHints?: readonly string[];
   formActionAttr?: string;
   ariaLabelAttr?: string;
+  rawHrefAttr?: string;
   /** Backend node ID of the native button/submitter activated by a `<label for>` or wrapping `<label>` (Commit Gate & TOCTOU propagation). */
   labelTargetBackendId?: number;
   /** Painted viewport clip rect after progressive ancestor overflow + self `clip-path: inset()` clamping (for accurate occlusion). */

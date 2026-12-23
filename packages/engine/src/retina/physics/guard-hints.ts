@@ -335,6 +335,9 @@ export function populateHandleIdentityAttrs(d: DocFullState): void {
     const attrs = parseAttrs(r.ni);
     const al = (attrs['aria-label'] || '').replace(/\s+/g, ' ').trim();
     if (al) r.ariaLabelAttr = al.slice(0, 256);
+    if (r.tag === 'A' && attrs.href !== undefined) {
+      r.rawHrefAttr = attrs.href.trim().slice(0, 2048);
+    }
     if (r.isSubmitButton || r.tag === 'BUTTON' || (r.tag === 'INPUT' && (r.inputType === 'submit' || r.inputType === 'image'))) {
       if (attrs.formaction !== undefined) {
         r.formActionAttr = attrs.formaction.trim();

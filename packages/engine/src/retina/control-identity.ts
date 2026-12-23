@@ -107,6 +107,7 @@ export const defaultSubmitterIds = atomFieldView('defaultSubmitterId');
 export const guardNameHints = atomFieldView('guardNameHints');
 export const formActionAttrs = atomFieldView('formActionAttr');
 export const ariaLabelAttrs = atomFieldView('ariaLabelAttr');
+export const rawHrefAttrs = atomFieldView('rawHrefAttr');
 export const labelTargetIds = atomFieldView('labelTargetBackendId');
 export const paintClipVpRects = atomFieldView('paintClipVpRect');
 

@@ -30,6 +30,8 @@ import { redactSecretsInString } from '../security/redact';
 export interface Project1DOptions {
   /** Budget maximal de caractères pour le rendu 1D (défaut `12_000`). */
   maxChars?: number;
+  /** Internal char reserve subtracted after `[1200, 28000]` clamping (e.g. for monotonic MCP handle width). */
+  reserveChars?: number;
   /** Prefer this visible subject in a crowded view. Does not move keyboard focus or scroll. */
   focus?: string;
   /** Inclure aussi les nœuds hors viewport (défaut `false` : fidèle au viewport humain). */

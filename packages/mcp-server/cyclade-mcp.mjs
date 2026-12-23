@@ -1139,7 +1139,15 @@ export function createCycladeMcpController(options = {}) {
   let reportedBlocks = 0;
   let lastDeliveredFullViewWorld = null;
   const handleRegistry = createMcpHandleRegistry({ evaluateCommitGuard: evaluateEffectiveCommitGuard });
-  const presentResView = (res) => handleRegistry.presentView(res?.world, formatViewTextWithSignals(res));
+  let lastPlainPresented = { world: null, text: null };
+  const presentResView = (res) => {
+    const raw = formatViewTextWithSignals(res);
+    const presented = handleRegistry.presentView(res?.world, raw);
+    if (res?.world && raw && raw === res?.view1d?.text) {
+      lastPlainPresented = { world: res.world, text: presented };
+    }
+    return presented;
+  };
   const worldMetaWithHandles = (world) => extractWorldMeta(world, browser?.engine, (idx) => handleRegistry.formatActiveHandle(idx));
   const resolveMcpTarget = (rawTarget, pg) => {
     const resolved = handleRegistry.resolveHandle(rawTarget, pg?.world, pg?.cdp?.navEpoch);
@@ -3111,7 +3119,30 @@ export function createCycladeMcpController(options = {}) {
         );
         lastDeliveredFullViewWorld =
           !failed && !hasCustomProjection && !res?.until && res?.world ? res.world : null;
-        const presentedView = presentResView(res);
+        let presentedView = presentResView(res);
+        const activeProj =
+          actionView && (actionView.focus || actionView.maxChars !== undefined)
+            ? actionView
+            : projection && (projection.focus || projection.maxChars !== undefined)
+              ? projection
+              : null;
+        if (
+          activeProj &&
+          !failed &&
+          res?.world &&
+          res.world === current.world &&
+          res?.view1d?.text
+        ) {
+          const projBudget = activeProj.maxChars ?? 1200;
+          if (presentedView.length > projBudget && presentedView.length > res.view1d.text.length) {
+            const handleOverhead = presentedView.length - res.view1d.text.length;
+            const tightened = current.projectLast(activeProj, handleOverhead);
+            if (tightened) {
+              res = { ...res, view1d: tightened };
+              presentedView = presentResView(res);
+            }
+          }
+        }
         const finalMeta = worldMetaWithHandles(res?.world);
         if (res?.until && finalMeta?.cyclade) {
           finalMeta.cyclade.until_status = res.until.status;
@@ -3308,13 +3339,19 @@ export function createCycladeMcpController(options = {}) {
       const prior = view && name === 'observe' ? null : reportHttpBlocks(true);
       if (prior) return prior;
       const previous = page?.world;
+      lastPlainPresented = { world: null, text: null };
       const result = await callToolUnlocked(name, args, callOpts);
       // Reuse only an ordinary, changed projection. Never widen a receipt,
       // clipboard response or error.
+      const isPlainCurrentView = Boolean(
+        page?.view1d?.text &&
+          (result.content[0]?.text === page.view1d.text ||
+            (lastPlainPresented.world === page.world && result.content[0]?.text === lastPlainPresented.text)),
+      );
       if (!view && !result.isError && browser?.httpPolicyStats?.blocked > reportedBlocks &&
           ['click', 'type', 'press', 'select', 'toggle'].includes(name) &&
           args?.until === undefined && args?.fields === undefined && typeof args?.target !== 'object' &&
-          page?.view1d?.text && result.content[0]?.text === page.view1d.text && hasNewView(previous, page.world)) {
+          isPlainCurrentView && hasNewView(previous, page.world)) {
         return reportHttpBlocks(false, result, true) ?? result;
       }
       return reportHttpBlocks(false, view ? result : null) ?? result;

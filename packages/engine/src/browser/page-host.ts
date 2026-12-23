@@ -61,7 +61,7 @@ export interface PageRuntimeHost {
     table?: import('./table-prediction').TablePrediction,
     opening?: { world: CycladeWorld; action: PageActionMemory },
   ): Promise<{ world: CycladeWorld; view1d: Cyclade1DView }>;
-  projectLast(options?: ViewRequest): Cyclade1DView | null;
+  projectLast(options?: ViewRequest, reserveChars?: number): Cyclade1DView | null;
   navigateToInternal(
     url: string,
     gotoOpts?: GotoOptions,

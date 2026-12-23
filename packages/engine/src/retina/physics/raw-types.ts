@@ -50,6 +50,7 @@ export interface RawNodeInfo {
   guardNameHints?: string[];
   formActionAttr?: string;
   ariaLabelAttr?: string;
+  rawHrefAttr?: string;
   valeur: string;
   placeholder: string;
   href: string;

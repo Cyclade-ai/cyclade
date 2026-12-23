@@ -47,7 +47,12 @@ export function projectWorldTo1D(
 ): Cyclade1DView {
   const focus = typeof opts.focus === 'string' ? opts.focus.trim().slice(0, 160) : '';
   const requested = Math.floor(opts.maxChars ?? (focus ? 2400 : 12_000));
-  const maxChars = Number.isNaN(requested) ? 12_000 : Math.min(28_000, Math.max(1200, requested));
+  const baseMaxChars = Number.isNaN(requested) ? 12_000 : Math.min(28_000, Math.max(1200, requested));
+  const reserve =
+    typeof opts.reserveChars === 'number' && Number.isFinite(opts.reserveChars) && opts.reserveChars > 0
+      ? Math.min(400, Math.floor(opts.reserveChars))
+      : 0;
+  const maxChars = Math.max(800, baseMaxChars - reserve);
 
   // Native main-frame PDF projection: clean, token-efficient Cyclade-1D view with Anti-IPI-audited
   // layout (1-3 cols, headings, native Markdown tables, lists, links, fields, outline & pagination).

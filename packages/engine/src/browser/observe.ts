@@ -114,14 +114,21 @@ export async function observeWithPaint(
   return { world, view1d };
 }
 
-export function projectLastWorld(host: PageRuntimeHost, options: ViewRequest = {}): Cyclade1DView | null {
+export function projectLastWorld(
+  host: PageRuntimeHost,
+  options: ViewRequest = {},
+  reserveChars = 0,
+): Cyclade1DView | null {
   const world = host.lastWorld;
   if (!world || world.retina.navigationEpoch !== host.cdp.navEpoch) return null;
   const request = actionView(options);
+  const reserve =
+    Number.isFinite(reserveChars) && reserveChars > 0 ? Math.min(400, Math.floor(reserveChars)) : 0;
   const view = projectWorldTo1D(
     world,
     {
       ...request,
+      ...(reserve > 0 ? { reserveChars: reserve } : {}),
       taintedValues: new Set([...host.taintedSecrets, ...(host.lastMasks?.taintedValues ?? [])]),
       taintedBackendIds: new Set([...host.taintedBackendIds, ...(host.lastMasks?.taintedBackendIds ?? [])]),
     },

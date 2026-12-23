@@ -230,7 +230,7 @@ export class CycladePage {
       observe: (projOpts) => self.observe(projOpts),
       observeWithPaint: (paint, projOpts, table, opening) =>
         observeWithPaint(self.host, paint, projOpts, table, opening),
-      projectLast: (options) => self.projectLast(options),
+      projectLast: (options, reserveChars) => self.projectLast(options, reserveChars),
       navigateToInternal: (url, gotoOpts, openingForm) =>
         executeNavigateTo(self.host, url, gotoOpts, openingForm),
       enforceCommitGate: (action, label, nodeIdx, world, verdict, explicitConfirm, t0, forbidCommit) =>
@@ -337,8 +337,8 @@ export class CycladePage {
   }
 
   /** Reformat the last observation locally, without another capture, prediction or gesture. */
-  projectLast(options: ViewRequest = {}): Cyclade1DView | null {
-    return projectLastWorld(this.host, options);
+  projectLast(options: ViewRequest = {}, reserveChars = 0): Cyclade1DView | null {
+    return projectLastWorld(this.host, options, reserveChars);
   }
 
   get trace(): CausalTraceBuffer | undefined {
