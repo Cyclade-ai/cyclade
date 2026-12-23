@@ -519,7 +519,15 @@ describe('Red-Team RT-03: Real-Web Regressions (iac.es, Cambridge iframe, asphal
       assert.equal(world.blockingOverlay, false, `zPlane=0 overlaps caused ghost blockingOverlay=true!`);
       assert.equal(/occluded by blocking overlay above/i.test(view1d.text), false, `Ghost overlay warning leaked into Cyclade-1D:\n${view1d.text}`);
       assert.match(view1d.text, /9 December 2026/, `<time> inside clickable <a> card was absorbed by Law 1:\n${view1d.text}`);
-      assert.match(view1d.text, /Album artwork by Nao — All of Me/, `Visible >=64x64 <img alt> inside <a> card was absorbed by Law 1:\n${view1d.text}`);
+      assert.equal(
+        view1d.text.includes('Album artwork by Nao — All of Me'),
+        false,
+        `Strict optical parity (v1.2.4): unrendered <img alt> inside <a> card must NOT leak into Cyclade-1D:\n${view1d.text}`,
+      );
+      assert.ok(
+        world.nodes.some((n) => n.atom.tag === 'IMG' && !n.atom.opticallyInvisible && n.atom.vpRect[2] >= 200),
+        'Painted >=64x64 <img> inside <a> card must stay optically visible in world.nodes',
+      );
 
       // Scroll down step by step under 235px sticky top chrome: stride MUST be < 520px and reveal all RECIPE_STEP_1..10 without skipping!
       const seenSteps = new Set<string>();

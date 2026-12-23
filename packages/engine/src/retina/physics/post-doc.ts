@@ -793,7 +793,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
         }
       }
     }
-    if (!r.text && r.nameHint && !r.externalLabelBids?.length &&
+    if (!r.text && !r.externalLabelBids?.length &&
         (r.tag === 'BUTTON' || r.tag === 'A' || r.roleAttr === 'button') &&
         Math.min(r.docRect[2], r.docRect[3]) >= 12 && Math.max(r.docRect[2], r.docRect[3]) <= 24 &&
         hasCssBgUrl(d, r.ni) && isolatedSprite(r)) {
@@ -830,7 +830,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
     }
     if (
       r.optique.ownBgAlpha < 0.95 &&
-      (r.graphicOnly || (r.tag === 'INPUT' && r.inputType === 'image')) &&
+      (r.graphicOnly || ((r.tag === 'IMG' || hasCssBgUrl(d, r.ni)) && (r.isClickable || Boolean(r.href))) || (r.tag === 'INPUT' && r.inputType === 'image')) &&
       hasForeignTextOverlap(r)
     ) {
       r.foreignTextOverlap = true;
@@ -875,16 +875,22 @@ export function finalizeDocCandidates(d: DocFullState): void {
     // Exclure les pseudo-éléments CSS (`::BEFORE`, `::AFTER`, `::MARKER`) : aucun contrôle DOM réel, polluent graphe & hit-test
     if (r.tag.startsWith('::')) continue;
 
-    if (!isIconBtn && !isCustomClickable && !isEditableControl && !isZeroTextIconBtn && !isVisualPillSwitch && !isLeafText && !isRichTableCell && !isLabelWithText && !isEditorialBlock && !isSemanticMetric && !isMediaImage && !isInformativeImg) continue;
-
     // Éviter le doublon d'un <a> image-seule quand son enfant <img> photo (>= 48×48) est conservé,
-    // en propageant `guardNameHints` et `isClickable` (même sous `cursor:default`) vers l'<img> survivant.
+    // en propageant `guardNameHints` et `isClickable` (même sous `cursor:default` ou étiré > 96px) vers l'<img> survivant.
     if (r.isImgLinkOnly && rawImgByParent.has(r.ni)) {
       const childImg = rawImgByParent.get(r.ni)!;
       childImg.isClickable = true;
+      if (childImg.optique.ownBgAlpha < 0.95 && hasForeignTextOverlap(childImg)) {
+        childImg.foreignTextOverlap = true;
+      }
       mergeGuardHints(childImg, r.guardNameHints);
       continue;
     }
+    if (r.tag === 'A' && r.guardNameHints?.length && rawImgByParent.has(r.ni)) {
+      mergeGuardHints(rawImgByParent.get(r.ni)!, r.guardNameHints);
+    }
+
+    if (!isIconBtn && !isCustomClickable && !isEditableControl && !isZeroTextIconBtn && !isVisualPillSwitch && !isLeafText && !isRichTableCell && !isLabelWithText && !isEditorialBlock && !isSemanticMetric && !isMediaImage && !isInformativeImg) continue;
     // Ne pas émettre une petite icône <img> (< 48×48) en doublon d'un <a> icône-seule déjà conservé (anti-fuite `alt`).
     if (r.tag === 'IMG' && !isLargeMediaImageRaw(r)) {
       const p1 = r.parentIdx;

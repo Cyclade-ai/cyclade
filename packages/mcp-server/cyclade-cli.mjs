@@ -1074,7 +1074,6 @@ if (cmd === 'mcp' || cmd === 'serve') {
       console.log(JSON.stringify({
         ...(policy ? { httpPolicy: policy } : {}),
         url: res.world.url,
-        title: res.world.title,
         scene12: res.world.scene12,
         sceneConf: Number(res.world.sceneConf.toFixed(4)),
         ...(res.world.pageSignals ? { pageSignals: res.world.pageSignals } : {}),

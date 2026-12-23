@@ -99,7 +99,7 @@ export function evaluateTier3Escalation(ctx: CommitEvalContext): CausalGuardVerd
   const isJsOrActionTrigger = Boolean(
     !isTextOrFormInput &&
       (isButtonLike ||
-        (!a.isNativeLink && (a.hasListener || a.isClickable || a.cursorPointer || node.interactive)) ||
+        (!a.isNativeLink && (a.hasListener || a.isClickable || a.cursorPointer || node.interactive || Boolean(a.href))) ||
         (a.isNativeLink &&
           (a.hasListener ||
             !a.href ||

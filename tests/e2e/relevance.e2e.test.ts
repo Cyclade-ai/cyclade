@@ -15,7 +15,7 @@ const html = `<!doctype html><meta charset="utf-8"><style>
 const tickets = html + `<h1>Tickets clients</h1>
 <table><thead><tr><th>Référence</th><th>Site</th><th>Demande</th><th>Suivi</th></tr></thead><tbody>
 ${ids.map((id,i) => `<tr><td>${id}</td><td>${i%2 ? 'Orléans' : 'Genève'}</td>
-<td>Modification de contrat pour le service comptable</td><td><button onclick="document.title='${id}'">Inspecter</button></td></tr>`).join('')}
+<td>Modification de contrat pour le service comptable</td><td><button onclick="document.title='${id}';document.querySelector('h1').textContent='Tickets clients — ${id}'">Inspecter</button></td></tr>`).join('')}
 </tbody></table>`;
 const form = html + '<h1>Coordonnées</h1>' + ids.slice(0,21).map((_,i) =>
   `<label>Adresse secondaire du service régional ${i+1} <input placeholder="Contact de secours"></label>`).join('') +
@@ -127,7 +127,7 @@ test('relevance in a real browser, SDK, MCP and CLI', { timeout: 90_000 }, async
       const handle = row(read.content[0].text, 'TK-4221', 1200);
       assert.equal(read._meta?.cyclade?.model_reused, true);
       const selected = await client.callTool('click', { target:handle });
-      assert.match(selected.content[0].text, /^# .*"TK-4221"/);
+      assert.match(selected.content[0].text, /# Tickets clients — TK-4221/);
       assert.ok(requests.every(path => !path.includes('TK-') && !path.includes('Inspecter')));
     } finally { await client.close(); }
   });

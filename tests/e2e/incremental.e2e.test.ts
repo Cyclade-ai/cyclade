@@ -95,7 +95,8 @@ test('incremental observations in live Chromium with the installed Cyclade-1 wei
     const replaced = await page.observe();
     const id = (w: CycladeWorld) => w.nodes.find(n => n.atom.domId === 'next')!.atom.backendId;
     assert.notEqual(id(updated.world), id(replaced.world));
-    assert.match(replaced.view1d.text, /Current orders/);
+    assert.equal(replaced.world.title, 'Current orders');
+    assert.equal(replaced.view1d.text.includes('Current orders'), false);
     await checkAgainstFull(browser, replaced.world, updated.world);
   });
 

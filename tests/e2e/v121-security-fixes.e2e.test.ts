@@ -308,8 +308,15 @@ describe('v1.2.1 Lot A Security Fixes (Live Chromium E2E)', () => {
         `Expected >= 4 strippedHiddenNodes, got ${JSON.stringify(world.retina.champ.security)}`,
       );
 
-      // All legitimate visible controls MUST survive
-      for (const visible of ['Export CSV', 'View Details', 'AC-4029', 'Apply Filter', 'Analytics Chart Icon', 'Release Notes']) {
+      // Strict optical parity (v1.2.4): unrendered `img[alt]` ("Analytics Chart Icon") must NOT leak into 1D.
+      assert.equal(
+        view1d.text.includes('Analytics Chart Icon'),
+        false,
+        `Unrendered img[alt] must NOT leak into Cyclade-1D:\n${view1d.text}`,
+      );
+
+      // All legitimate painted text controls MUST survive
+      for (const visible of ['Export CSV', 'View Details', 'AC-4029', 'Apply Filter', 'Release Notes']) {
         assert.equal(
           view1d.text.includes(visible),
           true,

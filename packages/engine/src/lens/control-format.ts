@@ -519,7 +519,10 @@ export function formatInteractiveToken(
     a.isNativeInput &&
     a.inputType === 'number' &&
     (kind === 'input' || (kind === 'combobox' && a.numberList) || inferred);
-  const rawLbl = toolbarGlyphs.has(a) ? '' : (opts.inlineLabel ?? world.labelOf(nd.idx));
+  const rawLbl =
+    toolbarGlyphs.has(a) || (a.ariaLabelOnly && (a.hasBgImage || Boolean(a.imgSrc) || a.tag === 'IMG' || a.tag === 'VIDEO'))
+      ? ''
+      : (opts.inlineLabel ?? world.labelOf(nd.idx));
   const lbl = cleanInline(rawLbl, opts.compact ? 96 : 120, opts.taintedValues).replace(/\[@/g, '[ @');
   const flags: string[] = [];
   const context = opts.context?.get(nd.idx);
@@ -744,6 +747,8 @@ export function renderNodePiece(
   const code = splicedProse.get(nd.idx);
   if (code?.code) return '    ' + code.text;
   if (a.tag === 'IMG' || a.tag === 'VIDEO' || (nd.role40 === 'MEDIA_HERO_PHOTO' && Boolean(a.imgSrc) && !splicedProse.has(nd.idx))) {
+    // Strict optical parity: never emit unrendered `<img>`, `<video>`, or CSS bg-image `aria-label` text into Cyclade-1D.
+    if (a.tag === 'IMG' || a.tag === 'VIDEO' || a.ariaLabelOnly) return '';
     const rawAlt = sanitizePerceptualText(a.texte || '').clean.trim();
     const mediaTag = a.tag === 'VIDEO' ? 'video' : 'img';
     const mw = Math.min(a.docRect[2], a.vpRect[2] > 0 ? a.vpRect[2] : a.docRect[2]);
@@ -769,6 +774,8 @@ export function renderNodePiece(
     }
     return '';
   }
+
+  if (a.ariaLabelOnly && (a.hasBgImage || Boolean(a.imgSrc) || a.tag === 'IMG' || a.tag === 'VIDEO')) return '';
 
   const txt =
     splicedProse.get(nd.idx)?.text ??
@@ -800,7 +807,14 @@ export function isMeaningfulVisibleNode(nd: CycladeNode, world: CycladeWorld): b
   if (a.vpRect[2] < 2 || a.vpRect[3] < 2) return false;
   const txt = a.texte.trim();
   if (nd.interactive) {
-    if (a.tag === 'IMG' && !txt && !nd.iconConcept) return false;
+    if (
+      a.tag === 'IMG' &&
+      !txt &&
+      !nd.iconConcept &&
+      !((a.href || a.isClickable) && (world.retina.champ.security?.pixelAuditedNodes ?? 0) > 0)
+    ) {
+      return false;
+    }
     if (
       a.isNativeButton &&
       a.optique.ownBgAlpha < 0.05 &&

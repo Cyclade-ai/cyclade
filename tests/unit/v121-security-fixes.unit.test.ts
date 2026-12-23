@@ -292,11 +292,11 @@ describe('v1.2.1 Lot A Security Fixes (Unit)', () => {
     assert.equal(faintCe.opticallyInvisible, true, '1.16:1 #eeeeee empty contenteditable must be opticallyInvisible');
     assert.equal(faintCe.texte, '');
 
-    // Legitimate controls preserved
+    // Legitimate painted media stay optically visible, while unrendered `img[alt]` text is strictly stripped (v1.2.4 optical parity)
     assert.equal(Boolean(legitIconImg.opticallyInvisible), false, 'Real 2D icon PNG must stay visible');
-    assert.equal(legitIconImg.texte, 'Analytics Dashboard Icon');
+    assert.equal(legitIconImg.texte, '', 'Unrendered img[alt] text must be stripped even on painted icons');
     assert.equal(Boolean(legitDarkTile.opticallyInvisible), false, 'Visible dark placeholder tile must stay visible');
-    assert.equal(legitDarkTile.texte, 'Dark Product Banner');
+    assert.equal(legitDarkTile.texte, '', 'Unrendered img[alt] text must be stripped even on painted tiles');
     assert.equal(Boolean(subtleLegit.opticallyInvisible), false, '4.61:1 subtle control must stay visible');
     assert.equal(subtleLegit.texte, 'Export CSV');
     assert.equal(Boolean(visibleCe.opticallyInvisible), false, '2.57:1 bordered empty contenteditable must stay visible');

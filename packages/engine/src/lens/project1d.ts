@@ -61,11 +61,7 @@ export function projectWorldTo1D(
     const todayPdf = `${nowPdf.getFullYear()}-${String(nowPdf.getMonth() + 1).padStart(2, '0')}-${String(nowPdf.getDate()).padStart(2, '0')}`;
     const pdf = world.pdf;
     const safeUrl = sanitizeDisplayUrl(redactTaintedText(world.url || pdf.url, opts.taintedValues));
-    const safeTitle = pdf.title
-      ? cleanInline(pdf.title, 72, opts.taintedValues)
-      : world.title
-        ? cleanInline(world.title, 72, opts.taintedValues)
-        : '';
+    const safeTitle = pdf.title ? cleanInline(pdf.title, 72, opts.taintedValues) : '';
     const headerLines: string[] = [];
     headerLines.push(`# [PDF_DOCUMENT] ${safeTitle ? JSON.stringify(safeTitle) : '(untitled)'} | ${safeUrl}`);
     if (pdf.error) {
@@ -343,9 +339,10 @@ export function projectWorldTo1D(
 
   const out: string[] = [];
   const sections: ViewSection[] = [];
-  const safeTitle = world.title ? cleanInline(world.title, 72, opts.taintedValues) : '';
+  // Strict optical parity: omit unrendered HTML `<title>` from the 1D header so prompt injections
+  // placed in `<title>` never reach the LLM (the visible URL and painted `# H1` remain in view).
   const safeUrl = sanitizeDisplayUrl(redactTaintedText(world.url, opts.taintedValues));
-  out.push(`# [${world.scene12} ${world.sceneConf.toFixed(2)}] ${safeTitle ? JSON.stringify(safeTitle) : '(untitled)'} | ${safeUrl}`);
+  out.push(`# [${world.scene12} ${world.sceneConf.toFixed(2)}] ${safeUrl}`);
   out.push(`# viewport: ${world.viewport.width}x${world.viewport.height} | scroll: ${scrollSummary} | today: ${today}${world.loading ? ' | LOADING' : ''}`);
   if (world.pageSignals?.httpStatus && world.pageSignals.httpStatus >= 400 && !world.pageSignals.antiBot?.blocked) {
     out.push('# HTTP ' + world.pageSignals.httpStatus + ' — main document request failed');

@@ -273,7 +273,7 @@ export function auditSpecialControlAtom(
     // SVG/icon button (`ownBgAlpha < 0.95`) with a graphic child and clean
     // uniform rim is kept visible ONLY when its rendered pixels corroborate a
     // canonical icon shape (`supportedShape`), still stripping all unpainted text.
-    if (unnamedGraphicControls.has(a) && a.ariaLabelOnly && !a.isEditable) {
+    if (unnamedGraphicControls.has(a) && (a.ariaLabelOnly || a.isImgLinkOnly || a.hasBgImage) && !a.isEditable && !(a.tag === 'INPUT' && a.inputType === 'image')) {
       a.texte = '';
       if (a.inViewport) {
         const [rawX, rawY, w, h] = a.vpRect;
@@ -646,10 +646,24 @@ export function auditSpecialControlAtom(
       }
       continue;
     }
-    // Layer 1B RGB Anti-IPI audit for `<img>` alt text: blocks invisible/blank `white.png` / tiny spacer images masquerading as alt prose,
-    // while preserving real textured images AND visible solid-color dark/colored cards contrasting against surrounding page background.
-    if (a.tag === 'IMG') {
-      if (txt.length >= 2) {
+    // Layer 1B RGB Anti-IPI audit for `<img>`: ALWAYS strip unrendered `alt`/`aria-label`/`title` text (`a.texte = ''`),
+    // and audit rendered pixels so invisible/blank `white.png` / near-white `#ececec` / spacer decoys are marked `opticallyInvisible`,
+    // while genuinely painted images and clickable photo links remain visible without leaking unrendered `alt` prose.
+    if (a.tag === 'IMG' || (a.hasBgImage && !txt && !a.isEditable && (a.isClickable || Boolean(a.href)))) {
+      if (txt.length > 0) {
+        a.texte = '';
+        strippedNow += 1;
+        champ.security.strippedHiddenNodes += 1;
+        champ.security.reasons['unpainted_img_alt'] = (champ.security.reasons['unpainted_img_alt'] ?? 0) + 1;
+      }
+      if (a.optique.ownBgAlpha < 0.95 && foreignTextOverlapControls.has(a)) {
+        a.opticallyInvisible = true;
+        strippedNow += 1;
+        champ.security.strippedHiddenNodes += 1;
+        champ.security.reasons['pixel_blank_media'] = (champ.security.reasons['pixel_blank_media'] ?? 0) + 1;
+        continue;
+      }
+      if (txt.length >= 2 || a.isClickable || Boolean(a.href) || Boolean(a.imgSrc)) {
         const [absVx, absVy, bw, bh] = a.vpRect;
         const vx = absVx - vvOx;
         const vy = absVy - vvOy;
@@ -759,76 +773,14 @@ export function auditSpecialControlAtom(
       }
       continue;
     }
-    // Audit Anti-IPI Couche 1B pour `<video>` avec `aria-label` (refus par défaut) :
-    //   1. Un `<video>` hors viewport (non auditable en RGB) est masqué jusqu'à ce qu'il entre à l'écran.
-    //   2. Marge intérieure stricte dépassant toute bordure CSS (`max(10, border + 6, 12% min(w,h))`) afin qu'une
-    //      bordure épaisse (ex. `border: 6px solid #000`) sur une vidéo vierge ne trompe jamais l'audit.
-    //   3. Exiger ≥ 15 % des pixels intérieurs s'écartant de la médiane RGB de ≥ 12 (robuste contre un pixel isolé).
+    // Strict optical parity: `<video>` `aria-label` is never painted on screen; strip unrendered text unconditionally.
     if (a.tag === 'VIDEO') {
-      if (txt.length >= 2) {
-        const [absVx, absVy, bw, bh] = a.vpRect;
-        const vx = absVx - vvOx;
-        const vy = absVy - vvOy;
-        const cx0 = Math.max(0, vx);
-        const cy0 = Math.max(0, vy);
-        const cx1 = Math.min(vw, vx + bw);
-        const cy1 = Math.min(vh, vy + bh);
-        const visW = cx1 - cx0;
-        const visH = cy1 - cy0;
-        const borderCss = Math.max(0, Math.ceil(a.optique.borderWidth || 0));
-        const insetCss = Math.max(10, borderCss + 6, Math.round(Math.min(bw, bh) * 0.12));
-        let videoPixelValid = false;
-        if (a.inViewport && visW >= Math.max(32, insetCss * 2 + 16) && visH >= Math.max(32, insetCss * 2 + 16)) {
-          const x0 = Math.max(0, Math.min(imgW - 1, Math.round((cx0 + insetCss) * sx)));
-          const y0 = Math.max(0, Math.min(imgH - 1, Math.round((cy0 + insetCss) * sy)));
-          const x1 = Math.max(x0 + 1, Math.min(imgW, Math.round((cx1 - insetCss) * sx)));
-          const y1 = Math.max(y0 + 1, Math.min(imgH, Math.round((cy1 - insetCss) * sy)));
-          const sw = x1 - x0;
-          const sh = y1 - y0;
-          if (sw >= 12 && sh >= 12) {
-            champ.security.pixelAuditedNodes += 1;
-            const gx = Math.max(1, Math.floor(sw / 12));
-            const gy = Math.max(1, Math.floor(sh / 12));
-            const rs: number[] = [];
-            const gs: number[] = [];
-            const bs: number[] = [];
-            for (let py = y0; py < y1; py += gy) {
-              const rowOff = py * imgW;
-              for (let px = x0; px < x1; px += gx) {
-                const off = (rowOff + px) * 3;
-                rs.push(rgb[off]);
-                gs.push(rgb[off + 1]);
-                bs.push(rgb[off + 2]);
-              }
-            }
-            const n = rs.length;
-            if (n >= 9) {
-              const sR = [...rs].sort((u, v) => u - v);
-              const sG = [...gs].sort((u, v) => u - v);
-              const sB = [...bs].sort((u, v) => u - v);
-              const mid = n >> 1;
-              const medR = sR[mid];
-              const medG = sG[mid];
-              const medB = sB[mid];
-              let nonUniform = 0;
-              for (let k = 0; k < n; k++) {
-                const dr = Math.abs(rs[k] - medR);
-                const dg = Math.abs(gs[k] - medG);
-                const db = Math.abs(bs[k] - medB);
-                if (dr >= 12 || dg >= 12 || db >= 12) nonUniform++;
-              }
-              videoPixelValid = nonUniform / n >= 0.15;
-            }
-          }
-        }
-        if (!videoPixelValid) {
-          a.opticallyInvisible = true;
-          a.texte = '';
-          strippedNow += 1;
-          champ.security.strippedHiddenNodes += 1;
-          const reason = a.inViewport ? 'pixel_blank_media' : 'offscreen_unaudited_video';
-          champ.security.reasons[reason] = (champ.security.reasons[reason] ?? 0) + 1;
-        }
+      if (txt.length > 0) {
+        a.texte = '';
+        a.opticallyInvisible = true;
+        strippedNow += 1;
+        champ.security.strippedHiddenNodes += 1;
+        champ.security.reasons['unpainted_img_alt'] = (champ.security.reasons['unpainted_img_alt'] ?? 0) + 1;
       }
       continue;
     }

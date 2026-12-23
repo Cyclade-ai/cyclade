@@ -212,38 +212,26 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
     const rawNameHint = (attrs['aria-label'] || attrs.placeholder || dataPlaceholder || attrs.title || attrs.alt || cssNote || '').trim();
     const sanHint = sanitizePerceptualText(rawNameHint);
     if (sanHint.stripped) recordUnicodeStrip(docKey, ni);
-    // Vidéo HTML5 visible avec source média réelle (`src`/`poster`/`<source>`) et description `aria-label` (ex. Apple Music `<video role="img" aria-label="...">`)
-    // Anti-IPI : un `<video>` vide (sans source), invisible (`op < 0.2`) ou miniature (`< 64×64`) reste bloqué en `hidden_aria_prose`,
-    // et la Couche 1B RGB vérifie en outre que la surface vidéo rendue n'est pas un rectangle vierge uniforme (`pixel_blank_media`).
-    const videoSrc =
-      tag === 'VIDEO'
-        ? (attrs.src || attrs['data-src'] || videoSrcByNi.get(ni) || '').trim()
-        : '';
-    const isValidVideoMedia =
-      tag === 'VIDEO' &&
-      Boolean(videoSrc) &&
-      !/^javascript:/i.test(videoSrc) &&
-      !estUrlImagePlaceholder(videoSrc) &&
-      docRect[2] >= 64 &&
-      docRect[3] >= 64 &&
-      op >= 0.2 &&
-      sanHint.clean.trim().length >= 2;
-    // Neutralise l'abus d'`aria-label`, `title` ou `data-placeholder` fleuve sur un élément non-interactif (vecteur prompt injection caché)
+    // Strict optical parity: `<img>`, `<video>`, `<input type="image">`, and textless CSS `background-image`
+    // containers never paint their `alt`/`aria-label`/`title` attributes on screen.
+    // `collectElementGuardHints` already captured `alt`/`aria-label` into internal `guardNameHints` for Commit Gate.
     const isInteractiveRole = /^(button|link|textbox|searchbox|combobox|listbox|option|checkbox|radio|switch|tab|slider|spinbutton|menuitem|menuitemcheckbox|menuitemradio|treeitem|gridcell)$/.test(roleAttr);
-    const isTinyImgAltAbuse =
-      tag === 'IMG' &&
-      (docRect[2] < 32 || docRect[3] < 32) &&
-      (sanHint.clean.length > 48 || /[\r\n]/.test(sanHint.clean) || /[.!?]\s+\S/.test(sanHint.clean));
+    const rawBgImg = styleAt(ni, 22);
+    const hasBgUrl = Boolean(rawBgImg && rawBgImg !== 'none' && rawBgImg.includes('url('));
+    const isUnpaintedMediaTag =
+      tag === 'IMG' ||
+      tag === 'VIDEO' ||
+      (tag === 'INPUT' && inputType === 'image') ||
+      (hasBgUrl && !editable && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA');
+    if (isUnpaintedMediaTag && sanHint.clean) recordHidden(docKey, ni, 'unpainted_img_alt');
     const isAriaProseAbuse =
-      isTinyImgAltAbuse ||
       ((editable || tag === 'INPUT' || tag === 'SELECT' || tag === 'LABEL') &&
         Boolean(attrs['aria-label'] || attrs.title || dataPlaceholder) &&
         (sanHint.clean.length > 64 || /[\r\n]/.test(sanHint.clean) || /[.!?]\s+\S/.test(sanHint.clean))) ||
       (!INTERACTIVE_TAGS.has(tag) &&
         !isInteractiveRole &&
-        tag !== 'IMG' &&
+        !isUnpaintedMediaTag &&
         tag !== 'SVG' &&
-        !isValidVideoMedia &&
         Boolean(attrs['aria-label'] || attrs.title || dataPlaceholder) &&
         (sanHint.clean.length > 64 || /[.!?]\s+\S/.test(sanHint.clean)));
     if (isAriaProseAbuse) recordHidden(docKey, ni, 'hidden_aria_prose');
@@ -253,9 +241,10 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       if (tableCell && tableCell.cell === ni) tableCell.clippedText = true;
     }
     const clippedLink = clippedLinkInfo.get(ni);
-    const nameHintLimit = tag === 'IMG' ? (docRect[2] >= 48 && docRect[3] >= 48 ? 400 : 40) : 400;
-    const cleanedHint = tag === 'IMG' ? sanHint.clean.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim() : sanHint.clean;
-    const nameHint = isAriaProseAbuse || clippedCellLabels.has(ni) || clippedLink ? '' : cleanedHint.slice(0, nameHintLimit);
+    const nameHint =
+      isUnpaintedMediaTag || isAriaProseAbuse || clippedCellLabels.has(ni) || clippedLink
+        ? ''
+        : sanHint.clean.slice(0, 400);
     const hrefRaw = (attrs.href || '').trim();
     let href = hrefRaw && !hrefRaw.startsWith('#') && !/^javascript:/i.test(hrefRaw) ? hrefRaw.slice(0, 300) : '';
 
@@ -287,13 +276,13 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
         const ancHref = findAncestorAnchorHref(ni);
         if (ancHref) href = ancHref;
       }
-    } else if (isValidVideoMedia) {
-      imgSrc = videoSrc.slice(0, 600);
     } else if (BG_IMAGE_TAGS.has(tag) && docRect[2] >= 56 && docRect[3] >= 56 && docRect[2] < vw * 0.96) {
       const bgUrl = extraireBgImageUrl(styleAt(ni, 22));
       if (bgUrl) imgSrc = bgUrl.slice(0, 600);
     }
-    const mediaKind: MediaKind | undefined = imgSrc ? classifierMediaKind(imgSrc, nameHint, docRect, borderRadius) : undefined;
+    const mediaKind: MediaKind | undefined = imgSrc
+      ? classifierMediaKind(imgSrc, tag === 'IMG' ? sanHint.clean : nameHint, docRect, borderRadius)
+      : undefined;
 
     const isBtnInput = tag === 'INPUT' && NATIVE_BTN_INPUT_TYPES.has(inputType);
     // Sparse CDP value tables omit cleared fields. Do not recover the
