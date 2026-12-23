@@ -446,58 +446,256 @@ export function apply2DEnclosureAndProseFusion(
   }
 
   // LOI 2 : Épissure Inline des liens `<a>` géométriquement inclus dans un bloc de prose `<p>` / `<li>`
+  const LOI2_MAX_PROSE_LEN = 950;
+  const LOI2_MAX_LINK_MATCH_LEN = 240;
   for (const pid of byAreaDesc) {
     if (absorbed.has(pid)) continue;
     const p = world.nodes[pid];
     if (p.interactive) continue;
     const pa = p.atom;
-    const rawProse = cleanInline(pa.texte, 950, secrets);
-    if (rawProse.length < 24) continue;
+    // Resolve inline link spans on untruncated cleaned prose BEFORE applying the 950-char cap
+    // so links crossing offset 950 are never split into a truncated prose copy + standalone line.
+    const fullProse = cleanInline(pa.texte, Math.max(4000, pa.texte.length), secrets)
+      .replace(/[\uE000\uE001]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (fullProse.length < 24) continue;
     if (pa.tag === 'TD' && pa.tableCell && cellLinkRuns.has(pa.tableCell)) continue;
     const pRect = pa.docRect;
 
-    const innerLinks: CycladeNode[] = [];
+    const innerLinks: Array<{ node: CycladeNode; label: string }> = [];
+    const oversizedLinks: Array<{ node: CycladeNode; label: string }> = [];
+    const innerStaticIds: Array<{ id: number; text: string }> = [];
     for (const lid of inViewIds) {
       if (lid === pid || absorbed.has(lid)) continue;
       const l = world.nodes[lid];
       if (pairs?.has(lid) || !sameFusionScope(pa, l.atom)) continue;
       if (!rectEncloses(pRect, l.atom.docRect, 12)) continue;
       if (l.interactive && !isFormControl(l)) {
-        const lt = cleanInline(world.labelOf(lid), 80, secrets);
-        if (lt.length >= 2 && rawProse.includes(lt)) {
-          innerLinks.push(l);
+        // Match against untruncated cleaned link text (up to LOI2_MAX_LINK_MATCH_LEN) so long
+        // headlines/labels (>80 chars) splice inline instead of failing `includes()` on a synthetic
+        // trailing `…` and being emitted twice alongside the parent prose/table cell.
+        const rawLbl = world.labelOf(lid);
+        const lt = cleanInline(rawLbl, Math.max(LOI2_MAX_PROSE_LEN, rawLbl.length), secrets)
+          .replace(/[\uE000\uE001]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (lt.length >= 2 && fullProse.includes(lt)) {
+          if (lt.length <= LOI2_MAX_LINK_MATCH_LEN) {
+            innerLinks.push({ node: l, label: lt });
+          } else {
+            oversizedLinks.push({ node: l, label: lt });
+          }
         } else if (isPureIconNode(l) && !l.atom.isNativeButton) {
           absorbed.add(lid);
         }
       } else if (!l.interactive) {
-        const st = cleanInline(l.atom.texte, 200, secrets);
-        if (st && rawProse.includes(st)) absorbed.add(lid);
+        const st = cleanInline(l.atom.texte, 200, secrets).replace(/[\uE000\uE001]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (st && fullProse.includes(st)) innerStaticIds.push({ id: lid, text: st });
       }
     }
 
-    if (innerLinks.length > 0) {
-      innerLinks.sort((a, b) => world.labelOf(b.idx).length - world.labelOf(a.idx).length);
-      let work = rawProse.replace(/[\uE000\uE001]/g, ' ');
-      const slots: string[] = [];
-      for (const l of innerLinks) {
-        const lt = cleanInline(world.labelOf(l.idx), 80, secrets);
-        const pos = work.indexOf(lt);
-        if (pos >= 0) {
-          const guard = evaluateEffectiveCommitGuard(world, l);
-          const extra = guard.requiresConfirmation
-            ? ' ' + commitMarker(sensitiveSubmissions.get(l.atom), guard.reason)
-            : '';
-          const slotIdx = slots.length;
-          slots.push(`[@${l.idx} ${lt}${extra}]`);
-          work = `${work.slice(0, pos)}\uE000${slotIdx}\uE001${work.slice(pos + lt.length)}`;
-          absorbed.add(l.idx);
+    // Match against immutable `fullProse` with non-overlapping spans so numeric labels (e.g. "10")
+    // can never collide with synthetic placeholder indices, and disambiguate repeated phrases
+    // using proportional glyph-width visual offsets inside `pRect`.
+    const [px, py, pw, ph] = pRect;
+    const visualWidth = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        const code = str.charCodeAt(i);
+        if (ch === ' ') w += 0.4;
+        else if (/[ilIj1|!.,:;'\`]/.test(ch)) w += 0.35;
+        else if (/[tfjr()[\]{}]/.test(ch)) w += 0.55;
+        else if (/[mwMWGOQDHNUЖШЩЮФ@%]/.test(ch)) w += 1.35;
+        else if (code >= 0x2e80) w += 1.8;
+        else w += 1.0;
+      }
+      return w;
+    };
+    const totalVisualWidth = Math.max(1, visualWidth(fullProse));
+    const estimateExpectedVisualPos = (
+      lRect: readonly [number, number, number, number],
+      labelVisualW: number,
+    ): number => {
+      const [lx, ly, lw, lh] = lRect;
+      const lineH = Math.max(12, lh);
+      const lines = Math.max(1, Math.round(ph / lineH));
+      const row =
+        lines <= 1
+          ? 0
+          : Math.max(0, Math.min(lines - 1, Math.floor((ly + lh * 0.5 - py) / (ph / lines))));
+      const xFrac = Math.max(0, Math.min(1, (lx + lw * 0.5 - px) / Math.max(1, pw)));
+      if (lines <= 1) {
+        if (lw >= 8) {
+          return Math.max(0, Math.min(totalVisualWidth, (lx + lw * 0.5 - px) * (labelVisualW / lw)));
+        }
+        return xFrac * totalVisualWidth;
+      }
+      const singleLineLink = lh <= (ph / lines) * 1.35 && lw >= 8 && lw <= pw;
+      const unitsPerLine = singleLineLink
+        ? Math.max(totalVisualWidth / lines, Math.min(totalVisualWidth, (labelVisualW / lw) * pw))
+        : totalVisualWidth / lines;
+      return Math.min(totalVisualWidth, (row + xFrac) * unitsPerLine);
+    };
+
+    const matchedSpans: Array<{ start: number; end: number; node: CycladeNode; label: string }> = [];
+    const overlapsOccupied = (start: number, end: number): boolean =>
+      matchedSpans.some((s) => start < s.end && end > s.start);
+
+    const pickOccurrence = (l: CycladeNode, lt: string, checkOverlap: boolean): number => {
+      const candidates: number[] = [];
+      let from = 0;
+      while (from <= fullProse.length - lt.length) {
+        const pos = fullProse.indexOf(lt, from);
+        if (pos < 0) break;
+        if (!checkOverlap || !overlapsOccupied(pos, pos + lt.length)) candidates.push(pos);
+        from = pos + 1;
+      }
+      if (candidates.length === 0) return -1;
+      if (candidates.length === 1) return candidates[0];
+      const labelVisualW = Math.max(0.5, visualWidth(lt));
+      const [lx, , lw, lh] = l.atom.docRect;
+      const lines = Math.max(1, Math.round(ph / Math.max(12, lh)));
+      if (lines <= 1 && lw >= 8) {
+        // Fit both monospace and proportional advance models in pixel space.
+        // If both models agree, or only one model fits closely while the other is clearly ruled out,
+        // select that occurrence; if both models fit yet disagree (genuinely ambiguous without font
+        // metrics), decline to splice rather than risk attaching the handle to plain text.
+        const actualCenterX = lx + lw * 0.5 - px;
+        const propPxPerUnit = lw / labelVisualW;
+        const monoPxPerChar = lw / lt.length;
+        let propBest = { pos: candidates[0], err: Infinity };
+        let monoBest = { pos: candidates[0], err: Infinity };
+        for (const pos of candidates) {
+          const propX = (visualWidth(fullProse.slice(0, pos)) + labelVisualW * 0.5) * propPxPerUnit;
+          const monoX = (pos + lt.length * 0.5) * monoPxPerChar;
+          const propErr = Math.abs(propX - actualCenterX);
+          const monoErr = Math.abs(monoX - actualCenterX);
+          if (propErr < propBest.err) propBest = { pos, err: propErr };
+          if (monoErr < monoBest.err) monoBest = { pos, err: monoErr };
+        }
+        const maxAgreeErr = Math.max(lw * 0.75, 24);
+        if (propBest.pos === monoBest.pos && Math.min(propBest.err, monoBest.err) <= maxAgreeErr) {
+          return propBest.pos;
+        }
+        if (propBest.err <= lw * 0.6 && monoBest.err >= lw * 1.25) return propBest.pos;
+        if (monoBest.err <= lw * 0.6 && propBest.err >= lw * 1.25) return monoBest.pos;
+        return -1;
+      }
+      const expectedVisual = estimateExpectedVisualPos(l.atom.docRect, labelVisualW);
+      let chosen = candidates[0];
+      let bestDist = Infinity;
+      for (const pos of candidates) {
+        const occVisualCenter = visualWidth(fullProse.slice(0, pos)) + labelVisualW * 0.5;
+        const dist = Math.abs(occVisualCenter - expectedVisual);
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosen = pos;
         }
       }
-      if (slots.length > 0) {
-        const expand = (s: string) => s.replace(/\uE000(\d+)\uE001/g, (_, k) => slots[Number(k)] ?? '');
-        const text = expand(work);
-        splicedProseText.set(pid, { text, words: text.length > 180 ? work.split(' ').map(expand) : undefined });
+      return chosen;
+    };
+
+    if (innerLinks.length > 0) {
+      innerLinks.sort((a, b) => b.label.length - a.label.length);
+      for (const { node: l, label: lt } of innerLinks) {
+        const chosen = pickOccurrence(l, lt, true);
+        if (chosen >= 0) {
+          matchedSpans.push({ start: chosen, end: chosen + lt.length, node: l, label: lt });
+        }
       }
+    }
+
+    const oversizedLinkSpans: Array<{ start: number; end: number }> = [];
+    for (const { node: l, label: lt } of oversizedLinks) {
+      const chosen = pickOccurrence(l, lt, false);
+      if (chosen >= 0) {
+        oversizedLinkSpans.push({ start: chosen, end: chosen + lt.length });
+      }
+    }
+
+    // If a leading oversized (>240c) link covers the start of a >800c paragraph, skip that duplicated
+    // prefix uniformly (even when additional short links appear in the tail) so the standalone oversized
+    // link is never also emitted inside the spliced paragraph.
+    const leadOversized =
+      fullProse.length > 800
+        ? oversizedLinkSpans.find((s) => s.start === 0 && s.end > 799)
+        : undefined;
+    let startOffset = 0;
+    if (leadOversized) {
+      startOffset = leadOversized.end;
+      while (startOffset < fullProse.length && fullProse[startOffset] === ' ') startOffset++;
+    }
+
+    let cutLimit = fullProse.length;
+    let truncated = false;
+    const effectiveMaxEnd = startOffset + LOI2_MAX_PROSE_LEN;
+    if (fullProse.length > effectiveMaxEnd) {
+      cutLimit = effectiveMaxEnd - 1;
+      for (const s of matchedSpans) {
+        if (s.start >= startOffset && s.start < cutLimit && s.end > cutLimit) {
+          cutLimit = Math.min(cutLimit, s.start);
+        }
+      }
+      for (const s of oversizedLinkSpans) {
+        if (s.start > startOffset && s.start < cutLimit && s.end > cutLimit) {
+          cutLimit = Math.min(cutLimit, s.start);
+        }
+      }
+      if (cutLimit > startOffset && /[\uD800-\uDBFF]/.test(fullProse[cutLimit - 1])) cutLimit--;
+      truncated = true;
+    }
+
+    const sliceBase = fullProse.slice(startOffset, cutLimit);
+    const keptProse = truncated ? sliceBase.trimEnd() + '…' : sliceBase.trim();
+    for (const st of innerStaticIds) {
+      if (keptProse.includes(st.text)) absorbed.add(st.id);
+    }
+
+    const activeSpans = matchedSpans
+      .filter((s) => s.start >= startOffset && s.end <= cutLimit)
+      .sort((a, b) => a.start - b.start);
+
+    if (activeSpans.length > 0) {
+      const slots: string[] = [];
+      let work = '';
+      let cursor = startOffset;
+      for (const s of activeSpans) {
+        work += fullProse.slice(cursor, s.start);
+        const guard = evaluateEffectiveCommitGuard(world, s.node);
+        const extra = guard.requiresConfirmation
+          ? ' ' + commitMarker(sensitiveSubmissions.get(s.node.atom), guard.reason)
+          : '';
+        const slotIdx = slots.length;
+        slots.push(`[@${s.node.idx} ${s.label}${extra}]`);
+        work += `\uE000${slotIdx}\uE001`;
+        cursor = s.end;
+        absorbed.add(s.node.idx);
+      }
+      const tail = fullProse.slice(cursor, cutLimit);
+      work += truncated ? tail.trimEnd() + '…' : tail;
+      const expand = (str: string) => str.replace(/\uE000(\d+)\uE001/g, (_, k) => slots[Number(k)] ?? '');
+      const text = expand(work);
+      splicedProseText.set(pid, { text, words: text.length > 180 ? work.split(' ').map(expand) : undefined });
+    } else if (leadOversized) {
+      if (keptProse) splicedProseText.set(pid, { text: keptProse });
+      else absorbed.add(pid);
+    } else if (oversizedLinkSpans.length > 0 && fullProse.length > 800) {
+      // Un-spliced prose falls back to `cleanInline(a.texte, 800)` in `control-format.ts`.
+      // Step back before any interior oversized link straddling offset 799 so it is never cut in half AND emitted standalone.
+      let renderCut = 799;
+      for (const s of oversizedLinkSpans) {
+        if (s.start > 0 && s.start < renderCut && s.end > renderCut) {
+          renderCut = Math.min(renderCut, s.start);
+        }
+      }
+      if (renderCut < 799) {
+        if (renderCut > 0 && /[\uD800-\uDBFF]/.test(fullProse[renderCut - 1])) renderCut--;
+        splicedProseText.set(pid, { text: fullProse.slice(0, renderCut).trimEnd() + '…' });
+      }
+    } else if (truncated && cutLimit < LOI2_MAX_PROSE_LEN - 1) {
+      splicedProseText.set(pid, { text: keptProse });
     }
   }
 
