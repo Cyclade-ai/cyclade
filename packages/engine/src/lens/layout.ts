@@ -573,6 +573,17 @@ export interface FlowRenderOptions extends NodeRenderOptions {
   pairs?: ReadonlyMap<number, number>;
 }
 
+const isNamelessIcon = ({ interactive, atom: { texte, docRect } }: CycladeNode): boolean =>
+  interactive && !texte.trim() && docRect[2] <= 64 && docRect[3] <= 64;
+
+/** Whether `row` is one line of text whose box holds the icon, as in a cart. */
+function isRowOf(row: CycladeNode, icon: CycladeNode): boolean {
+  const [x, y, w, h] = row.atom.docRect;
+  const [ix, iy, iw, ih] = icon.atom.docRect;
+  return !row.interactive && row.atom.texte.trim() !== '' && h <= 72 && row.atom.zPlane === icon.atom.zPlane &&
+    ix > x + 8 && ix + iw <= x + w + 4 && Math.abs(iy + ih / 2 - y - h / 2) <= 12;
+}
+
 export function renderFlowRegion(
   nodeIds: number[],
   world: CycladeWorld,
@@ -653,6 +664,7 @@ export function renderFlowRegion(
   let inlineRight = -9999;
   let inlineEndedWithKvMetric = false;
   let inlineStartedWithKvMetric = false;
+  let inlineRow: CycladeNode | undefined;
 
   const flushInline = () => {
     if (!inlineLine.length) return;
@@ -769,6 +781,13 @@ export function renderFlowRegion(
       r[0] - inlineRight <= maxInlineGap &&
       !isFormControl(nd);
 
+    if (inlineRow && inlineIds.length && !inlineEndedWithKvMetric && isNamelessIcon(nd) && isRowOf(inlineRow, nd)) {
+      inlineGaps.push(99);
+      inlineLine.push(piece);
+      inlineIds.push(id);
+      continue;
+    }
+    if (!sameHorizLine) inlineRow = nd;
     if (sameHorizLine) {
       inlineGaps.push(r[0] - inlineRight);
       inlineLine.push(piece);
@@ -1227,6 +1246,14 @@ export function partitionMacroRegions(
     } else {
       mainIds.push(id);
     }
+  }
+
+  // The first line of a list can look like a bar. Its nameless icon would then stay alone in the
+  // main part, above the next line, and read as the button of that one.
+  const lone = mainIds.filter((id) => isNamelessIcon(world.nodes[id]));
+  for (let i = topBarIds.length - 1; i >= 0 && lone.length; i--) {
+    const row = topBarIds[i];
+    if (lone.some((id) => isRowOf(world.nodes[row], world.nodes[id]))) mainIds.push(...topBarIds.splice(i, 1));
   }
 
   return { overlayIds, topBarIds, leftRailIds, mainIds, rightRailIds, footerIds };

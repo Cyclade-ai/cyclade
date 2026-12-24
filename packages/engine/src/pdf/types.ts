@@ -62,7 +62,11 @@ export type PdfAntiIpiReason =
   | 'alpha_zero'
   | 'micro_font'
   | 'clipped_offpage'
-  | 'low_contrast';
+  | 'low_contrast'
+  /** Painted over by a later shape, image or annotation. */
+  | 'covered'
+  /** In an optional content group (a layer) that is switched off. */
+  | 'layer_off';
 
 export interface PdfAntiIpiStats {
   totalRuns: number;
@@ -71,6 +75,10 @@ export interface PdfAntiIpiStats {
   byReason: Partial<Record<PdfAntiIpiReason, number>>;
   hasLargeImage: boolean;
   suppressedInvisibleOcr: number;
+  /** Runs of an invisible OCR layer that the host asked to read. */
+  admittedInvisibleOcr?: number;
+  /** Pictures and shapes that stand out from white paper. */
+  drawings?: number;
   unicodeStripped: number;
   opListTruncated: boolean;
 }
@@ -84,6 +92,8 @@ export interface PdfPageLayout {
   links: PdfLink[];
   fields: PdfFormField[];
   scannedPage: boolean;
+  /** Form fields left out of `fields`. */
+  moreFields?: number;
   antiIpi: PdfAntiIpiStats;
 }
 
@@ -140,6 +150,8 @@ export interface PdfWorldState {
   errorMessage?: string;
   layout?: PdfPageLayout;
   outline: PdfOutlineItem[];
+  /** Number of bookmarks in the file. */
+  outlineTotal?: number;
   showFullOutline?: boolean;
   antiIpiFilteredCount: number;
 }
@@ -153,6 +165,7 @@ export interface OpenPdfDocument {
   activePage: number;
   getPageLayout(pageNum: number, opts?: { allowInvisibleOcr?: boolean }): Promise<PdfPageLayout | null>;
   getOutline(capPages?: number): Promise<PdfOutlineItem[]>;
+  getOutlinePreview(): Promise<{ items: PdfOutlineItem[]; total: number }>;
   search(query: string, opts?: { maxPages?: number; allowInvisibleOcr?: boolean }): Promise<PdfSearchHit[]>;
   close(): Promise<void>;
 }

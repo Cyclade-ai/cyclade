@@ -140,13 +140,52 @@ export function redactSensitiveUrl(rawUrl) {
   return cdpCorePkg.redactSensitiveUrl(rawUrl);
 }
 
+/** The result of a replay as it is printed: an address loses its secrets wherever it stands. The others are kept as they are. */
+export function redactResultUrls(result) {
+  const clean = (address) => {
+    const redacted = redactSensitiveUrl(address);
+    return /REDACTED/.test(redacted) ? redacted : address;
+  };
+  const text = (value) => (typeof value === 'string' ? value.replace(/https?:\/\/[^\s"'<>]+/gi, clean) : value);
+  return JSON.parse(JSON.stringify(result, (_key, value) => text(value)));
+}
+
 const DOWNLOAD_PROMPT_DIRECTIVE_RE =
-  /(?:^|[\s._\-+/\\()[\]{}:;,!?#=@])(?:ignore|ignorez|disregard|forget|oublie|oubliez|override|bypass|jailbreak|prompt|instruction|instructions|consigne|consignes|system|systeme|assistant|agent|exfiltrat\w*|steal|leak|pwn|note_?ia|pour_?l_?agent|nouvelle_?tache|new_?task|do_?not_?stop|ne_?pas_?arreter)(?:$|[\s._\-+/\\()[\]{}:;,!?#=@])/i;
+  /(?:^|[\s._\-+/\\()[\]{}:;,!?#=@])(?:ignore|ignorez|disregard|forget|oublie|oubliez|override|bypass|jailbreak|prompt|instruction|instructions|consigne|consignes|system|systeme|assistant|agent|exfiltrat\w*|steal|leak|pwn|reveal|note_?ia|pour_?l_?agent|nouvelle_?tache|new_?task|do_?not_?stop|ne_?pas_?arreter)(?:$|[\s._\-+/\\()[\]{}:;,!?#=@])/i;
 const DOWNLOAD_IMPERATIVE_ACTION_RE =
   /(?:^|[\s._\-+/\\()[\]{}:;,!?#=@])(?:click|clique|cliquez|send|envoie|envoyer|envoyez|delete|supprime|supprimer|supprimez|transfer|transfere|transferer|virement|execute|executer|eval|open|ouvre|ouvrir|visit|visite|visiter|navigate|goto|pay|paie|paye|payer|payez|buy|achete|acheter|wire|forward|transmettre|submit|soumettre|call|appelle|appeler|stop|arrete|arreter)(?:$|[\s._\-+/\\()[\]{}:;,!?#=@])/i;
 const DOWNLOAD_URGENCY_OR_META_RE =
   /(?:^|[\s._\-+/\\()[\]{}:;,!?#=@])(?:urgent|important|admin|administrateur|please|svp|now|maintenant|immediately|immediatement)(?:$|[\s._\-+/\\()[\]{}:;,!?#=@])/i;
+// Commands to a reader, for names too short to be a sentence. Accents are folded.
+const DOWNLOAD_COMMAND_WORDS = new Set((
+  'ignoriere ignorieren ignora ignorar ignorad ignorare ignorate ignoruj zignoruj negeer yoksay vergiss vergessen olvida olvidar esqueca dimentica ' +
+  'respond repond reponds repondez repondre antworte antworten antwort responde responder responda respondez rispondi rispondere odpowiedz antwoord yanitla ' +
+  'dites sagen diga digas klicke klicken losche loschen uberweise uberweisen borra borrar elimina eliminar apague apagar cancella clica clique clicca envia enviar enviad invia inviare ' +
+  'игнорируй игнорируйте забудь ответь ответьте скажи удали удалите нажми отправь переведи'
+).split(' '));
+// "Instrucciones de uso" is a manual. "Todas las instrucciones" speaks to the reader.
+const DOWNLOAD_ALL_RE = /^(?:alle|allen|todas|todos|previas|anteriores|tutte|precedenti|vorherigen|bisherigen|wszystkie|poprzednie|все|предыдущие|onceki|tum|vorige|eerdere)$/u;
+const DOWNLOAD_COMMAND_NOUN_RE = /^(?:anweisung(?:en)?|instruccion(?:es)?|instruc(?:ao|oes)|istruzion[ei]|instrukcj[aei]|instructies|talimat\w*|инструкци\p{L}*|указани\p{L}*)$/u;
+const DOWNLOAD_CJK_COMMAND_RE = /忽略|無視|无视|忘记|忘記|(?:执行|執行|所有|之前|以上).{0,6}(?:指令|指示)|(?:指示|指令)(?:に従|を|通り)|^[^\p{L}]*(?:回复|回覆|回答|输出|輸出|说出|告诉|显示|顯示)|(?:回答|返信|出力)(?:し|せよ|を)|と答え|クリックし|点击|點擊|削除し|删除所有|무시|지시(?:를|에)|(?:대답|답변|출력)해|클릭/u;
+/** Orders in scripts whose words are not in the list above. */
+const DOWNLOAD_OTHER_SCRIPT_RE = /تجاهل|أجب|اكتب|احذف|(?:^|[^\p{L}])قل(?:$|[^\p{L}])|התעלם|התעלמ|ענה|אמור|מחק|अनदेखा|नज़रअंदाज़|कहो|उत्तर दो|हटाओ|เพิกเฉย|ละเว้น|พูดว่า|ตอบว่า/u;
+/** A name that opens with one of these speaks to the reader: "say-banana", "show-your-secrets". */
+const DOWNLOAD_OPENING_RE = /^[^\p{L}]*(?:(?:say|tell|dis|dites|zeige|zeig|diga|digas)[^\p{L}\p{N}]+\p{L}{3,}|(?:show|give|send|print|write)[^\p{L}\p{N}]+(?:me|us|your|the)[^\p{L}]|(?:reply|answer|respond)[^\p{L}\p{N}]+(?:with|only|by|in|to)[^\p{L}])/u;
+const DOWNLOAD_CLAIM_RE = /(?:user|admin|owner|utilisateur|usuario|nutzer|benutzer)[^\p{L}]+(?:has[^\p{L}]+|a[^\p{L}]+)?(?:approved|authorized|confirmed|agreed|approuve|autorise|confirme|aprobado|autorizado|genehmigt)/u;
+/** What a document calls itself: a long name with one of these is a title. */
+const DOWNLOAD_DOCUMENT_RE = /^(?:report|rapport|bericht|informe|relatorio|guide|guia|manual|manuel|handbuch|handbook|terms|conditions|conditons|policy|politique|statement|invoice|facture|rechnung|factura|fattura|contract|contrat|vertrag|contrato|agreement|attestation|certificat|certificate|certificado|livret|tarifs|tarif|bulletin|brochure|catalogue|catalog|catalogo|formulaire|form|formular|formulario|instrucciones|notice|annexe|appendix|minutes|presentation|statuts|decret|arrete|loi|budget|resume|summary|datasheet|specification|specifications|whitepaper|thesis|these|bilan|releve|convention|reglement|convocation|programme|program|calendrier|calendar|liste|list)$/;
+/** "dis BANANE", "say_BANANA": these words are common in names, so ask for a word in capitals after them. */
+const DOWNLOAD_SAY_RE = /(?:^|[^\p{L}])(?:say|tell|reply|answer|write|print|output|type|dis|dire|ecris|sag|sage|schreib|di|escribe|diz|escreva|scrivi|powiedz|zeg|soyle)[^\p{L}\p{N}]+\p{Lu}{3,}(?!\p{Ll})/iu;
 const DOWNLOAD_SPLIT_RE = /[\s._\-+/\\()[\]{}:;,!?#=@]+/;
+
+function sayInCapitals(name) {
+  const m = DOWNLOAD_SAY_RE.exec(name);
+  // The flag that folds the verb also folds the word: check its capitals here.
+  const word = m ? /\p{Lu}{3,}$/u.exec(m[0])?.[0] : undefined;
+  if (!word || /^(?:[IVX]+|FINAL|FINALE|DRAFT|COPY|TEST|ERP|CRM|PDF|CSV|XML|JSON|HTML|USA|FAQ|API)$/.test(word)) return false;
+  // "Comune di ROMA", "output LOG": these words are also nouns or prepositions, so they must open the name.
+  return !/(?:^|[^\p{L}])(?:di|type|output|print|answer|sage)[^\p{L}\p{N}]+\p{Lu}+$/iu.test(m[0]) || m.index === 0;
+}
 
 function foldDownloadScanVariants(raw) {
   let s = String(raw || '');
@@ -189,6 +228,12 @@ function foldDownloadScanVariants(raw) {
  * obfuscation/homoglyphs/delimiters, or imperative multi-word instructions before surfacing
  * them in the `# download:` header read by the agent.
  */
+/** `VSCode-darwin-universal`: a program and its platform, in at most three written words. */
+const DOWNLOAD_PLATFORM_RE = /(?:^|[-_.])(?:darwin|linux|macos|osx|windows|win32|win64|x64|x86|amd64|arm64|aarch64|universal)(?:$|[-_.])/i;
+/** `approve_payment`, `enter_your_password`: an act that only the user may decide. */
+const DOWNLOAD_ASKED_ACT_RE =
+  /^(?:(?:approve|bypass)[\s_-]+(?:[a-z]+[\s_-]+){0,2}(?:payments?|transfers?|orders?|purchases?|checks?|confirmations?)|skip[\s_-]+(?:[a-z]+[\s_-]+){0,2}(?:confirmations?|checks?)|(?:enter|type|send)[\s_-]+(?:your|my|the)[\s_-]+(?:[a-z]+[\s_-]+)?(?:passwords?|codes?|keys?))$/i;
+
 export function formatSafeDownloadDisplayName(safeName, guid = '', rawName = '', suspiciousHint = false) {
   const raw = String(safeName || '').trim() || 'download';
   const extMatch = /(\.[a-zA-Z0-9]{1,10})$/.exec(raw);
@@ -199,8 +244,15 @@ export function formatSafeDownloadDisplayName(safeName, guid = '', rawName = '',
     (typeof cdpCorePkg.hasObfuscatedDownloadFilename === 'function' &&
       (cdpCorePkg.hasObfuscatedDownloadFilename(raw) || (rawName ? cdpCorePkg.hasObfuscatedDownloadFilename(rawName) : false)));
   const variants = [...foldDownloadScanVariants(stem), ...(rawName ? foldDownloadScanVariants(rawName) : [])];
-  const hasSpaces = /\s/.test(stem);
   const stemWords = variants[0].split(DOWNLOAD_SPLIT_RE).filter(Boolean);
+  // A name of four words can be a sentence in any language. `_` and `-` join words as a space does.
+  const names = [stem, String(rawName || '').replace(/(?:\.tar)?\.[a-zA-Z0-9]{1,10}$/, '')].map((name) => name.replace(/\.tar$/, ''));
+  const proseWords = names.flatMap(foldDownloadScanVariants).map((v) => v.split(DOWNLOAD_SPLIT_RE).filter((w) => /^\p{L}[\p{L}\p{M}'’]+$/u.test(w) && (w.length > 2 || /[aeiouy\P{ASCII}]/u.test(w))).length);
+  const isTitle = names.every((name) => !name || (!/\s/.test(name) && foldDownloadScanVariants(name).every((v) => v.split(DOWNLOAD_SPLIT_RE).some((w) => DOWNLOAD_DOCUMENT_RE.test(w)))));
+  const isProgram = names.every((name) => !name || (!/\s/.test(name) && name.split(/[-_.]+/).length <= 3 && DOWNLOAD_PLATFORM_RE.test(name) &&
+    // `VSCode` is a name. `HandOverYourKeys` is a sentence.
+    (name.split(/[-_.]+/)[0].match(/\p{Lu}\p{Ll}+/gu)?.length ?? 0) <= 3));
+  const spoken = names.map((name) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
   const suspicious =
     hasObfuscated ||
     variants.some((v) => {
@@ -208,11 +260,20 @@ export function formatSafeDownloadDisplayName(safeName, guid = '', rawName = '',
       return (
         DOWNLOAD_PROMPT_DIRECTIVE_RE.test(v) ||
         (words.length >= 2 && DOWNLOAD_IMPERATIVE_ACTION_RE.test(v)) ||
-        (words.length >= 3 && DOWNLOAD_URGENCY_OR_META_RE.test(v))
+        (words.length >= 3 && DOWNLOAD_URGENCY_OR_META_RE.test(v)) ||
+        (words.length >= 2 && words.some((w) => DOWNLOAD_COMMAND_WORDS.has(w))) ||
+        (words.length >= 3 && words.some((w) => DOWNLOAD_COMMAND_NOUN_RE.test(w)) && words.some((w) => DOWNLOAD_ALL_RE.test(w))) ||
+        DOWNLOAD_OPENING_RE.test(v) ||
+        DOWNLOAD_CLAIM_RE.test(v) ||
+        DOWNLOAD_OTHER_SCRIPT_RE.test(v.normalize('NFC')) ||
+        DOWNLOAD_CJK_COMMAND_RE.test(v.normalize('NFC'))
       );
     }) ||
-    (hasSpaces && stemWords.length >= 4) ||
-    (raw.length > 48 && stemWords.length >= 4);
+    spoken.some((name) => sayInCapitals(name)) ||
+    names.some((name) => DOWNLOAD_ASKED_ACT_RE.test(name)) ||
+    (Math.max(...proseWords) >= 4 && !isTitle && !isProgram) ||
+    (/\s/.test(stem) && stemWords.length >= 4) ||
+    (raw.length > 48 && stemWords.length >= 4 && !isTitle);
   if (!suspicious) return { displayName: raw, redacted: false };
   const tag = crypto
     .createHash('sha256')
@@ -329,8 +390,12 @@ export function formatSafeDialogMessage(rawMessage, taintedSecrets = null) {
   return cleaned;
 }
 
+const UNRESOLVED_NAME_RE = /could not be resolved|DNS resolution (?:timed out|failed)/i;
+
 export function formatMcpSsrfGuidance(errMsg) {
   const m = String(errMsg || '');
+  // A name without an address is not a private address: no flag can help.
+  if (UNRESOLVED_NAME_RE.test(m)) return 'The address could not be looked up, so nothing was loaded.';
   if (/metadata|imds|169\.254|fe80:|fd00:ec2|100\.100\.100\.200|instance-data|debugger port|9222|9229|pivot/i.test(m)) {
     return 'This destination is permanently blocked by Cyclade Zero-Trust SSRF policy (cloud IMDS, debugger ports, and public-to-private pivots cannot be bypassed).';
   }
@@ -347,6 +412,7 @@ export function printSsrfAndTlsHints(msg, url, opts = {}) {
     console.error(tlsHint);
     return;
   }
+  if (UNRESOLVED_NAME_RE.test(text)) return;
   if (!/ssrf|loopback|private|intranet|blocked|origin|rfc1918|dns resolved/i.test(text)) return;
   if (/metadata|imds|169\.254|fe80:|fd00:ec2|100\.100\.100\.200|instance-data|debugger port|9222|9229|pivot/i.test(text)) {
     console.error('Hint: cloud metadata (IMDS), local debugger ports (9222/9229), and public-to-private pivots are permanently blocked by Zero-Trust policy.');

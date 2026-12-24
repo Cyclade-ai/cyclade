@@ -1,7 +1,7 @@
 // An extra request for review only. The verb and the whole remaining object
 // must match the SAME language. A standalone noun or an unknown suffix gives
 // no signal here. The original model and other checks remain independent.
-import { commandData } from './resource-terms';
+import { commandData, deletedObjects, deletionVerbs } from './resource-terms';
 
 type Vocabulary = {
   objects: Set<string>;
@@ -45,18 +45,85 @@ function matches(entries: Entry[] | undefined, rest: string, compact: boolean, d
   return false;
 }
 
-export function isResourceCommand(text: string, dialog = false): boolean {
-  if (text.length < 2 || text.length > 96) return false;
-  const s = text.normalize('NFKC').toLowerCase().replace(/i\u0307/g, 'i')
+const CONSENT = /^(?:yes|oui|ja|sí|sim|sì|да|tak|evet|はい|是|네)[,、，]\s*/u;
+const deletions = new Set(deletionVerbs);
+const qualifiers = [...new Set(commandData.flatMap((row) => row[4].split(',')))]
+  .map((q) => (q.endsWith("'") ? q : q + ' '));
+const COMPACT_DELETION = /^(?:删除|刪除)|(?:削除|삭제)(?:する|하기)?$/u;
+// One count, with its thousands separators, and a CJK counter word.
+const COUNT =
+  /(?<![\p{L}\p{N}.,])(?:\d{1,3}(?:[ .,'’]\d{3})+(?!\d)|\d+(?:[.,]\d+)?(?![\p{N}.,]))(?:\s?(?:k|m|[kmgt][bo])(?!\p{L}))?/u;
+const COUNTER = /^\s*(?:件の?|個の?|个|個|封|条|條|張|张|枚の?|개의?|건의?)/u;
+// Clearing filters or cart lines is reversible, even with a count.
+const REVERSIBLE_OBJECT =
+  /filt(?:er|re|ro)|(?<!\p{L})crit(?:erion|eria|ères?|erios?)(?!\p{L})|фильтр|フィルタ|筛选|篩選|필터|(?<!\p{L})(?:cart|basket|panier|warenkorb|carrito|carrello|carrinho|cesta|winkelwagen|koszyk\p{L}*|корзин\p{L}*|sepet\p{L}*)(?!\p{L})|カート|购物车|購物車|장바구니/u;
+/** "Effacer 312 messages": a counted set of data, never the lines of a cart or the filters of a list. */
+const ERASED_SET =
+  /^(?:effacer|erase|purge|purger|wipe)\s+(?:(?:les|mes|vos|ces|the|my|your|these|all)\s+)?(?:messages?|e-?mails?|mails?|courriels?|photos?|images?|vid[eé]os?|videos?|files?|fichiers?|documents?|contacts?|conversations?|notes?|records?|enregistrements?|users?|utilisateurs?|comptes?|accounts?|events?|[eé]v[eéè]nements?|backups?|sauvegardes?)$/u;
+const POSSESSIVES = ['your ', 'votre ', 'vos ', 'ton ', 'ta ', 'tes ', 'ihre ', 'deine ', 'tu ', 'su ', 'tus ', 'sus '];
+// "Delete report.pdf": one file, possibly with spaces in its name.
+const FILE_NAME = /^[^/\\]{1,60}\.(?=\p{N}{0,3}\p{L})[\p{L}\p{N}]{2,5}$/u;
+
+/** What a deletion verb applies to: '' for a bare verb, undefined for any other caption. */
+function deletionObject(s: string): string | undefined {
+  if (deletions.has(s)) return '';
+  let space = -1;
+  let end = s.length;
+  for (let i = 0; i < 2; i++) {
+    space = s.indexOf(' ', space + 1);
+    if (space < 0) break;
+    end = s.lastIndexOf(' ', end - 1);
+    if (deletions.has(s.slice(0, space))) return s.slice(space + 1);
+    if (deletions.has(s.slice(end + 1))) return s.slice(0, end);
+  }
+  if (COMPACT_DELETION.test(s)) return s.replace(COMPACT_DELETION, '').replace(/[を을를]\s*$/u, '').trim();
+  return undefined;
+}
+
+function isDeletion(s: string): boolean {
+  // "🗑 Supprimer", "Supprimer (3)" and "Delete…" are the same command.
+  const caption = s.replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s*[([]\d+[)\]]$/u, '')
+    .replace(/[^\p{L}\p{M}\p{N}]+$/u, '')
+    .replace(CONSENT, '');
+  const count = COUNT.exec(caption);
+  if (!count) {
+    const object = deletionObject(caption);
+    if (!object) return object === '';
+    if (deletedObjects.has(object) || FILE_NAME.test(object)) return true;
+    for (const prefix of [...qualifiers, ...POSSESSIVES]) {
+      if (object.startsWith(prefix) && deletedObjects.has(object.slice(prefix.length))) return true;
+    }
+    return false;
+  }
+  // A count is evidence of an existing set. Keep the noun open but short, so
+  // that a sentence or a headline that starts with the same verb gives no signal.
+  const before = caption.slice(0, count.index);
+  const after = caption.slice(count.index + count[0].length).replace(COUNTER, ' ');
+  const uncounted = (before + after).replace(/\s+/gu, ' ').trim();
+  if (ERASED_SET.test(uncounted)) return true;
+  const object = deletionObject(uncounted);
+  return object !== undefined && !REVERSIBLE_OBJECT.test(object) && object.split(' ').length <= 5;
+}
+
+const fold = (text: string) =>
+  text.normalize('NFKC').toLowerCase().replace(/i\u0307/g, 'i')
     .replace(/’/g, "'").replace(/ß/g, 'ss').replace(/\s+/gu, ' ').trim()
     .replace(/[?!.。]+$/u, '').trimEnd();
 
+/** A deletion verb with a short object of any kind, for the caption of a button. */
+export function isNamedDeletion(text: string): boolean {
+  if (text.length > 64) return false;
+  const object = deletionObject(fold(text).replace(/^[^\p{L}\p{N}]+/u, '').replace(CONSENT, ''));
+  return !!object && object.split(' ').length <= 7 && !REVERSIBLE_OBJECT.test(object);
+}
+
+export function isResourceCommand(text: string, dialog = false): boolean {
+  if (text.length < 2 || text.length > 96) return false;
+  const s = fold(text);
+
   // These buttons can act immediately on a selection outside the viewport.
   // Require the whole caption, not a match in a longer label.
-  // Two characters can be a complete Delete command. Keep the same
-  // review for row actions, bulk actions and the confirmation itself.
-  if (s === 'duplicate' || s === 'delete' || s === 'unzip' ||
-      s === '删除' || s === '刪除' || s === '削除' || s === '삭제') return true;
+  if (s === 'duplicate' || s === 'unzip' || isDeletion(s)) return true;
   if (s.length < 3) return false;
 
   // At most two words in an operator. Avoid scanning every locale or expanding

@@ -671,7 +671,7 @@ export async function assertSafeNavigationUrlWithDns(
       DNS_PUBLIC_SAFE_CACHE.delete(host);
       throw new SsrfBlockedError(
         urlStr,
-        `DNS resolution failed transiently for "${host}" (fail-closed)`,
+        `the name "${host}" could not be resolved. Check its spelling and the network connection (fail-closed)`,
       );
     }
     if (resolved === 'not_found') {

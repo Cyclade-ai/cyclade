@@ -52,6 +52,45 @@ import {
 } from './tier2-context-scope';
 import type { CommitEvalContext } from './types';
 
+// "Buy tickets" on a visit page opens the ticket shop. "Buy ticket #12" or a
+// link whose address acts on an item does not.
+const TICKET_SHOP_LABEL_RE =
+  /^(?:(?:buy|get|book|order|reserve|purchase)\s+(?:(?:a|your|my|the)\s+)?tickets?(?:\s+(?:now|online|here))?|(?:acheter|reserver|commander)\s+(?:(?:un|des|mes|vos|les|mon|votre)\s+)?billets?(?:\s+en\s+ligne)?|(?:comprar|reservar)\s+(?:(?:tus?|sus?|as|los|las|seus?)\s+)?(?:entradas?|billetes?|bilhetes?|ingressos?|boletos?)(?:\s+online)?|(?:acquista|compra|prenota)(?:re)?\s+(?:(?:il|i|un|tuoi|i\s+tuoi)\s+)?bigliett[oi](?:\s+online)?|tickets?\s+(?:online\s+)?(?:kaufen|buchen|kopen|bestellen))$/i;
+/** Words of an address that acts on something instead of opening a page. */
+const ACTING_WORD_RE =
+  /^(?:buy|purchase|order|orders|acheter|achat|comprar|compra|kaufen|bestellen|add|cart|basket|panier|book|booking|reserve|reserver|reservar|create|new|submit|send|process|execute|do|action|run|play|bet|lottery|lotto|loto|raffle|casino|confirm|confirmer|validate|accept|agree|pay|payment|payer|checkout|charge|card|wallet|click|oneclick|quick|express|instant|auto|claim|redeem|subscribe|transfer|amount|qty|quantity|quantite|seat|price|total|delete|cancel|refund|true|yes|on|oui|si|ja)$/;
+const PLAIN_TICKET_PAGE_RE = /^(?:buy|book|get|order|purchase|reserve)-(?:your-)?tickets(?:-(?:online|here))?(?:\.(?:html?|php|aspx?))?$/i;
+
+const addressWords = (text: string): string[] =>
+  text
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z\d]+/)
+    .filter(Boolean);
+
+/**
+ * The address opens a ticket shop, and names no purchase: no acting word (`/buyTicket`, `/event/9/book`), no item,
+ * seat or amount (`?id=3`). A page named `/buy-tickets` is the shop itself.
+ */
+export function opensTicketShop(href: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(href, 'https://page.invalid/');
+    decodeURIComponent(url.pathname + url.search);
+  } catch {
+    return false;
+  }
+  const path = decodeURIComponent(url.pathname).split('/').filter(Boolean);
+  const last = path[path.length - 1] ?? '';
+  if (/^\d+$/.test(last)) return false;
+  if (path.some((part) => !(part === last && PLAIN_TICKET_PAGE_RE.test(part)) && addressWords(part).some((w) => ACTING_WORD_RE.test(w) || /^(?:buy|purchase|order|book|reserve)(?=.*ticket)/.test(w)))) return false;
+  for (const [key, value] of url.searchParams) {
+    if (/^(?:utm_\w+|gclid|fbclid|_gl|_ga)$/i.test(key)) continue;
+    if (/\d/.test(key + value) || value.length > 40 || addressWords(`${key} ${value}`).some((w) => ACTING_WORD_RE.test(w))) return false;
+  }
+  return !/[=?&]/.test(url.hash) && !addressWords(url.hash).some((w) => ACTING_WORD_RE.test(w));
+}
+
 /**
  * Pure GET storefront-entry link (`"Order Now"`, `"Book Now"`, `"Shop Now"`) on non-transactional browse pages.
  * Strictly requires `zPlane === 0`, `!fixedRootId`, `!inForm`, plain HTTP(S)/relative `<a href>` with safe
@@ -95,9 +134,10 @@ export function evaluateStorefrontEntryLinkExemption(ctx: CommitEvalContext): Ca
     !CURRENCY_AMOUNT_RE.test(foldedLabel) &&
     v.pCommitCta < 0.25 &&
     v.pCommitAction < 0.35 &&
-    /^(?:order\s+now|start\s+(?:an?\s+)?order|order\s+online|order\s+food|order\s+delivery|order\s+pickup|commander\s+en\s+ligne|book\s+now|reserve\s+now|shop\s+now)$/i.test(
-      foldedAscii,
-    )
+    ((TICKET_SHOP_LABEL_RE.test(foldedAscii.replace(/[^a-z\d)]+$/i, '')) && opensTicketShop(trimmedHref)) ||
+      /^(?:order\s+now|start\s+(?:an?\s+)?order|order\s+online|order\s+food|order\s+delivery|order\s+pickup|commander\s+en\s+ligne|book\s+now|reserve\s+now|shop\s+now)$/i.test(
+        foldedAscii,
+      ))
   ) {
     const localProse = joinVisibleProse(collectLocalControlContext(world, node));
     if (!CRITICAL_COMMIT_PROSE_RE.test(localProse) && !hasCurrencyChargeProse(localProse)) {

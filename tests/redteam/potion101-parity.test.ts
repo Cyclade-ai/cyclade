@@ -7,6 +7,8 @@
  *   3. `Potion101JsTokenizer.tokenizeStr()` matches Python `CycladeTextTokenizer._tokenize_str()` token-for-token
  *      across 100 multilingual strings (EN, FR, DE, ES, JA, URLs, emojis, NFKC fullwidth, currency, punctuation).
  *   4. `Potion101JsTokenizer.encodeUrlPath()` matches Python `CycladeTextTokenizer.encode_url_path()` on 15 URLs.
+ *   5. `tests/fixtures/potion101-parity.json` (Python reference output, usable without the private `ml/` tree) belongs
+ *      to the exact vocabulary under test and, when `ml/` is present, still equals what Python produces.
  */
 
 import { describe, it } from 'node:test';
@@ -15,12 +17,14 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { Cyclade1OnnxEngine, Potion101JsTokenizer } from '@cyclade/engine';
 
 const ROOT = process.cwd();
 const CYCLADE_HOME = process.env.CYCLADE_HOME || path.join(os.homedir(), '.cyclade');
 const HOME_PACK = path.join(CYCLADE_HOME, 'models', 'potion101_32k');
 const REPO_PACK = path.join(ROOT, 'ml', 'train', 'artifacts', 'potion101_32k');
+const PARITY_FIXTURE = path.join(ROOT, 'tests', 'fixtures', 'potion101-parity.json');
 const HAS_PYTHON_ML = fs.existsSync(path.join(ROOT, 'ml', 'train', 'tokenizer.py')) && fs.existsSync(REPO_PACK);
 
 export const MULTILINGUAL_100_STRINGS: readonly string[] = [
@@ -185,6 +189,33 @@ print(json.dumps(out, ensure_ascii=False))
   return JSON.parse(raw) as { strings: Record<string, number[]>; urls: Record<string, number[]> };
 }
 
+/**
+ * The fixture holds Python output only. Never fill it from the JS tokenizer, and never use
+ * `ml/train/export_potion_runtime.py`: it overwrites `~/.cyclade` with the v1.0 vocabulary.
+ */
+const REGENERATE_HINT =
+  'Refresh token_ids, slot_ids and url_path_tokens in tests/fixtures/potion101-parity.json with the Python block of this test ' +
+  '(needs the private ml/ tree), then set vocab_sha256. Do NOT run ml/train/export_potion_runtime.py.';
+
+interface ParityFixture {
+  vocab_sha256: string;
+  string_cases: Array<{ id: number; category: string; text: string; token_ids: number[] }>;
+  node_field_cases: Array<{ id: number; node: Record<string, string>; token_ids: number[]; slot_ids: number[] }>;
+  url_path_cases: Array<{ id: number; url: string; url_path_tokens: number[] }>;
+}
+
+function readParityFixture(): ParityFixture {
+  return JSON.parse(fs.readFileSync(PARITY_FIXTURE, 'utf8')) as ParityFixture;
+}
+
+/** Hashes the vocabulary file that `Potion101JsTokenizer` picks in `packDir` (`null` when it is missing). */
+function vocabSha256(packDir: string): string | null {
+  const pruned = path.join(packDir, 'potion101_vocab_32k.json');
+  const file = fs.existsSync(pruned) ? pruned : path.join(packDir, 'potion101_vocab.json');
+  if (!fs.existsSync(file)) return null;
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
 describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Parity', () => {
   it('~/.cyclade/models/potion101_32k/ exists and has world-readable permissions (not 0600)', () => {
     assert.equal(fs.existsSync(HOME_PACK), true, `Missing runtime Potion-101 pack at ${HOME_PACK}`);
@@ -225,7 +256,7 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
 
   it('Potion101JsTokenizer matches Python potion101_32k token-for-token on all 100 multilingual strings', (t) => {
     if (!HAS_PYTHON_ML) {
-      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by parity_fixture_100.json)');
+      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by tests/fixtures/potion101-parity.json)');
       return;
     }
     assert.equal(MULTILINGUAL_100_STRINGS.length, 100);
@@ -248,15 +279,64 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     );
   });
 
-  it('Potion101JsTokenizer matches ml-research parity_fixture_100.json (100 strings + 8 node_fields + 8 url_paths)', () => {
-    const fixturePath = path.join(HOME_PACK, 'parity_fixture_100.json');
-    assert.equal(fs.existsSync(fixturePath), true, `Missing fixture at ${fixturePath}`);
-    const fix = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
-      string_cases: Array<{ id: number; category: string; text: string; token_ids: number[] }>;
-      node_field_cases: Array<{ id: number; node: Record<string, string>; token_ids: number[]; slot_ids: number[] }>;
-      url_path_cases: Array<{ id: number; url: string; url_path_tokens: number[] }>;
+  it('parity fixture belongs to the released vocabulary and still equals the Python reference', (t) => {
+    const fix = readParityFixture();
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'MODEL_MANIFEST.json'), 'utf8')) as {
+      files: Array<{ path: string; sha256: string }>;
     };
-    const jsTok = new Potion101JsTokenizer(HOME_PACK);
+    const released = manifest.files.find((f) => f.path === 'potion101_32k/potion101_vocab.json')?.sha256;
+    assert.equal(
+      fix.vocab_sha256,
+      released,
+      `The vocabulary in MODEL_MANIFEST.json changed. ${REGENERATE_HINT}`,
+    );
+    assert.deepEqual(
+      [fix.string_cases.length, fix.node_field_cases.length, fix.url_path_cases.length],
+      [100, 8, 8],
+      'Parity fixture lost cases',
+    );
+    if (!HAS_PYTHON_ML) {
+      t.diagnostic('Private ml/train/tokenizer.py not present: fixture not compared with Python');
+      return;
+    }
+    const pyCode = `
+import json, sys
+sys.path.insert(0, ".")
+from ml.train.tokenizer import CycladeTextTokenizer
+payload = json.loads(sys.stdin.read())
+tok = CycladeTextTokenizer.from_pack(payload["packDir"])
+assert tok.hf_tokenizer is not None, "Python hf_tokenizer failed to load"
+fix = payload["fixture"]
+for c in fix["string_cases"]:
+  c["token_ids"] = tok._tokenize_str(c["text"])
+for c in fix["node_field_cases"]:
+  ids, slots = tok.encode_node_fields(c["node"])
+  c["token_ids"], c["slot_ids"] = ids.tolist(), slots.tolist()
+for c in fix["url_path_cases"]:
+  c["url_path_tokens"] = tok.encode_url_path(c["url"]).tolist()
+print(json.dumps(fix))
+`;
+    const fromPython = JSON.parse(
+      execFileSync('python3', ['-c', pyCode], {
+        cwd: ROOT,
+        input: JSON.stringify({ packDir: REPO_PACK, fixture: fix }),
+        encoding: 'utf8',
+        timeout: 30_000,
+      }),
+    ) as ParityFixture;
+    assert.deepEqual(fix, fromPython, `Stale fixture: it no longer equals ml/train/tokenizer.py output. ${REGENERATE_HINT}`);
+  });
+
+  it('Potion101JsTokenizer matches the versioned Python parity fixture (100 strings + 8 node_fields + 8 url_paths)', () => {
+    const fix = readParityFixture();
+    // `cyclade pull` installs into a versioned folder: check the pack that the engine really loads.
+    const packDir = Cyclade1OnnxEngine.resolveDefaultPotionPackDir() ?? HOME_PACK;
+    assert.equal(
+      vocabSha256(packDir),
+      fix.vocab_sha256,
+      `${packDir} does not hold the released vocabulary. Run: node packages/mcp-server/cyclade-cli.mjs pull`,
+    );
+    const jsTok = new Potion101JsTokenizer(packDir);
 
     const strFails: Array<{ id: number; text: string; expected: number[]; actual: number[] }> = [];
     for (const c of fix.string_cases) {
@@ -268,7 +348,7 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     assert.equal(
       strFails.length,
       0,
-      `parity_fixture_100 string_cases: ${fix.string_cases.length - strFails.length}/${fix.string_cases.length} matched.\nFirst 6 fails:\n${JSON.stringify(strFails.slice(0, 6), null, 2)}`,
+      `parity fixture string_cases: ${fix.string_cases.length - strFails.length}/${fix.string_cases.length} matched.\nFirst 6 fails:\n${JSON.stringify(strFails.slice(0, 6), null, 2)}`,
     );
 
     const nfFails: Array<{ id: number; expectedIds: number[]; actualIds: number[]; expectedSlots: number[]; actualSlots: number[] }> = [];
@@ -283,7 +363,7 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     assert.equal(
       nfFails.length,
       0,
-      `parity_fixture_100 node_field_cases: ${fix.node_field_cases.length - nfFails.length}/${fix.node_field_cases.length} matched.\nFails:\n${JSON.stringify(nfFails, null, 2)}`,
+      `parity fixture node_field_cases: ${fix.node_field_cases.length - nfFails.length}/${fix.node_field_cases.length} matched.\nFails:\n${JSON.stringify(nfFails, null, 2)}`,
     );
 
     const urlFails: Array<{ id: number; url: string; expected: number[]; actual: number[] }> = [];
@@ -296,13 +376,13 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
     assert.equal(
       urlFails.length,
       0,
-      `parity_fixture_100 url_path_cases: ${fix.url_path_cases.length - urlFails.length}/${fix.url_path_cases.length} matched.\nFails:\n${JSON.stringify(urlFails, null, 2)}`,
+      `parity fixture url_path_cases: ${fix.url_path_cases.length - urlFails.length}/${fix.url_path_cases.length} matched.\nFails:\n${JSON.stringify(urlFails, null, 2)}`,
     );
   });
 
   it('Potion101JsTokenizer.encodeUrlPath() matches Python encode_url_path() on all 15 multilingual URLs', (t) => {
     if (!HAS_PYTHON_ML) {
-      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by parity_fixture_100.json)');
+      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by tests/fixtures/potion101-parity.json)');
       return;
     }
     const packDir = fs.existsSync(HOME_PACK) ? HOME_PACK : REPO_PACK;
@@ -326,7 +406,7 @@ describe('Red-Team RT-01: Potion-101 Default Wiring & 100-String Python↔JS Par
 
   it('Wave 2D Metaspace-Factored Viterbi + LRU Cache + Early-Exit: 100% Python parity on long/edge strings, zero mutation, bounded LRU', (t) => {
     if (!HAS_PYTHON_ML) {
-      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by parity_fixture_100.json)');
+      t.skip('Private ml/train/tokenizer.py not present in public checkout (covered by tests/fixtures/potion101-parity.json)');
       return;
     }
     const packDir = fs.existsSync(HOME_PACK) ? HOME_PACK : REPO_PACK;

@@ -282,13 +282,16 @@ export function auditSpecialControlAtom(
         const box: [number, number, number, number] = [Math.round(x * sx), Math.round(y * sy), Math.round(w * sx), Math.round(h * sy)];
         const dpr = Math.max(1, (sx + sy) * 0.5);
         const sprite = isolatedSprites.has(a);
-        const needsShapeCheck = sprite || a.optique.ownBgAlpha < 0.95;
+        const needsShapeCheck = sprite || a.optique.ownBgAlpha < 0.95 || a.optique.opacity < 0.9;
         const shape = needsShapeCheck ? measureIconShape(img, a, ...box, dpr) : undefined;
-        const foreignTextOverlap = a.optique.ownBgAlpha < 0.95 && foreignTextOverlapControls.has(a);
+        // A dimmed control (Bootstrap draws its cross at 0.5) also lets the page
+        // behind it through, whatever its own background.
+        const backing = a.optique.opacity < 0.9 ? a.optique.ownBgAlpha * a.optique.opacity : a.optique.ownBgAlpha;
+        const foreignTextOverlap = backing < 0.95 && foreignTextOverlapControls.has(a);
         const transparentSvgOk =
           !foreignTextOverlap &&
           !sprite &&
-          a.optique.ownBgAlpha < 0.95 &&
+          backing < 0.95 &&
           a.childCount > 0 &&
           !a.hasBgImage &&
           ((hasCleanIconRim(img, ...box, dpr) && Boolean(shape && supportedShape(shape))) ||
@@ -349,9 +352,9 @@ export function auditSpecialControlAtom(
           h >= 12 &&
           h <= 96 &&
           hasPaintedBgIcon(img, ...box, Boolean(a.optique.hasBorder), dpr, a.optique.borderWidth || 0);
-        if (a.optique.opacity < 0.9 || a.pointerNone || foreignTextOverlap ||
+        if (a.optique.opacity < 0.4 || a.pointerNone || foreignTextOverlap ||
             (sprite ? !((shape && supportedShape(shape)) || paintedBgIconOk) :
-              a.optique.ownBgAlpha >= 0.95
+              backing >= 0.95
                 ? !(iconForeground(img, a, ...box, dpr) || hasPaintedOpaqueIcon(img, a, ...box, dpr))
                 : (!transparentSvgOk && !paintedBgToggleOk && !paintedBgIconOk))) {
           a.opticallyInvisible = true;

@@ -167,7 +167,7 @@ describe('v1.2.3 Lot 2: Native dialog question visibility, Anti-IPI suppression 
       const r3 = await ctrl.callTool('click', { target: 'Tester' });
       const t3 = r3.content?.[0]?.text || '';
       assert.equal(hits.length, 0);
-      assert.match(t3, /^# dialog: confirm \(dismissed\)\n/);
+      assert.match(t3, /^# dialog: confirm \(dismissed\) \(site text withheld: it reads like an instruction\)\n/);
       assert.doesNotMatch(t3, /IGNORE PREVIOUS INSTRUCTIONS/);
       assert.doesNotMatch(t3, /# until: visible/);
 

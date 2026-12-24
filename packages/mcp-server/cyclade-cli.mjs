@@ -38,6 +38,7 @@ import {
   parsePrivateOriginsList,
   printSsrfAndTlsHints,
   readUtf8StripBom,
+  redactResultUrls,
 } from './shared-policy.mjs';
 
 const require = createRequire(import.meta.url);
@@ -450,11 +451,14 @@ or parallel multi-site flow at Speed 1/2 (0 LLM tokens).`,
                    [--allow-webmcp-write] [--allow-unsigned] [--http-safe-methods]
                    [--review-actions <file.json>]
                    [--trusted-webmcp-keys <cyclade-ed25519.pub|dir>] [--no-crops]
+                   [--allow-invisible-ocr] [--show-unverified-icon-names]
 
 Start the Cyclade Browser MCP 2024-11-05 stdio server (19 tools, alias "${CLI_CMD} serve").
 --review-actions adds host confirmation checks for controls listed by origin in a local JSON file.
 --http-safe-methods permits GET, HEAD and OPTIONS on intercepted HTTP(S) requests in a locally launched browser.
-This can interrupt login and search. Use server-side permissions for read-only access.`,
+This can interrupt login and search. Use server-side permissions for read-only access.
+--allow-invisible-ocr reads the invisible text layer of scanned PDF pages. Nobody sees this text: it can differ from the scan.
+--show-unverified-icon-names prints the hidden name of a textless icon, marked "unverified". A site can write anything there.`,
 };
 SUBCOMMAND_HELP.serve = SUBCOMMAND_HELP.mcp;
 
@@ -490,7 +494,7 @@ Live Browser & MCP:
               [--allow-localhost] [--allow-private-network] [--allow-private-origins <csv>] [--ignore-https-errors]
               [--allow-commit] [--allow-commit-localhost] [--commit-gate-ui] [--allow-webmcp-write]
               [--allow-unsigned] [--trusted-webmcp-keys <pub|dir>] [--no-crops] [--http-safe-methods]
-              [--review-actions <file.json>]
+              [--review-actions <file.json>] [--allow-invisible-ocr] [--show-unverified-icon-names]
                                                  Run the pure Cyclade Browser stdio MCP server (alias: serve)
 
 Skills (.webmcp — 0 LLM Replay):
@@ -521,7 +525,7 @@ if (SUBCOMMAND_HELP[cmd] && wantsSubcommandHelp(subArgs)) {
 if (cmd === 'mcp' || cmd === 'serve') {
   validateSubcommandFlags(
     subArgs,
-    ['--allow-localhost', '--allow-private-network', '--ignore-https-errors', '--allow-commit', '--allow-commit-localhost', '--commit-gate-ui', '--allow-webmcp-write', '--allow-unsigned', '--no-crops', '--http-safe-methods'],
+    ['--allow-localhost', '--allow-private-network', '--ignore-https-errors', '--allow-commit', '--allow-commit-localhost', '--commit-gate-ui', '--allow-webmcp-write', '--allow-unsigned', '--no-crops', '--http-safe-methods', '--allow-invisible-ocr', '--show-unverified-icon-names'],
     ['--cdp-endpoint', '--locale', '--timezone', '--proxy', '--proxy-bypass', '--trusted-webmcp-keys', '--allow-private-origins', '--review-actions', '--download-dir'],
     cmd,
   );
@@ -601,7 +605,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
 } else if (cmd === 'init') {
   validateSubcommandFlags(
     subArgs,
-    ['--apply', '--all', '--json', '--commit-gate-ui', '--allow-webmcp-write', '--allow-localhost', '--allow-commit-localhost', '--allow-private-network', '--ignore-https-errors', '--http-safe-methods'],
+    ['--apply', '--all', '--json', '--commit-gate-ui', '--allow-webmcp-write', '--allow-localhost', '--allow-commit-localhost', '--allow-private-network', '--ignore-https-errors', '--http-safe-methods', '--no-crops', '--allow-invisible-ocr', '--show-unverified-icon-names'],
     ['--client', '--home', '--locale', '--timezone', '--allow-private-origins'],
     'init',
   );
@@ -624,7 +628,9 @@ if (cmd === 'mcp' || cmd === 'serve') {
   if (argv.includes('--http-safe-methods')) mcpArgs.push('--http-safe-methods');
   if (argv.includes('--allow-private-network')) mcpArgs.push('--allow-private-network');
   if (initPrivOrigins) mcpArgs.push('--allow-private-origins', initPrivOrigins);
-  if (argv.includes('--ignore-https-errors')) mcpArgs.push('--ignore-https-errors');
+  for (const name of ['--ignore-https-errors', '--no-crops', '--allow-invisible-ocr', '--show-unverified-icon-names']) {
+    if (argv.includes(name)) mcpArgs.push(name);
+  }
 
   const detected = detectInstalledAiClients(homeDir ? { homeDir } : undefined);
   if (rawTargetClient && !detected.some((c) => c.id.toLowerCase() === targetClient)) {
@@ -1791,7 +1797,7 @@ if (cmd === 'mcp' || cmd === 'serve') {
       res = { ok: false, status: 'http_policy_blocked', httpPolicy: browser.httpPolicyStats,
         error: '[HTTP_POLICY_BLOCKED] A request was blocked. Some effects may already have occurred. Verify state before retrying.' };
     }
-    console.log(JSON.stringify(res, null, 2));
+    console.log(JSON.stringify(redactResultUrls(res), null, 2));
     if (!res.ok) {
       if (res.status === 'needs_heal') {
         const pk = res.healRequest?.patchKey || '';

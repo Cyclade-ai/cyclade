@@ -1,3 +1,4 @@
+import { noteUnverifiedIconNames } from '../lens/unverified-names';
 import { createHash } from 'node:crypto';
 import { mkRef } from '@cyclade/cdp-core';
 import { perceiveCycladeWorld, type CycladeWorld } from '../brain/world';
@@ -72,6 +73,7 @@ export async function observeWithPaint(
     .syncForObservation(host.cdp, host.navGuardOpts, mainPdf, embeddedPdf, {
       pageUrl: retina.url,
       allowLocalhost: Boolean(host.opts.allowLocalhost),
+      ...(host.opts.allowInvisibleOcr ? { allowInvisibleOcr: true } : {}),
       ...(projOpts?.pdfPage !== undefined ? { pdfPage: projOpts.pdfPage } : {}),
       ...(projOpts?.pdfOutline ? { pdfOutline: true } : {}),
     })
@@ -85,6 +87,7 @@ export async function observeWithPaint(
   });
   if (table && !world.perception.reused) pausePrediction(host.cdp);
   host.applyReviews?.(world);
+  if (host.opts.showUnverifiedIconNames) noteUnverifiedIconNames(world);
   if (prev) linkDialogReview(world, prev.world, prev.action?.activationIdx);
   const mergedTaintedValues =
     host.taintedSecrets.size > 0 || (projOpts?.taintedValues && projOpts.taintedValues.size > 0)

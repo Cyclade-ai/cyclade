@@ -73,11 +73,15 @@ export function resolveTableCellText(
     );
     const kBid = Number(backendIds[k] ?? 0);
     const kHasListener = (ctx.depth === 0 && kBid > 0 && Boolean(listeners?.has(kBid))) || kHasClickAttr;
+    // A note mark in a sentence: "[1]". Its script only opens a preview.
+    if (!isTableCell && kt === 'SUP' && !kRole) return false;
     if (kt === 'A') {
+      if (!isTableCell && tagOf(parentOf(k)) === 'SUP' && /^#./.test(ka.href ?? '')) return false;
       if (kRole && kRole !== 'link') return true;
       if (kHasListener) return true;
       const kHref = (ka.href || '').trim();
-      if (!kHref || kHref.startsWith('#') || /^javascript:/i.test(kHref)) return true;
+      // "[1]" in a sentence leads to a note (`#cite_note-1`). A bare "#" is a script button.
+      if (!kHref || kHref === '#' || (isTableCell && kHref.startsWith('#')) || /^javascript:/i.test(kHref)) return true;
       const kBg = snapshotRgba(styleAt(k, 11));
       if (styleAt(k, 0) === 'inline-block' && kBg[3] >= 0.7) return true;
       return false;
@@ -91,7 +95,8 @@ export function resolveTableCellText(
     const tabIdxRaw = ka.tabindex?.trim();
     const hasFocusableTabIndex = Boolean(tabIdxRaw && /^-?\d+$/.test(tabIdxRaw) && Number(tabIdxRaw) >= 0);
     if (kHasListener || clickableSet.has(k) || hasFocusableTabIndex) return true;
-    const ownPointer = styleAt(k, 5) === 'pointer' && !cellHasPointer;
+    // The cursor is inherited: <a><span>text</span></a> has one control, the link.
+    const ownPointer = styleAt(k, 5) === 'pointer' && !cellHasPointer && styleAt(parentOf(k), 5) !== 'pointer';
     if (PURE_INLINE_FMT_TAGS.has(kt) && !ownPointer) {
       return false;
     }
@@ -116,7 +121,7 @@ export function resolveTableCellText(
     return false;
   };
 
-  const isInlineOnlySubtree = (rootNi: number, maxDepth = 3, traverseRenderedContents = false): boolean => {
+  const isInlineOnlySubtree = (rootNi: number, maxDepth = 5, traverseRenderedContents = false): boolean => {
     const kids = childrenByParent[rootNi];
     if (!kids || kids.length === 0) return true;
     if (maxDepth <= 0) return false;
@@ -351,7 +356,7 @@ export function resolveTableCellText(
   };
 
   const collectVisibleInlinePieces = (rootNi: number, depth = 0, requireUnclipped = false): InlinePiece[] => {
-    if (depth > 4) return [];
+    if (depth > 5) return [];
     const isBoxlessContents = niToBox[rootNi] === undefined;
     if (isBoxlessContents && !(requireUnclipped && depth > 0 && hasRenderedSubtreeContent(rootNi))) {
       return [];
@@ -498,7 +503,7 @@ export function resolveTableCellText(
       docRect[3] <= 260 &&
       rectArea(docRect) < vpArea * 0.45 &&
       nonPseudoDirectElemCount <= 32 &&
-      isInlineOnlySubtree(ni, 3, true);
+      isInlineOnlySubtree(ni, 5, true);
     if (!isInlineRichListItem) return { handled: false, text: '' };
     const text = collectVisibleInlineCellText(ni, true);
     if (text.length > 0) inlineRichTableCellNis.add(ni);

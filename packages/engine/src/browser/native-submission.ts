@@ -190,7 +190,8 @@ const CHECK = `function (mode, pinned, review, forbid, hydrationFallback) {
         text = normText.slice(0, normText.length - srJoined.length).trim();
       }
     }
-    return { flags, text: text.slice(0, 512), hints };
+    const link = tTag === 'A' ? target.getAttribute('href') : null;
+    return { flags, text: text.slice(0, 512), hints, href: typeof link === 'string' ? link.trim().slice(0, 2048) : null };
   };
   if (!el) return finish(0, null);
   if (!connectedOf(el)) return null;
@@ -403,7 +404,8 @@ export async function verifyNativeSubmission(
         : [];
     if (!sensitive || typeof sensitive !== 'object' || !('flags' in sensitive) ||
         !('text' in sensitive) || typeof sensitive.text !== 'string' ||
-        reviewChanged(world, node, mode === 'enter', sensitive.text, isLikelyCommitLabel, liveHints)) throw unavailable();
+        reviewChanged(world, node, mode === 'enter', sensitive.text, isLikelyCommitLabel, liveHints,
+          'href' in sensitive && typeof sensitive.href === 'string' ? sensitive.href : undefined)) throw unavailable();
     sensitive = sensitive.flags;
   }
   if (typeof sensitive !== 'number' || !Number.isInteger(sensitive) || sensitive < 0 || sensitive > 31) throw unavailable();

@@ -3,6 +3,12 @@ import {
   rawHrefAttrs,
   rawHrefHashes,
   rawTextHashes,
+  rowContexts,
+  cssWords,
+  domTexts,
+  fieldLabels,
+  inlineInLink,
+  manualLinks,
   buttonGlyphs,
   checkTitles,
   choiceNames,
@@ -169,6 +175,8 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
         if (curWins) {
           // Préserver les attributs utiles (checked, dropdown, rating, valeur) du perdant si le gagnant ne les a pas
           if (prev.isDropdown && !r.isDropdown) r.isDropdown = true;
+          // The two texts are one: its words now belong to the box that stays.
+          if (prev.ownWords) r.ownWords = true;
           if (prev.hasRatingCue && !r.hasRatingCue) r.hasRatingCue = true;
           if (prev.checked !== null && r.checked === null) r.checked = prev.checked;
           if (prev.valeur && !r.valeur) r.valeur = prev.valeur;
@@ -178,6 +186,7 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
           for (let j = bi; j < reach.length && reach[j] < next; j++) reach[j] = next;
         } else {
           if (r.isDropdown && !prev.isDropdown) prev.isDropdown = true;
+          if (r.ownWords) prev.ownWords = true;
           if (r.hasRatingCue && !prev.hasRatingCue) prev.hasRatingCue = true;
           if (r.checked !== null && prev.checked === null) prev.checked = r.checked;
           if (r.valeur && !prev.valeur) prev.valeur = r.valeur;
@@ -432,6 +441,7 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
       ...(r.isTab ? { isTab: true } : {}),
       ...(r.isImgLinkOnly ? { isImgLinkOnly: true } : {}),
       ...(r.isProseBlock ? { isProseBlock: true } : {}),
+      ...(r.ownWords ? { ownWords: true } : {}),
       ...(r.proseParentBid > 0 ? { proseParentBid: r.proseParentBid } : {}),
       ...(r.parentTextRatio < 1 ? { parentTextRatio: r.parentTextRatio } : {}),
       ...(r.childLinkCount > 0 ? { childLinkCount: r.childLinkCount } : {}),
@@ -521,6 +531,12 @@ export function selectAndBuildAtoms(state: SharedExtractState): ChampPhysique {
     if (r.rawHrefAttr !== undefined) rawHrefAttrs.set(atom, r.rawHrefAttr);
     if (r.rawHrefHash !== undefined) rawHrefHashes.set(atom, r.rawHrefHash);
     if (r.rawTextHash !== undefined) rawTextHashes.set(atom, r.rawTextHash);
+    if (r.rowContext) rowContexts.set(atom, r.rowContext);
+    if (r.domText) domTexts.set(atom, r.domText);
+    if (r.cssWords?.length) cssWords.set(atom, r.cssWords);
+    if (r.fieldLabel) fieldLabels.set(atom, r.fieldLabel);
+    if (r.manualLink) manualLinks.add(atom);
+    if (r.inlineInLink) inlineInLink.add(atom);
     if (r.group) controlGroups.set(atom, r.group);
     if (atom.isNativeCheckRadio && r.choiceName && (atom.inputType === 'radio'
         ? /^[a-zA-Z_][a-zA-Z_.-]{0,62}$/.test(r.choiceName)

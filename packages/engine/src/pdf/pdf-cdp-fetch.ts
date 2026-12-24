@@ -440,7 +440,10 @@ export class PagePdfManager {
       const layout = await doc
         .getPageLayout(doc.activePage, { allowInvisibleOcr: opts.allowInvisibleOcr })
         .catch(() => null);
-      const outline = await doc.getOutline().catch(() => [] as PdfOutlineItem[]);
+      const { items: outline, total: outlineTotal } = await (opts.pdfOutline
+        ? doc.getOutline().then((items) => ({ items, total: items.length }))
+        : doc.getOutlinePreview()
+      ).catch(() => ({ items: [] as PdfOutlineItem[], total: 0 }));
 
       return {
         url: doc.url,
@@ -450,6 +453,7 @@ export class PagePdfManager {
         activePage: doc.activePage,
         ...(layout ? { layout } : {}),
         outline,
+        outlineTotal,
         ...(opts.pdfOutline ? { showFullOutline: true } : {}),
         antiIpiFilteredCount: layout?.antiIpi.filteredRuns ?? 0,
       };

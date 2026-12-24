@@ -79,6 +79,7 @@ describe('Cyclade Native PDF Reading — Live Chromium, Auth, SSRF, Anti-IPI & M
       pages: [
         {
           stream:
+            'BT /F1 9 Tf 72 760 Td (Annual Financial Report) Tj ET\n' +
             'BT /F2 20 Tf 72 730 Td (Executive Summary) Tj ET\n' +
             'BT /F1 11 Tf 72 690 Td (Revenue grew by 38 percent in fiscal year 2026.) Tj ET\n' +
             'BT /F1 11 Tf 72 660 Td (Read online portal) Tj ET',

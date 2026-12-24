@@ -49,6 +49,10 @@ export interface CycladePageOptions {
   /** Self-signed corporate TLS opt-in (`Security.setIgnoreCertificateErrors`). */
   ignoreHTTPSErrors?: boolean;
   captureCrops?: boolean;
+  /** Read the invisible OCR layer of scanned PDF pages in views (default `false`). The text is marked as unverified. */
+  allowInvisibleOcr?: boolean;
+  /** Show the unpainted name of a textless icon, marked `unverified` (default `false`). A site can write anything there. */
+  showUnverifiedIconNames?: boolean;
   confirmCommit?: boolean;
   trace?: CausalTraceBuffer;
   onCommitGate?: CommitGateHandler;
@@ -77,6 +81,10 @@ export interface CycladeBrowserLaunchOptions extends HeadlessLaunchOptions {
   /** Fine-grained corporate intranet allowlist (exact origins, `*.suffix` wildcards, RFC1918 CIDRs, or exact intranet IPs). */
   allowedPrivateOrigins?: string[];
   captureCrops?: boolean;
+  /** Read the invisible OCR layer of scanned PDF pages in views (default `false`). The text is marked as unverified. */
+  allowInvisibleOcr?: boolean;
+  /** Show the unpainted name of a textless icon, marked `unverified` (default `false`). A site can write anything there. */
+  showUnverifiedIconNames?: boolean;
   confirmCommit?: boolean;
 }
 

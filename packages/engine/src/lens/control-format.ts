@@ -1,3 +1,5 @@
+import { redactSensitivePath } from '@cyclade/cdp-core';
+import { unverifiedIconName } from './unverified-names';
 import { isOneTimeCode } from '../labels';
 import { isInformationalRegion } from '../brain/control-changes';
 import {
@@ -129,7 +131,7 @@ export function sanitizeDisplayUrl(rawUrl: string): string {
     if (u.protocol !== 'http:' && u.protocol !== 'https:') {
       return `${u.protocol}//(redacted)`;
     }
-    const base = `${u.origin}${u.pathname || '/'}`.replace(/[\s]+/g, '');
+    const base = `${u.origin}${redactSensitivePath(u.pathname || '/')}`.replace(/[\s]+/g, '');
     const safeParams: string[] = [];
     for (const [k, v] of u.searchParams.entries()) {
       const kl = k.toLowerCase();
@@ -364,6 +366,8 @@ export function controlKindTag(nd: CycladeNode): string {
   const canInferCheckRadio = (!a.isNativeButton && !a.isNativeLink) || a.checked !== null;
   if (nd.role40 === 'CHECKBOX_SWITCH' && canInferCheckRadio) return 'checkbox';
   if (nd.role40 === 'RADIO_OPTION' && canInferCheckRadio) return 'radio';
+  // The − and + beside a number field are buttons, never a field to fill.
+  if (a.tag === 'BUTTON' && !ra && nd.role40 === 'STEPPER_CONTROL') return hasMeaningfulVisibleText(a.texte) ? 'btn' : 'icon';
   if (isFormControl(nd)) return 'input';
   if (a.roleAttr === 'tab' || nd.role40 === 'TAB') return 'tab';
   if (!hasMeaningfulVisibleText(a.texte) && (nd.role40 === 'ICON_BUTTON' || nd.iconConcept || nd.iconShapeMatch)) return 'icon';
@@ -697,7 +701,8 @@ export function formatInteractiveToken(
     const suggestion = toolbarGlyphs.has(a) ? paintedChevrons.get(a) : nd.iconConsistent ? nd.iconConcept : nd.iconShapeMatch;
     const iconName = lbl ? JSON.stringify(lbl) : suggestion ? '~' + suggestion : '?';
     if (!lbl && paintedCrosses.has(a)) flags.push('×');
-    core = `@${nd.idx} icon:${iconName}`;
+    const hidden = lbl ? undefined : unverifiedIconName(nd);
+    core = `@${nd.idx} icon:${iconName}${hidden ? ` unverified:${JSON.stringify(redactTaintedText(hidden, opts.taintedValues))}` : ''}`;
   } else if (kind === 'link') {
     const urlHint =
       opts.includeUrls && a.href && !a.href.startsWith('#') && !/^javascript:/i.test(a.href)
@@ -792,6 +797,8 @@ export function renderNodePiece(
     (a.roleAttr === 'alert' ||
       (nd.role40 === 'ALERT_ERROR' &&
         nd.roleConf >= 0.58 &&
+        // The first cell of a row can look like a message. It is one when it is written in red.
+        !(a.tableCell && a.optique.redSalience < 0.25) &&
         !(txt.length > 220 && a.optique.redSalience < 0.25)));
   const dispTxt = a.optique.strikethrough && !splicedProse.has(nd.idx) ? `~~${txt}~~` : txt;
   if (isRealAlert) return `[!ALERT] ${dispTxt}${deltaTag}`;

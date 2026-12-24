@@ -22,6 +22,7 @@ import {
 } from '@cyclade/cdp-core';
 import type { Cyclade1OnnxEngine } from '../brain/cyclade1';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
+import { isUnnamedBin } from '../commit-gate/action-reviews';
 import {
   ActionPolicyError,
   CommitGateError,
@@ -63,7 +64,7 @@ import {
   executeUpload,
   validateClickArgs,
 } from './actuation';
-import { AbortError, CycladeError, NavigationError, SsrfBlockedError } from './errors';
+import { AbortError, CycladeError, NavigationError, SsrfBlockedError, StaleHandleError } from './errors';
 import type {
   CellExpectation,
   CellQuery,
@@ -83,7 +84,7 @@ import {
 import { executeCallNativeWebMcp } from './native-webmcp';
 import { executeNavigateHistoryDelta, executeNavigateTo, executeReload } from './navigation';
 import { PassiveNetworkObserver, type PassiveJsonResponse } from './network';
-import { resolveWorldNode } from './node-resolver';
+import { resolveWorldNode, verifyHandleIdentityLive } from './node-resolver';
 import {
   executeReadCells,
   executeWaitFor,
@@ -437,6 +438,12 @@ export class CycladePage {
       const world = await this.ensureWorld();
       const node = this.resolveNode(target, world);
       if (!node || node.atom.disabled || node.atom.opticallyInvisible || node.atom.occluded) return false;
+      try {
+        await verifyHandleIdentityLive(this.cdp, target, world, node);
+      } catch (err) {
+        if (err instanceof StaleHandleError) return false;
+        throw err;
+      }
       const sendFn = node.atom.frameSessionId
         ? (m: string, pr: Record<string, unknown>) => this.cdp.sendTo(node.atom.frameSessionId!, m, pr, 1_500)
         : (m: string, pr: Record<string, unknown>) => this.cdp.send(m, pr, 1_500);
@@ -474,6 +481,9 @@ export class CycladePage {
     forbidCommit?: boolean,
   ): Promise<void> {
     if (!verdict.requiresConfirmation) return;
+    const subject = world.nodes[nodeIdx];
+    // An icon has no caption to show. Tell the host what it was recognized as.
+    if (subject && /^@\d+$/.test(label) && isUnnamedBin(subject)) label = `unnamed trash icon ${label}`;
     if (forbidCommit === true) {
       this.notifyDone(action, t0, false, label);
       throw new CommitGateError(label, nodeIdx, verdict);
@@ -818,6 +828,7 @@ export class CycladePage {
   async readPdf(opts: PdfReadOptions = {}): Promise<PdfReadResult> {
     return this.actionMutex.run(async () => {
       this.checkAborted();
+      const allowInvisibleOcr = opts.allowInvisibleOcr ?? this.opts.allowInvisibleOcr;
       const frameMimes = await this.cdp.resolveFrameMimes().catch(() => ({ mainMime: '', hasEmbeddedPdf: false }));
       const mainPdf = frameMimes.mainMime === 'application/pdf' || frameMimes.mainMime.startsWith('application/pdf;');
       const embeddedPdf = !mainPdf && frameMimes.hasEmbeddedPdf;
@@ -825,7 +836,7 @@ export class CycladePage {
         allowLocalhost: Boolean(this.opts.allowLocalhost),
         ...(opts.page !== undefined ? { pdfPage: opts.page } : {}),
         ...(opts.outline ? { pdfOutline: true } : {}),
-        ...(opts.allowInvisibleOcr ? { allowInvisibleOcr: true } : {}),
+        ...(allowInvisibleOcr ? { allowInvisibleOcr: true } : {}),
       });
       const doc = this.pdfManager.getActiveDoc();
       const redactStr = (s: string): string => redactTaintedText(s, this.taintedSecrets);
@@ -859,7 +870,7 @@ export class CycladePage {
       }
       const rawOutline = opts.outline ? await doc.getOutline() : st.outline;
       const outline = rawOutline.map((o) => ({ ...o, title: redactStr(o.title) }));
-      const rawHits = opts.query ? await doc.search(opts.query, { allowInvisibleOcr: opts.allowInvisibleOcr }) : undefined;
+      const rawHits = opts.query ? await doc.search(opts.query, { allowInvisibleOcr }) : undefined;
       const hits = rawHits?.map((h) => ({ ...h, snippet: redactStr(h.snippet) }));
       const safeUrl = redactStr(doc.url);
       const safeTitle = doc.title ? redactStr(doc.title) : null;
@@ -868,7 +879,7 @@ export class CycladePage {
         const pageList: Array<{ page: number; text: string; layout: PdfPageLayout }> = [];
         let filteredTotal = 0;
         for (const p of wanted) {
-          const lay = await doc.getPageLayout(p, { allowInvisibleOcr: opts.allowInvisibleOcr });
+          const lay = await doc.getPageLayout(p, { allowInvisibleOcr });
           if (lay) {
             filteredTotal += lay.antiIpi.filteredRuns;
             pageList.push({
@@ -892,7 +903,7 @@ export class CycladePage {
           antiIpiFilteredCount: filteredTotal,
         };
       }
-      const lay = st.layout ?? (await doc.getPageLayout(doc.activePage, { allowInvisibleOcr: opts.allowInvisibleOcr })) ?? undefined;
+      const lay = st.layout ?? (await doc.getPageLayout(doc.activePage, { allowInvisibleOcr })) ?? undefined;
       const text = lay
         ? renderPdfPageMarkdown(lay, doc.numPages, {
             taintedValues: this.taintedSecrets,

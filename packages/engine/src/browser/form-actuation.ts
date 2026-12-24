@@ -22,9 +22,12 @@ import { verifyNativeSubmission } from './native-submission';
 import {
   assertHandleEpochFresh,
   revealClippedControlInInnerPane,
+  assertSameRowLive,
   verifyHandleIdentityLive,
 } from './node-resolver';
 import { finishWithCondition, observeAfterSubmit } from './observe';
+import { defaultSubmitter } from './action-reviews';
+import { lookBeforeActing } from './optical-look';
 import type { PageRuntimeHost } from './page-host';
 import { validateUntil } from './text-wait';
 import { computeTraceTransition } from './trace-hooks';
@@ -326,6 +329,8 @@ export async function executeType(
   const directWrite = sensitiveSubmissions.has(node.atom);
   let commitTriggered = false;
   if (typeOpts?.submit || hasEmbeddedNewlineSubmit || directWrite) {
+    const submitter = defaultSubmitter(world, node);
+    if (submitter) ({ world, node } = await lookBeforeActing(host, world, node, submitter));
     const hit = evaluateFormSubmitCommitGuard(world, node);
     if (hit) {
       commitTriggered = true;
@@ -663,6 +668,7 @@ export async function executeToggle(
     throw new TargetNotFoundError(target, 'toggle control not found');
   }
   await verifyHandleIdentityLive(host.cdp, target, world, node);
+  ({ world, node } = await lookBeforeActing(host, world, node));
   const label = world.labelOf(node.idx) || `@${node.idx}`;
   const isToggleLike = isToggleLikeControl(node);
   const verdict = evaluateEffectiveCommitGuard(world, node);
@@ -687,6 +693,7 @@ export async function executeToggle(
     desired,
     async () => {
       await verifyNativeSubmission(host.cdp, node, 'click', world, toggleOpts?.forbidCommit);
+      await assertSameRowLive(host.cdp, node);
       host.checkAborted();
     },
     true,

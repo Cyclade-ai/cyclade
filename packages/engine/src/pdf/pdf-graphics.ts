@@ -4,18 +4,30 @@
  */
 
 import type { Rgba } from '../retina/physics-types';
-import { compositeOver, parseRgba } from '../retina/physics/css-optics';
+import { parseRgba } from '../retina/physics/css-optics';
+import { applyMat, insideShape, paintOver, shapeCost, type Box4, type Mat6, type PaintShape } from './pdf-shapes';
+
+export { applyMat, type Box4, type Mat6 };
+
+/** A soft mask: what its group paints decides the opacity of the content. */
+export interface SoftMask {
+  surfaces: PaintedSurface[];
+  luminosity: boolean;
+  backdrop: number;
+  unknown: boolean;
+}
 
 export const MAX_SURFACES = 4096;
-
-export type Mat6 = [number, number, number, number, number, number];
-export type Box4 = [number, number, number, number]; // [minX, minY, maxX, maxY] in PDF user space
 
 export interface DecodedPdfImage {
   width: number;
   height: number;
   kind: number;
   data: ArrayLike<number>;
+  /** Stencil: a 0 bit paints the current colour, a 1 bit paints nothing. */
+  mask?: boolean;
+  /** Part of an atlas that this drawing uses, in pixels: x, y, width, height. */
+  crop?: [number, number, number, number];
 }
 
 export interface ShadingStop {
@@ -30,17 +42,33 @@ export interface ParsedPdfShading {
   p1?: [number, number];
   r0?: number;
   r1?: number;
+  /** Part of the plane that the gradient may paint, in its own space. */
+  bbox?: Box4 | null;
   invPatMat?: Mat6 | null;
+}
+
+/** A tiling pattern: what one tile paints, repeated every step. */
+export interface PatternTile {
+  paints: SoftMask;
+  inv: Mat6;
+  box: Box4;
+  stepX: number;
+  stepY: number;
 }
 
 export interface PaintedSurface {
   box: Box4;
-  kind: 'fill' | 'shading' | 'image';
+  kind: 'fill' | 'shading' | 'image' | 'tile';
+  tile?: PatternTile;
   rgba?: Rgba;
   shading?: ParsedPdfShading;
   alpha?: number;
   imgData?: DecodedPdfImage | null;
   invCtm?: Mat6 | null;
+  /** Exact outlines (path and clips) that the point must be inside of. */
+  shapes?: readonly PaintShape[];
+  masks?: readonly SoftMask[];
+  blend?: string;
 }
 
 export interface BackgroundGridCell {
@@ -63,10 +91,6 @@ export function mulMat(m1: Mat6, m2: Mat6): Mat6 {
     m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
     m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
   ];
-}
-
-export function applyMat(m: Mat6, x: number, y: number): [number, number] {
-  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
 export function invertMat6(m: Mat6): Mat6 | null {
@@ -166,23 +190,26 @@ export function parseShadingIR(obj: unknown, patMat?: Mat6 | null): ParsedPdfSha
     for (const stop of obj[3] as unknown[]) {
       if (Array.isArray(stop) && typeof stop[0] === 'number' && Number.isFinite(stop[0]) && typeof stop[1] === 'string') {
         const parsed = parseRgba(stop[1]);
-        if (parsed[3] > 0) {
-          stops.push({ t: Math.max(0, Math.min(1, stop[0])), rgba: [parsed[0], parsed[1], parsed[2], 1] });
+        // PDF.js ends a gradient that does not extend with a "transparent" stop.
+        const clear = stop[1] === 'transparent';
+        if (parsed[3] > 0 || clear) {
+          stops.push({ t: Math.max(0, Math.min(1, stop[0])), rgba: [parsed[0], parsed[1], parsed[2], clear ? 0 : 1] });
         }
       }
     }
-    if (stops.length === 0) return null;
+    if (!stops.some((stop) => stop.rgba[3] > 0)) return null;
+    const bbox = parseMinMaxBox(obj[2]);
     stops.sort((a, b) => a.t - b.t);
     const p0 = parsePt2(obj[4]);
     const p1 = parsePt2(obj[5]);
     const invPatMat = patMat ? invertMat6(patMat) : null;
     if (obj[1] === 'axial' && p0 && p1 && invPatMat) {
-      return { kind: 'axial', stops, p0, p1, invPatMat };
+      return { kind: 'axial', stops, p0, p1, bbox, invPatMat };
     }
     if (obj[1] === 'radial' && p0 && p1 && invPatMat) {
       const r0 = typeof obj[6] === 'number' && Number.isFinite(obj[6]) ? obj[6] : 0;
       const r1 = typeof obj[7] === 'number' && Number.isFinite(obj[7]) ? obj[7] : 1;
-      return { kind: 'radial', stops, p0, p1, r0, r1, invPatMat };
+      return { kind: 'radial', stops, p0, p1, r0, r1, bbox, invPatMat };
     }
     return { kind: 'ramp', stops };
   }
@@ -229,11 +256,43 @@ function interpolateStops(stops: ShadingStop[], tRaw: number): Rgba {
     Math.round(s0.rgba[0] + (s1.rgba[0] - s0.rgba[0]) * f),
     Math.round(s0.rgba[1] + (s1.rgba[1] - s0.rgba[1]) * f),
     Math.round(s0.rgba[2] + (s1.rgba[2] - s0.rgba[2]) * f),
-    1,
+    s0.rgba[3] + (s1.rgba[3] - s0.rgba[3]) * f,
   ];
 }
 
+const NO_PAINT: Rgba = [255, 255, 255, 0];
+
+/** Circle of a radial gradient that passes over the point (ISO 32000-1 §8.7.4.5.4). */
+function radialAt(shading: ParsedPdfShading, sx: number, sy: number): Rgba {
+  const [x0, y0] = shading.p0!;
+  const r0 = shading.r0 ?? 0;
+  const dr = (shading.r1 ?? 1) - r0;
+  const [cx, cy] = [shading.p1![0] - x0, shading.p1![1] - y0];
+  const [px, py] = [sx - x0, sy - y0];
+  const a = cx * cx + cy * cy - dr * dr;
+  const b = px * cx + py * cy + r0 * dr;
+  const c = px * px + py * py - r0 * r0;
+  let roots: number[];
+  if (Math.abs(a) < 1e-9) roots = Math.abs(b) < 1e-9 ? [] : [c / (2 * b)];
+  else {
+    const d = b * b - a * c;
+    if (d < 0) return NO_PAINT;
+    roots = [(b + Math.sqrt(d)) / a, (b - Math.sqrt(d)) / a].sort((m, n) => n - m);
+  }
+  for (const t of roots) {
+    if (r0 + t * dr < 0) continue;
+    const color = interpolateStops(shading.stops, t);
+    if (color[3] > 0) return color;
+  }
+  return NO_PAINT;
+}
+
+/** Colour of a gradient on a point. Its opacity is 0 where the gradient paints nothing. */
 export function evaluateShadingAt(shading: ParsedPdfShading, px: number, py: number, fallbackT: number): Rgba {
+  if (shading.bbox && shading.invPatMat) {
+    const [x, y] = applyMat(shading.invPatMat, px, py);
+    if (x < shading.bbox[0] || x > shading.bbox[2] || y < shading.bbox[1] || y > shading.bbox[3]) return NO_PAINT;
+  }
   if (shading.kind === 'axial' && shading.p0 && shading.p1 && shading.invPatMat) {
     const [sx, sy] = applyMat(shading.invPatMat, px, py);
     const dx = shading.p1[0] - shading.p0[0];
@@ -244,12 +303,7 @@ export function evaluateShadingAt(shading: ParsedPdfShading, px: number, py: num
   }
   if (shading.kind === 'radial' && shading.p0 && shading.p1 && shading.invPatMat) {
     const [sx, sy] = applyMat(shading.invPatMat, px, py);
-    const r0 = shading.r0 ?? 0;
-    const r1 = shading.r1 ?? 1;
-    const dist = Math.hypot(sx - shading.p0[0], sy - shading.p0[1]);
-    const span = Math.abs(r1 - r0);
-    const t = span > 1e-6 ? (dist - Math.min(r0, r1)) / span : fallbackT;
-    return interpolateStops(shading.stops, t);
+    return radialAt(shading, sx, sy);
   }
   return interpolateStops(shading.stops, fallbackT);
 }
@@ -286,8 +340,13 @@ function sampleImagePixelAt(
   const [uRaw, vRaw] = applyMat(invCtm, px, py);
   const u = Math.max(0, Math.min(0.999999, uRaw));
   const v = Math.max(0, Math.min(0.999999, 1 - vRaw));
-  const col = Math.floor(u * width);
-  const row = Math.floor(v * height);
+  const [cx, cy, cw, ch] = img.crop ?? [0, 0, width, height];
+  const col = cx + Math.floor(u * cw);
+  const row = cy + Math.floor(v * ch);
+  if (img.mask) {
+    const byte = data[row * ((width + 7) >> 3) + (col >> 3)];
+    return byte === undefined ? null : [0, 0, 0, (byte >> (7 - (col & 7))) & 1 ? 0 : alpha];
+  }
   if (kind === 1) {
     // GRAYSCALE_1BPP (packed MSB-first per row)
     const rowBytes = (width + 7) >> 3;
@@ -389,31 +448,102 @@ export function resolveBackgroundGrid(surfaces: PaintedSurface[], runBox: Box4):
     for (let gi = 0; gi < grid.length; gi++) {
       const cell = grid[gi];
       if (cell.px < s.box[0] || cell.px > s.box[2] || cell.py < s.box[1] || cell.py > s.box[3]) continue;
-
-      if (s.kind === 'fill' && s.rgba) {
-        cell.bg = compositeOver(s.rgba, cell.bg);
-        if (s.rgba[3] >= 0.85) cell.unknownImage = false;
-      } else if (s.kind === 'shading' && s.shading) {
-        const sa = s.alpha ?? 1;
-        const c = evaluateShadingAt(s.shading, cell.px, cell.py, cell.fx);
-        cell.bg = compositeOver([c[0], c[1], c[2], sa], cell.bg);
-        if (sa >= 0.85) cell.unknownImage = false;
-      } else if (s.kind === 'image') {
-        const sa = s.alpha ?? 1;
-        if (s.imgData && s.invCtm) {
-          const pxRgba = sampleImagePixelAt(s.imgData, s.invCtm, cell.px, cell.py, sa);
-          if (pxRgba) {
-            cell.bg = compositeOver(pxRgba, cell.bg);
-            if (pxRgba[3] >= 0.85) cell.unknownImage = false;
-            continue;
-          }
-        }
-        // Fallback only when pixel buffer is unavailable (e.g., synthetic mock op-list) AND image is non-microscopic
-        if (s.box[2] - s.box[0] >= 8 && s.box[3] - s.box[1] >= 8) {
-          cell.unknownImage = true;
-        }
+      const color = surfaceColorAt(s, cell.px, cell.py, cell.fx);
+      if (color === 'unknown') {
+        // Pixel buffer unavailable: any contrast is possible on a real picture.
+        if (s.box[2] - s.box[0] >= 8 && s.box[3] - s.box[1] >= 8) cell.unknownImage = true;
+      } else if (color) {
+        cell.bg = paintOver(color, cell.bg, s.blend);
+        if (color[3] >= 0.85) cell.unknownImage = false;
       }
     }
   }
   return grid;
+}
+
+/** Opacity that a soft mask gives to one point. */
+export function softMaskAt(mask: SoftMask, px: number, py: number): number {
+  if (mask.unknown) return 1;
+  let under: Rgba = [mask.backdrop, mask.backdrop, mask.backdrop, 1];
+  let alpha = 0;
+  for (const s of mask.surfaces) {
+    const c = surfaceColorAt(s, px, py, 0.5);
+    if (c === 'unknown') return 1;
+    if (!c) continue;
+    under = paintOver(c, under, s.blend);
+    alpha += (1 - alpha) * c[3];
+  }
+  return mask.luminosity ? (0.3 * under[0] + 0.59 * under[1] + 0.11 * under[2]) / 255 : alpha;
+}
+
+/** Segments and paints to test before knowing the colour of a surface at this height. */
+export function surfaceCost(s: PaintedSurface, px: number, py: number): number {
+  let cost = 1 + (s.tile?.paints.surfaces.length ?? 0) * 4;
+  for (const shape of s.shapes ?? []) cost += shapeCost(shape, px, py);
+  return cost;
+}
+
+function tileColorAt(tile: PatternTile, px: number, py: number): Rgba | 'unknown' | null {
+  if (tile.paints.unknown) return 'unknown';
+  const [x, y] = applyMat(tile.inv, px, py);
+  const wrap = (v: number, lo: number, step: number) => lo + ((((v - lo) % step) + step) % step);
+  const [x0, y0] = [wrap(x, tile.box[0], tile.stepX), wrap(y, tile.box[1], tile.stepY)];
+  let out: Rgba | null = null;
+  // A tile larger than its step also paints on the next ones.
+  for (let j = 0; j < 4 && y0 + j * tile.stepY <= tile.box[3]; j++) {
+    for (let i = 0; i < 4 && x0 + i * tile.stepX <= tile.box[2]; i++) {
+      for (const s of tile.paints.surfaces) {
+        const c = surfaceColorAt(s, x0 + i * tile.stepX, y0 + j * tile.stepY, 0.5);
+        if (c === 'unknown') return c;
+        if (!c) continue;
+        const under: Rgba = out ?? [c[0], c[1], c[2], 0];
+        const alpha = c[3] + under[3] * (1 - c[3]);
+        const mix = (k: 0 | 1 | 2) => (c[k] * c[3] + under[k] * under[3] * (1 - c[3])) / alpha;
+        out = [mix(0), mix(1), mix(2), alpha];
+      }
+    }
+  }
+  return out;
+}
+
+/** Outline of a mesh gradient: its triangles. Null when the mesh cannot be read. */
+export function meshOutline(obj: unknown, ctm: Mat6): { box: Box4; shape?: PaintShape } | null {
+  if (!Array.isArray(obj) || obj[0] !== 'Mesh') return null;
+  const bounds = parseMinMaxBox(obj[5]);
+  if (!bounds) return null;
+  const box = transformBox(ctm, bounds);
+  const xy = obj[2] as ArrayLike<number> | undefined;
+  const points = xy && typeof xy.length === 'number' ? xy.length >> 1 : 0;
+  if (typeof obj[4] !== 'number' || points < 3 || points % 3 || points > 60_000) return { box };
+  const path: number[] = [];
+  for (let i = 0; i < points; i++) path.push(i % 3 ? 1 : 0, xy![2 * i], xy![2 * i + 1]);
+  return { box, shape: { path, ctm: [...ctm] as Mat6 } };
+}
+
+/** Colour and opacity that a surface paints on one point, null when it paints nothing there. */
+export function surfaceColorAt(s: PaintedSurface, px: number, py: number, fx: number): Rgba | 'unknown' | null {
+  if (px < s.box[0] || px > s.box[2] || py < s.box[1] || py > s.box[3]) return null;
+  if (s.shapes) for (const shape of s.shapes) if (!insideShape(shape, px, py)) return null;
+  let color: Rgba | null = null;
+  if (s.kind === 'fill') color = s.rgba ?? null;
+  else if (s.kind === 'tile') {
+    const c = tileColorAt(s.tile!, px, py);
+    if (c === 'unknown') return c;
+    if (c) color = [c[0], c[1], c[2], c[3] * (s.alpha ?? 1)];
+  } else if (s.kind === 'shading') {
+    if (!s.shading) return 'unknown';
+    const c = evaluateShadingAt(s.shading, px, py, fx);
+    color = [c[0], c[1], c[2], (s.alpha ?? 1) * c[3]];
+  } else {
+    color = s.imgData && s.invCtm ? sampleImagePixelAt(s.imgData, s.invCtm, px, py, s.alpha ?? 1) : null;
+    if (!color) return 'unknown';
+    if (s.imgData!.mask) {
+      if (!s.rgba) return color[3] > 0 ? 'unknown' : null;
+      color = [s.rgba[0], s.rgba[1], s.rgba[2], color[3] > 0 ? s.rgba[3] : 0];
+    }
+  }
+  if (!color || color[3] <= 0) return null;
+  let alpha = color[3];
+  for (const mask of s.masks ?? []) alpha *= softMaskAt(mask, px, py);
+  return alpha > 0.004 ? [color[0], color[1], color[2], alpha] : null;
 }

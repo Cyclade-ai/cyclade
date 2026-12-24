@@ -8,14 +8,18 @@ import {
   SCROLL_VALUES,
   extraireBgImageUrl,
   intersectionArea,
-  isCssClipHidden,
   pxNum,
+  intersectRect,
   rectArea,
 } from "./css-optics";
 import type { DocFullState } from "./doc-helpers";
 import { buildLabelActionBinder, populateHandleIdentityAttrs, resolveLabelledByGuardHints } from "./guard-hints";
 import { createForeignTextOverlapChecker, hasCssBgUrl, hasVisualIconGraphic } from "./icon-graphics";
 import type { RawNodeInfo } from "./raw-types";
+import { nameCoverLinks } from "./cover-links";
+import { createButtonGlyphs } from "./button-glyph";
+import { populateRowContext } from "./row-context";
+import { populateLinkEvidence } from './link-evidence';
 
 export function finalizeDocCandidates(d: DocFullState): void {
   const {
@@ -32,18 +36,15 @@ export function finalizeDocCandidates(d: DocFullState): void {
     slots,
     tagOf,
     parentOf,
-    shadowOf,
     shadowScopeOf,
     childCounts,
     directTextByParent,
     niRect,
-    niLayoutText,
     styleAt,
     childrenByParent,
     orderedChildrenByParent,
     effOpacity,
     hasBgImageAncestor,
-    ancestorVisualHideReason,
     perceptualHideReason,
     clippedCellLabels,
     clippedLinkInnerNodes,
@@ -597,8 +598,16 @@ export function finalizeDocCandidates(d: DocFullState): void {
         childrenByParent[leaf.ni]?.length || leaf.isClickable || leaf.hasListener) return;
     return leaf.bid;
   };
+  // A sponsor logo of 130×40 px that is a link is too wide for an icon: without the picture, the link is lost.
+  // An inline `<a>` is one text line high, whatever its picture: a logo of 80×40 px is lost too.
+  const isLinkedBanner = (r: RawNodeInfo): boolean =>
+    r.docRect[2] >= 48 && r.docRect[3] >= 20 && r.docRect[3] < 48 && r.optique.opacity >= 0.15 &&
+    [r.parentIdx, r.parentIdx >= 0 ? parentOf(r.parentIdx) : -1].some((k) => {
+      const link = k >= 0 ? rawByNi[k] : undefined;
+      return Boolean(link?.isImgLinkOnly) && (r.docRect[2] > 96 || link!.docRect[3] < r.docRect[3] * 0.75);
+    });
   const isLargeMediaImageRaw = (r: RawNodeInfo): boolean =>
-    r.tag === 'IMG' && Boolean(r.imgSrc) && r.docRect[2] >= 48 && r.docRect[3] >= 48 && r.mediaKind !== 'icon';
+    r.tag === 'IMG' && Boolean(r.imgSrc) && ((r.docRect[2] >= 48 && r.docRect[3] >= 48 && r.mediaKind !== 'icon') || isLinkedBanner(r));
   const rawImgByParent = new Map<number, RawNodeInfo>();
   const iconLinkParents = new Set<number>();
   for (const r of raws) {
@@ -639,104 +648,23 @@ export function finalizeDocCandidates(d: DocFullState): void {
 
   resolveLabelledByGuardHints(d);
   populateHandleIdentityAttrs(d);
+  populateRowContext(d);
+  populateLinkEvidence(d);
 
   // Un atome est retenu s'il est :
   //  - un contrôle natif ou cliquable feuille / semi-feuille ;
   //  - une vraie image / photo / hero / avatar / logo visible (`isMediaImage`) ;
   //  - ou un porteur de texte direct (feuille textuelle, titre, prix, message d'erreur, compteur) ;
   //  - et non un simple conteneur qui ne fait que répéter exactement le texte de son unique enfant interactif.
-  // A transparent control must not borrow a glyph from another element. Bound
-  // the extra layout work independently of the size of long or virtual tables.
-  let spriteBudget = 32;
-  let maskedBudget = 16;
-  const collapsedCaption = (k: number): boolean => {
-    const box = niRect[k];
-    return !!box && box[2] === 0 && box[3] === 0 && tagOf(k) === 'SPAN' && tagOf(parentOf(k)) === 'BUTTON' &&
-      styleAt(k, 0) === 'block' && /^(hidden|clip)$/.test(styleAt(k, 19)) &&
-      /^(hidden|clip)$/.test(styleAt(k, 20)) && !childrenByParent[k]?.length;
-  };
-  const isolatedSprite = (r: RawNodeInfo, contents?: Set<number>, masked = false): boolean => {
-    const dimmed = masked && r.disabled && parseAttrs(r.ni).disabled !== undefined;
-    if ((masked ? maskedBudget : spriteBudget) <= 0 || r.frameDepth ||
-        (r.pointerNone && !dimmed) || r.optique.opacity < (dimmed ? 0.5 : 0.95) ||
-        r.vpRect[0] < 0 || r.vpRect[1] < 0 || r.vpRect[0] + r.vpRect[2] > vw ||
-        r.vpRect[1] + r.vpRect[3] > vh || r.optique.hasBorder || r.optique.hasShadow) return false;
-    if (masked) maskedBudget--;
-    else spriteBudget--;
-    const parents = new Set<number>();
-    for (let k = parentOf(r.ni); k >= 0; k = parentOf(k)) {
-      if (parents.has(k) || hasBgImageAncestor(k)) return false;
-      parents.add(k);
-    }
-    for (let k = 0; k < niRect.length; k++) {
-      const box = niRect[k];
-      if (!box || k === r.ni || intersectionArea(box, r.docRect) <= 0 || parents.has(k) || contents?.has(k)) continue;
-      if (nodeType[k] === 3 && parentOf(k) === r.ni && !niLayoutText[k]) continue;
-      // A scrolling pane may report content above its visible area.
-      if (masked && nodeType[k] === 1 && checkAncestorOverflowClip(k, r.docRect, styleAt(k, 4), true).hidden) continue;
-      // Blink reports a neighbouring screen-reader caption at its full
-      // text width even when its absolute parent clips every pixel.
-      if (contents && nodeType[k] === 3) {
-        const p = parentOf(k), bounds = niRect[p];
-        if (masked && collapsedCaption(p)) continue;
-        if (bounds && bounds[2] <= 1 && bounds[3] <= 1 && intersectionArea(bounds, r.docRect) === 0 &&
-            styleAt(p, 4) === 'absolute' && styleAt(p, 28) === 'rect(0px, 0px, 0px, 0px)') continue;
-      }
-      return false;
-    }
-    return true;
-  };
-  // A screen-reader caption can be flattened into an icon button's text.
-  // Never use the clipped words as a caption. Require one isolated, centered
-  // graphic and a separate pixel check before exposing even an unnamed handle.
-  const buttonGlyph = (r: RawNodeInfo): Rect | undefined => {
-    const kids = childrenByParent[r.ni];
-    if (kids?.length !== 2 || r.isClipped || r.externalLabelBids?.length || r.buttonCaption ||
-        r.hasBgImage || r.disabled || shadowOf(r.ni) || directTextByParent[r.ni]?.trim()) return;
-    const caption = kids.find(k => tagOf(k) === 'SPAN' && isCssClipHidden(styleAt(k, 27), styleAt(k, 28)));
-    if (caption === undefined || childrenByParent[caption]?.length) return;
-    const small = niRect[caption];
-    if (!small || small[2] > 1 || small[3] > 1) return;
-    const glyph = kids[0] === caption ? kids[1] : kids[0];
-    const box = niRect[glyph];
-    if (!box || perceptualHideReason(glyph) || hasBgImageAncestor(glyph)) return;
-    const [x, y, w, h] = box;
-    const [bx, by, bw, bh] = r.docRect;
-    if (w < 8 || h < 8 || w > bw - 6 || h > bh - 6 ||
-        Math.abs(x + w / 2 - bx - bw / 2) > 2 || Math.abs(y + h / 2 - by - bh / 2) > 2) return;
-    const parts = childrenByParent[glyph] ?? [];
-    if (tagOf(glyph) === 'SVG') {
-      if (!parts.length || parts.length > 16 || parts.some(k =>
-        !/^(?:PATH|RECT|LINE|POLYLINE|POLYGON|CIRCLE|ELLIPSE)$/.test(tagOf(k)) || childrenByParent[k]?.length)) return;
-    } else if (tagOf(glyph) !== 'SPAN' || parts.length || directTextByParent[glyph]?.trim() !== '×') return;
-    const content = new Set([caption, glyph, ...parts]);
-    for (const k of [caption, glyph]) {
-      for (const t of orderedChildrenByParent[k] ?? []) if (nodeType[t] === 3) content.add(t);
-    }
-    if (isolatedSprite(r, content)) return [x - scrollX, y - scrollY, w, h];
-  };
-  // Some icon buttons use a centered pseudo-element as their only paint.
-  // Never reuse the clipped caption. The existing toolbar pixel check must
-  // find an actual glyph inside the mask before the control is visible.
-  const maskedGlyph = (r: RawNodeInfo): Rect | undefined => {
-    const kids = childrenByParent[r.ni];
-    if (kids?.length !== 2 || r.isClipped || r.externalLabelBids?.length || r.buttonCaption ||
-        r.hasBgImage || shadowOf(r.ni) || directTextByParent[r.ni]?.trim() ||
-        parseAttrs(r.ni).type?.toLowerCase() !== 'button') return;
-    // Blink may list either pseudo-element before the real children.
-    const [glyph, caption] = tagOf(kids[0]) === 'SPAN' ? [kids[1], kids[0]] : kids;
-    const box = niRect[glyph];
-    if (!box || !/^::(?:BEFORE|AFTER)$/.test(tagOf(glyph)) || !collapsedCaption(caption) ||
-        !styleAt(glyph, 34).startsWith('url(') || styleAt(glyph, 1) !== 'visible' ||
-        !(Number(styleAt(glyph, 2)) >= 0.5) || styleAt(glyph, 4) !== 'static' ||
-        ancestorVisualHideReason(glyph) || childrenByParent[glyph]?.length || hasBgImageAncestor(glyph)) return;
-    const [x, y, w, h] = box;
-    const [bx, by, bw, bh] = r.docRect;
-    if (w !== h || w < 8 || w > Math.min(bw, bh) - 6 ||
-        Math.abs(x + w / 2 - bx - bw / 2) > 1 || Math.abs(y + h / 2 - by - bh / 2) > 1) return;
-    if (isolatedSprite(r, new Set([glyph, caption]), true)) return [x - scrollX, y - scrollY, w, h];
-  };
+  const { isolatedSprite, buttonGlyph, maskedGlyph } = createButtonGlyphs(d);
   const hasForeignTextOverlap = createForeignTextOverlapChecker(d);
+  nameCoverLinks(d);
+  // Texts left out because their clickable parent has the same words.
+  const saidByParent = new Map<RawNodeInfo, RawNodeInfo>();
+  const mostlyInside = (box: Rect, rect: Rect): boolean => {
+    const seen = intersectRect(box, rect);
+    return Boolean(seen && rectArea(seen) >= rectArea(rect) * 0.9);
+  };
   for (const r of raws) {
     if (clippedCellLabels.has(r.ni) || clippedLinkInnerNodes.has(r.ni)) continue;
     if (r.pointerNone && !r.text && !r.nameHint && !r.imgSrc) {
@@ -777,14 +705,16 @@ export function finalizeDocCandidates(d: DocFullState): void {
       (isNativeControl || isRoleControl || r.hasListener || r.cursorPointer || r.isClickable) &&
       r.docRect[2] >= 12 && r.docRect[2] <= 96 && r.docRect[3] >= 12 && r.docRect[3] <= 96;
     const graphic = smallControl && !isNonIconNativeInput && hasVisualIconGraphic(d, r.ni);
-    if (smallControl && r.tag === 'BUTTON' && r.text && r.text.length <= 52) {
-      r.buttonGlyph = buttonGlyph(r);
+    if (smallControl && (r.tag === 'BUTTON' || (r.tag === 'A' && r.childCount >= 2)) && r.text && r.text.length <= 52) {
+      const drawn = buttonGlyph(r);
+      r.buttonGlyph = drawn?.box;
       if (!r.buttonGlyph) {
         r.toolbarGlyph = maskedGlyph(r);
         if (r.toolbarGlyph) r.graphicOnly = true;
       }
       if (r.buttonGlyph || r.toolbarGlyph) {
-        const wiped = r.text.replace(/\s+/g, ' ').trim().slice(0, 256);
+        // Only the hidden words name the action: the symbol next to them is on screen.
+        const wiped = (drawn?.caption.trim() || r.text).replace(/\s+/g, ' ').trim().slice(0, 256);
         if (wiped) {
           const existing = r.guardNameHints ?? [];
           if (!existing.some((h) => h.toLowerCase() === wiped.toLowerCase())) {
@@ -829,7 +759,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
       r.graphicOnly = true;
     }
     if (
-      r.optique.ownBgAlpha < 0.95 &&
+      (r.optique.ownBgAlpha < 0.95 || r.optique.opacity < 0.9) &&
       (r.graphicOnly || ((r.tag === 'IMG' || hasCssBgUrl(d, r.ni)) && (r.isClickable || Boolean(r.href))) || (r.tag === 'INPUT' && r.inputType === 'image')) &&
       hasForeignTextOverlap(r)
     ) {
@@ -847,7 +777,7 @@ export function finalizeDocCandidates(d: DocFullState): void {
     const isLabelWithText = r.tag === 'LABEL' && r.text.length > 0 && r.childCount <= 4;
     const isEditorialBlock = (r.isProseBlock && r.text.length >= 28) || (EDITORIAL_HEADING_TAGS.has(r.tag) && r.text.length >= 2);
     const isSemanticMetric = r.hasRatingCue || (r.nameHint.length > 0 && /★|⭐|\/5|\/10|étoiles?|stars?/i.test(r.nameHint));
-    const isMediaImage = Boolean(r.imgSrc) && r.docRect[2] >= 48 && r.docRect[3] >= 48 && r.mediaKind !== 'icon';
+    const isMediaImage = (Boolean(r.imgSrc) && r.docRect[2] >= 48 && r.docRect[3] >= 48 && r.mediaKind !== 'icon') || isLargeMediaImageRaw(r);
     // Préserver aussi les images informatives compactes (formules mathématiques Wolfram/LaTeX, badges, schémas avec `alt` explicite — y compris `data:image/*` inline)
     const isInformativeImg =
       r.tag === 'IMG' &&
@@ -918,6 +848,15 @@ export function finalizeDocCandidates(d: DocFullState): void {
           parentIsInteractive &&
           ((p.text === r.text && r.text.length > 0) || (!r.text && !r.nameHint))
         ) {
+          // The parent now speaks for this text: its words are the parent's own, up to the box that stays.
+          if (r.ownWords && r.text) {
+            let up: RawNodeInfo | undefined = p;
+            for (let hop = 0; up && hop < 24 && mostlyInside(up.docRect, r.docRect); hop++) {
+              up.ownWords = true;
+              up = saidByParent.get(up);
+            }
+          }
+          saidByParent.set(r, p);
           continue;
         }
       }

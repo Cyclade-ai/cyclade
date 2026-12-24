@@ -2,9 +2,11 @@
  * CYCLADE WEBMCP — Declarative extraction (`amont` / `semantic` / `page_meta`) and post-step expectations.
  */
 
+import { misalignedItem, missedListLinks } from './list-alignment';
 import { isInformationalRegion } from '../brain/control-changes';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
 import { normalizeLabel } from '../labels';
+import { redactSensitiveUrl } from '@cyclade/cdp-core';
 import { FORBIDDEN_PROTO_KEYS } from '../security/redact';
 import { matchesRegionName } from '../shared/regions';
 import { matchesExtractRoleGroup } from './anchor-learn';
@@ -469,6 +471,7 @@ export function runExtractStep(
   const failedRequiredFields: string[] = [];
   const incompleteFields: string[] = [];
   const arrayFieldMeta: Array<{ fieldName: string; length: number; cap: number; isArrayMode: boolean }> = [];
+  const listNodes = new Map<string, { role: string; nodes: CycladeNode[]; texts: string[] }>();
   const fieldMeta: Array<{
     fieldName: string;
     isEmpty: boolean;
@@ -645,6 +648,15 @@ export function runExtractStep(
             }
           }
 
+          if (src.role40 === 'CARD_LINK') {
+            const missed = missedListLinks(world, rawMatched, (nd) => {
+              const text = extractNodePrimaryText(nd, world, src, true);
+              return Boolean(text) && !nd.atom.occluded && !nd.atom.opticallyInvisible && !nd.atom.scrollClippedOut &&
+                (!wantLbl || text.toLowerCase().includes(wantLbl)) && matchesSemanticFilters(nd, text, (nd.atom.href || '').trim());
+            });
+            if (missed.length > 0) rawMatched = sortReadingOrderNodes([...rawMatched, ...missed]);
+          }
+
           // Single-result fallback: when CARD_LINK yields 0 matches, recover a co-located link or main-content heading near a unique PRICE_VALUE
           if (rawMatched.length === 0 && src.role40 === 'CARD_LINK') {
             const bestLink = recoverSingleResultTitleNode(
@@ -738,6 +750,7 @@ export function runExtractStep(
               if (maxItems && keptNodes.length >= maxItems) break;
             }
 
+            if (spec.sources.length === 1) listNodes.set(fieldName, { role: targetRoleName, nodes: keptNodes, texts: keptPayloads.map((p) => p.txt) });
             const cardSiblings = extractAttr === 'card' ? assignCardSiblings(keptNodes, world) : null;
             const dedupedItems: unknown[] = keptPayloads.map(({ nd, txt, href }) =>
               formatExtractedNode(
@@ -1005,6 +1018,19 @@ export function runExtractStep(
     }
   }
 
+  // Two lists of one length can still be out of step: a title is missing here, a price there.
+  for (const [titles, a] of listNodes) {
+    if (!/^(?:CARD_LINK|HEADING_SECTION)$/.test(a.role)) continue;
+    for (const [values, b] of listNodes) {
+      if (!/^(?:PRICE_VALUE|RATING_BADGE|STATUS_BADGE|METRIC_VALUE)$/.test(b.role)) continue;
+      const at = misalignedItem(a.nodes, b.nodes);
+      if (at < 0) continue;
+      extractWarnings.push(
+        `Fields "${titles}" and "${values}" do not line up item by item: "${values}" number ${at + 1} is not next to "${a.texts[at].slice(0, 60)}" on the page. Do not pair them by position; use extract: "card" for card-grouped output.`,
+      );
+    }
+  }
+
   // Scroll-reveal lowOpacityBelowFold warning
   const lowOpBelow = world.security?.lowOpacityBelowFold ?? world.retina?.champ?.security?.lowOpacityBelowFold ?? 0;
   if (lowOpBelow > 0 && (emptyFields.length > 0 || arrayFieldMeta.length > 0)) {
@@ -1048,7 +1074,7 @@ export function verifyStepExpectation(
       return {
         ok: false,
         status: 'error',
-        reason: `Expectation failed: URL "${world.url}" did not match "${expect.urlMatches}"`,
+        reason: `Expectation failed: URL "${redactSensitiveUrl(String(world.url || ''))}" did not match "${expect.urlMatches}"`,
       };
     }
   }

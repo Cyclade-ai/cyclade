@@ -108,6 +108,7 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
     clippedCellLabels,
     clippedLinkInfo,
     subtreeText,
+    displayedText,
     parseAttrs,
     isInsideMainContent,
     formOwner,
@@ -428,12 +429,22 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
         ? ''
         : tableCellText.handled
           ? tableCellText.text
-          : (isInteractiveTag || isEditorialTag || childCounts[ni] <= 3 ? (subtreeText(ni) || directTxt) : directTxt) ||
+          : (isInteractiveTag || isEditorialTag || childCounts[ni] <= 3 ? ((directTxt && d.holdsTable(ni) && d.textAroundTables(ni)) || subtreeText(ni) || directTxt) : directTxt) ||
             sanLayout.clean ||
             (isBtnInput ? rawVal.trim() : '') ||
             extractVisiblePseudoText();
     // Si la classe CSS porte une note explicite (ex. `<p class="star-rating Four">`), ne pas la masquer par des glyphes icône PUA sans chiffre !
     let text = clippedCellLabels.has(ni) ? '' : (cssNote && !/\d/.test(rawText)) ? cssNote : rawText;
+    let domText: string | undefined;
+    if ((tableCell || tag === 'TD' || tag === 'TH') && text && d.liesUnderPanel(ni)) text = '';
+    // Same rule in a table cell, unless its own reading left something out.
+    if (text && text === rawText && (!tableCellText.handled || text === subtreeText(ni)) && !clippedLink) {
+      const shown = displayedText(ni);
+      if (shown && shown !== text) {
+        domText = text;
+        text = shown;
+      }
+    }
     if (clippedLink && text) {
       const visInter = intersectRect(clippedLink.glyphs, clippedLink.clipBox);
       const totalW = clippedLink.glyphs[2];
@@ -722,6 +733,8 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       choiceName: tag === 'INPUT' && inputType === 'radio' ? attrs.name : undefined,
       roleAttr,
       text: text.slice(0, 2400),
+      domText,
+      cssWords: domText ? d.cssWordsOf(ni) : undefined,
       nameHint,
       ...(rawGuardHints ? { guardNameHints: rawGuardHints } : {}),
       valeur,
@@ -795,6 +808,7 @@ export function finishCollectElement(d: DocFullState, pre: CollectPreResult): vo
       hasListener,
       parentIdx: pIdx,
       childCount: childCounts[ni] ?? 0,
+      ownWords: d.hasOwnWords(ni),
       frameUid: ctx.frameUid,
       frameDepth: ctx.depth,
       frameId,

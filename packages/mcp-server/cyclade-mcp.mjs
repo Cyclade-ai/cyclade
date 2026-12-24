@@ -44,6 +44,7 @@ import {
   parsePrivateOriginsList,
   redactSensitiveJson,
   redactSensitiveString,
+  redactResultUrls,
   redactSensitiveUrl,
 } from './shared-policy.mjs';
 
@@ -601,17 +602,25 @@ function formatDialogSummary(dialogs, opts = {}) {
     const outcome = kind === 'alert' ? 'acknowledged' : d?.accepted ? 'accepted' : 'dismissed';
     const label = `${kind} (${outcome})`;
     const safeMsg = includeMessage ? formatSafeDialogMessage(d?.message, taintedSecrets) : '';
+    // The user must know that a question exists, even when its words are not safe to relay.
+    const withheld = includeMessage && !safeMsg && typeof d?.message === 'string' && d.message.trim() !== '';
     const existing = groups.get(label);
     if (existing) {
       existing.count += 1;
-      if (safeMsg && !existing.msg) existing.msg = safeMsg;
+      if (safeMsg && !existing.msgs.includes(safeMsg)) {
+        if (existing.msgs.length < 3) existing.msgs.push(safeMsg);
+        else existing.more = (existing.more ?? 0) + 1;
+      }
+      existing.withheld += withheld ? 1 : 0;
     } else {
-      groups.set(label, { count: 1, msg: safeMsg });
+      groups.set(label, { count: 1, msgs: safeMsg ? [safeMsg] : [], withheld: withheld ? 1 : 0 });
     }
   }
-  const parts = Array.from(groups.entries()).map(([label, { count, msg }]) => {
-    if (count > 1) return `${count}x ${label}`;
-    return msg ? `${label} — "${msg}"` : label;
+  const parts = Array.from(groups.entries()).map(([label, { count, msgs, withheld, more }]) => {
+    const note = withheld ? ' (site text withheld: it reads like an instruction)' : '';
+    // Several alerts are only counted. Several questions are quoted: each one asked for a decision.
+    const quoted = msgs.length && (count === 1 || /^(?:confirm|prompt)/.test(label)) ? ` — ${msgs.map((msg) => `"${msg}"`).join(' then ')}${more ? ` then ${more} more` : ''}` : '';
+    return `${count > 1 ? `${count}x ` : ''}${label}${quoted}${note}`;
   });
   return parts.length ? `# dialog: ${parts.join(', ')}` : '';
 }
@@ -970,7 +979,8 @@ async function refreshRepairHandle(page, index) {
   if (!live || !old.backendId || world.url !== prior.url || !live.atom.inViewport ||
       live.atom.occluded || live.atom.opticallyInvisible || live.atom.disabled ||
       live.atom.tag !== old.tag || world.labelOf(live.idx) !== prior.labelOf(index) ||
-      live.atom.texte !== old.texte || world.pageSignals?.antiBot?.blocked) {
+      live.atom.texte !== old.texte ||
+      atomHandleIdentityFingerprint(live.atom) !== atomHandleIdentityFingerprint(old) || world.pageSignals?.antiBot?.blocked) {
     throw new Error('The selected control changed or is unavailable. Check a current view before repairing.');
   }
   return live;
@@ -1095,6 +1105,8 @@ export function createCycladeMcpController(options = {}) {
   const allowPrivateNetwork = Boolean(options.allowPrivateNetwork);
   const allowedPrivateOrigins = parsePrivateOriginsList(options.allowedPrivateOrigins);
   const ignoreHTTPSErrors = Boolean(options.ignoreHTTPSErrors);
+  const allowInvisibleOcr = options.allowInvisibleOcr === true;
+  const showUnverifiedIconNames = options.showUnverifiedIconNames === true;
   const captureCrops = options.captureCrops !== false;
   // HOST-SIDE ONLY: never controlled by LLM tool arguments.
   const allowCommit = Boolean(options.allowCommit);
@@ -1160,6 +1172,13 @@ export function createCycladeMcpController(options = {}) {
     }
     return resolved.target;
   };
+  // The engine names a control by its index in the current view. Errors must
+  // cite the handle the agent sent, or at least the one it was shown.
+  const citeAgentHandle = (text, requested, otherControl = false) =>
+    text.replace(/^(unnamed trash icon )?@(\d+)$/, (_, kind = '', idx) =>
+      kind + (!otherControl && typeof requested === 'string' && /^@\d+$/.test(requested.trim())
+        ? requested.trim()
+        : handleRegistry.formatActiveHandle(Number(idx))));
   const lifetime = new AbortController();
   let activeCallSignal = null;
   const cancelled = () => disposed || activeCallSignal?.aborted;
@@ -1198,7 +1217,7 @@ export function createCycladeMcpController(options = {}) {
         const res = await openPeekSession(page.cdp, {
           mode: 'commit_gate',
           reason: `Commit Gate: ${req.target || 'irreversible action'}`,
-          detail: `${req.url || ''} (${req.verdict?.reason || 'commit_action'})`,
+          detail: `${redactSensitiveUrl(req.url || '')} (${req.verdict?.reason || 'commit_action'})`,
           chromeBinary,
           waitForDone: true,
           timeoutMs: 120_000,
@@ -1284,6 +1303,8 @@ export function createCycladeMcpController(options = {}) {
       ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
       ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
       ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+      allowInvisibleOcr,
+      showUnverifiedIconNames,
       captureCrops,
       confirmCommit: allowCommit,
       trace: sessionTrace,
@@ -1357,6 +1378,8 @@ export function createCycladeMcpController(options = {}) {
             ...(allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
             ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
             ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
+            allowInvisibleOcr,
+            showUnverifiedIconNames,
             captureCrops,
             confirmCommit: allowCommit,
             ...(locale ? { locale } : {}),
@@ -1768,7 +1791,7 @@ export function createCycladeMcpController(options = {}) {
               kind: e.kind,
               succeeded: e.succeeded,
               origin: safeText(e.origin),
-              url: safeText(e.url),
+              url: typeof e.url === 'string' ? redactSensitiveUrl(safeText(e.url)) : e.url,
               ...(e.anchor?.label ? { label: safeText(e.anchor.label) } : {}),
               ...(e.anchor?.role40 ? { role40: e.anchor.role40 } : {}),
               ...(e.key ? { key: e.key } : {}),
@@ -1980,7 +2003,7 @@ export function createCycladeMcpController(options = {}) {
             if (!page.world.url || !isOriginAllowedForSite(page.world.url, siteDoc.origins)) {
               return {
                 isError: true,
-                content: [{ type: 'text', text: `ERROR (webmcp_heal): current page "${page.world.url || '(empty)'}" is outside site "${siteId}" origins [${siteDoc.origins.join(', ')}].` }],
+                content: [{ type: 'text', text: `ERROR (webmcp_heal): current page "${redactSensitiveUrl(page.world.url || '') || '(empty)'}" is outside site "${siteId}" origins [${siteDoc.origins.join(', ')}].` }],
               };
             }
             const resolvedHeal = handleRegistry.resolveHandle(`@${rawHandle}`, page.world, page.cdp?.navEpoch);
@@ -2349,7 +2372,7 @@ export function createCycladeMcpController(options = {}) {
             const meta = worldMetaWithHandles(res.world);
             return {
               isError: true,
-              content: [{ type: 'text', text: `${disabledDlgPrefix}[BLOCKED: ${shownClicked} "${res.label}" is disabled${hint}]\n\n${disabledViewText}` }],
+              content: [{ type: 'text', text: `${disabledDlgPrefix}[BLOCKED: ${shownClicked}${/^@\d+$/.test(String(res.label ?? '')) ? '' : ` "${res.label}"`} is disabled${hint}]\n\n${disabledViewText}` }],
               ...(meta ? { _meta: meta } : {}),
             };
           }
@@ -2899,6 +2922,7 @@ export function createCycladeMcpController(options = {}) {
               },
             });
           }
+          runRes = redactResultUrls(runRes);
           const runTainted = new Set();
           if (typeof pg?.getTaintedSecrets === 'function') {
             for (const s of pg.getTaintedSecrets()) runTainted.add(s);
@@ -3172,7 +3196,7 @@ export function createCycladeMcpController(options = {}) {
         if (err instanceof CommitGateError) {
           const curView = pg?.view1d?.text ? handleRegistry.presentView(pg?.world, pg.view1d.text) : '';
           const meta = extractWorldMeta(pg?.world, browser?.engine);
-          const targetLabel = err.target || String(args.target || '');
+          const targetLabel = citeAgentHandle(String(err.target || args.target || ''), args.target, name === 'type');
           const reason = err.verdict?.reason || 'commit_action';
           return {
             isError: true,
@@ -3214,6 +3238,10 @@ export function createCycladeMcpController(options = {}) {
           return errRec;
         }
         if (staleHandle) {
+          const cited = String(err.target ?? '');
+          const message = /^@?\d+$/.test(cited)
+            ? err.message.replace(`"${cited}"`, () => `"${citeAgentHandle('@' + cited.replace('@', ''), args.target)}"`)
+            : err.message;
           const fresh = await pg?.observe().catch(() => null);
           const postErrDlg = formatDialogSummary([...errDialogs, ...collectPageDialogs(pg, page)], {
             taintedSecrets: errTainted,
@@ -3224,8 +3252,8 @@ export function createCycladeMcpController(options = {}) {
           const meta = worldMetaWithHandles(fresh?.world);
           if (meta?.cyclade) meta.cyclade.recovery_view = true;
           const staleText = fresh
-            ? `[STALE_HANDLE] ${err.message} No action was sent. Use a current @handle from the refreshed view below.\n\n${refreshedView}`
-            : `[STALE_HANDLE] ${err.message} No action was sent. Call observe() to get current handles.`;
+            ? `[STALE_HANDLE] ${message} No action was sent. Use a current @handle from the refreshed view below.\n\n${refreshedView}`
+            : `[STALE_HANDLE] ${message} No action was sent. Call observe() to get current handles.`;
           return {
             isError: true,
             content: [{ type: 'text', text: postErrDlgPrefix + scrubErr(staleText) }],
@@ -3235,7 +3263,7 @@ export function createCycladeMcpController(options = {}) {
         if (ambiguous || (TargetNotFoundError && err instanceof TargetNotFoundError)) {
           // Repaint once. Reusing the error's handles after a DOM remount could select a different row.
           const why = ambiguous ? 'AMBIGUOUS_TARGET: ' + err.candidates.length + ' prior matches.' : 'TARGET_NOT_FOUND: No matching target.';
-          const focus = scrubErr(String(err.target)).slice(0, 160);
+          const focus = scrubErr(citeAgentHandle(String(err.target), args.target)).slice(0, 160);
           const fresh = await pg?.observe({ focus, maxChars: 2400 }).catch(() => null);
           const postErrDlg = formatDialogSummary([...errDialogs, ...collectPageDialogs(pg, page)], {
             taintedSecrets: errTainted,
@@ -3482,6 +3510,8 @@ export function startStdioServer(argv = process.argv.slice(2)) {
     ...(allowedPrivateOrigins ? { allowedPrivateOrigins } : {}),
     ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
     captureCrops,
+    allowInvisibleOcr: argv.includes('--allow-invisible-ocr'),
+    showUnverifiedIconNames: argv.includes('--show-unverified-icon-names'),
     allowCommit,
     allowCommitLocalhost,
     allowUnsignedWebMcp,

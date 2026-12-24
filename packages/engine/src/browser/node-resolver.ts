@@ -4,10 +4,11 @@ import type { Cyclade1OnnxEngine } from '../brain/cyclade1';
 import { alternateIconMatch } from '../brain/icon-evidence';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
 import { matchesNumbers, normalizeLabel } from '../labels';
-import { ariaLabelAttrs, formActionAttrs, rawHrefAttrs, rawHrefHashes, rawTextHashes } from '../retina/control-identity';
+import { ariaLabelAttrs, formActionAttrs, rawHrefAttrs, rawHrefHashes, rawTextHashes, domTexts, fieldLabels, rowContexts } from '../retina/control-identity';
 import { normalizePunctuation, sanitizePerceptualText } from '../retina/physics-types';
 import { renderedControlText } from '../retina/rendered-text';
 import { AmbiguousTargetError, StaleHandleError } from './errors';
+import { liveRowText, liveTexts, sameIdentity } from './row-identity';
 import { parseHandle, type ResolveNodeOptions } from './types';
 
 export function isHandleTarget(target: string | number): boolean {
@@ -34,6 +35,53 @@ function normalizeLiveHref(raw: string, baseUrl: string): string {
   } catch {
     return s;
   }
+}
+
+/**
+ * True while the row around `node` still shows the same record. A list can
+ * recycle its rows when the action scrolls to them, or between two calls.
+ */
+async function isSameRowLive(cdp: CdpSession, node: CycladeNode): Promise<boolean> {
+  const row = rowContexts.get(node.atom);
+  if (!row || node.atom.backendId <= 0) return true;
+  const live = await cdp
+    .callOnNode(
+      node.atom.backendId,
+      `function() { return ${liveRowText}(this.nodeType === 3 ? this.parentElement : this, ${row.depth}); }`,
+      node.atom.frameSessionId ?? null,
+    )
+    .catch(() => undefined);
+  // No answer: the click itself reports a control that is gone.
+  return live === undefined || sameIdentity(row.identity, live as string[] | null);
+}
+
+export async function assertSameRowLive(cdp: CdpSession, node: CycladeNode): Promise<void> {
+  if (!(await isSameRowLive(cdp, node))) {
+    throw new StaleHandleError(`@${node.idx}`, 'the row around this control now shows other content');
+  }
+}
+
+/**
+ * Two boxes side by side read "KickerTitle" in one source and "Kicker Title" in
+ * the other. Accept a different space only between two text nodes: "Pay 1 12"
+ * and "Pay 11 2" are not the same words.
+ */
+function sameWords(expected: string, live: string, pieces: readonly string[]): boolean {
+  if (expected === live) return true;
+  const solid = (s: string) => s.replace(/ /g, '');
+  if (solid(expected) !== solid(live) || solid(pieces.join('')) !== solid(live)) return false;
+  const seams = new Set<number>();
+  let at = 0;
+  for (const piece of pieces) seams.add((at += solid(piece).length));
+  const gaps = (s: string) => {
+    const found = new Set<number>();
+    let n = 0;
+    for (const c of s) if (c === ' ') found.add(n); else n += c.length;
+    return found;
+  };
+  const a = gaps(expected);
+  const b = gaps(live);
+  return [...a, ...b].every((g) => (a.has(g) && b.has(g)) || seams.has(g));
 }
 
 /**
@@ -64,6 +112,7 @@ export async function verifyHandleIdentityLive(
     if (!objectId) {
       throw new StaleHandleError(target, 'the element is no longer in the DOM');
     }
+    const row = rowContexts.get(a);
     const probe = (await send(
       'Runtime.callFunctionOn',
       {
@@ -85,35 +134,12 @@ export async function verifyHandleIdentityLive(
           const formActionAttr = hasFormActionAttr ? (el.getAttribute('formaction') || '').trim() : '';
           const formActionOwner = !hasFormActionAttr && el.form ? (el.form.getAttribute('action') || '').trim() : '';
           const formAction = hasFormActionAttr ? formActionAttr : formActionOwner;
-          let labelText = '';
-          let hasDomLabel = false;
+          let labelTexts = null;
           try {
-            const labelParts = [];
-            if (el.labels && el.labels.length > 0) {
-              hasDomLabel = true;
-              for (const l of Array.from(el.labels)) {
-                const lt = (rendered(l) ?? (l.textContent || '')).replace(/\\s+/g, ' ').trim();
-                if (lt) labelParts.push(lt);
-              }
-            }
-            const lby = (el.getAttribute('aria-labelledby') || '').trim();
-            if (lby) {
-              hasDomLabel = true;
-              const root = typeof el.getRootNode === 'function' ? el.getRootNode() : document;
-              const lbyParts = [];
-              for (const id of lby.split(/\\s+/)) {
-                const ref = (root && typeof root.getElementById === 'function' ? root.getElementById(id) : null) || document.getElementById(id);
-                if (ref) {
-                  const rt = (rendered(ref) ?? (ref.textContent || '')).replace(/\\s+/g, ' ').trim();
-                  if (rt) lbyParts.push(rt);
-                }
-              }
-              if (lbyParts.length > 0) {
-                labelParts.length = 0;
-                labelParts.push(lbyParts.join(' '));
-              }
-            }
-            labelText = labelParts.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 200);
+            const ids = (el.getAttribute('aria-labelledby') || '').trim().split(/\\s+/).filter(Boolean);
+            const root = el.getRootNode();
+            const sources = ids.length ? ids.map((id) => root.getElementById(id)).filter(Boolean) : Array.from(el.labels || []);
+            labelTexts = sources.flatMap((l) => ${liveTexts}(l, null));
           } catch {}
           let visibleText = '';
           if (tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') {
@@ -122,6 +148,17 @@ export async function verifyHandleIdentityLive(
               visibleText = rawVis.trim().slice(0, 2048);
             } else {
               visibleText = (el.textContent || '').trim().slice(0, 2048);
+            }
+          }
+          const pieces = [];
+          if (visibleText) {
+            const walker = document.createTreeWalker(el, 4);
+            for (let size = 0, n = walker.nextNode(); n && size < 4096; n = walker.nextNode()) {
+              const range = document.createRange();
+              range.selectNodeContents(n);
+              if (!n.nodeValue.trim() || !range.getClientRects().length) continue;
+              pieces.push(n.nodeValue.slice(0, 2048));
+              size += n.nodeValue.length;
             }
           }
           return {
@@ -135,9 +172,10 @@ export async function verifyHandleIdentityLive(
             inputVal,
             hasFormActionAttr,
             formAction,
-            hasDomLabel,
-            labelText,
+            labelTexts,
             visibleText,
+            pieces,
+            rowText: ${row ? `${liveRowText}(el, ${row.depth})` : 'undefined'},
           };
         }`,
         returnByValue: true,
@@ -159,9 +197,10 @@ export async function verifyHandleIdentityLive(
               inputVal?: string;
               hasFormActionAttr?: boolean;
               formAction?: string;
-              hasDomLabel?: boolean;
-              labelText?: string;
+              labelTexts?: string[] | null;
               visibleText?: string;
+              pieces?: string[];
+              rowText?: string[] | null;
             };
       };
     } | null;
@@ -236,16 +275,9 @@ export async function verifyHandleIdentityLive(
         throw new StaleHandleError(target, 'field name changed since observation');
       }
     }
-    if (
-      (a.isNativeInput || a.isNativeSelect || a.tag === 'TEXTAREA') &&
-      !storedAria &&
-      (a.externalLabelBids?.length || info.hasDomLabel)
-    ) {
-      const expLbl = normalizeLabel(world.labelOf(node.idx));
-      const liveLbl = normalizeLabel(info.labelText || '');
-      if ((expLbl || liveLbl) && expLbl !== liveLbl) {
-        throw new StaleHandleError(target, 'field label changed since observation');
-      }
+    const fieldLabel = !storedAria && fieldLabels.get(a);
+    if (fieldLabel && !sameIdentity(fieldLabel, info.labelTexts ?? null)) {
+      throw new StaleHandleError(target, 'field label changed since observation');
     }
     if (
       a.tag !== 'INPUT' &&
@@ -259,15 +291,18 @@ export async function verifyHandleIdentityLive(
     ) {
       const foldText = (s: string) =>
         normalizePunctuation(sanitizePerceptualText(s).clean.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim());
-      const exp = foldText(a.texte);
+      const exp = foldText(domTexts.get(a) ?? a.texte);
       const live = foldText(info.visibleText);
       const storedTextHash = rawTextHashes.get(a);
       const clippedExactHashMatch =
         Boolean(a.isClipped && storedTextHash) &&
         createHash('sha256').update(live).digest('hex') === storedTextHash;
-      if (live !== exp && !clippedExactHashMatch) {
+      if (!sameWords(exp, live, (info.pieces ?? []).map(foldText)) && !clippedExactHashMatch) {
         throw new StaleHandleError(target, 'element text changed since observation');
       }
+    }
+    if (row && !sameIdentity(row.identity, info.rowText ?? null)) {
+      throw new StaleHandleError(target, 'the row around this control now shows other content');
     }
   } finally {
     if (objectId) void send('Runtime.releaseObject', { objectId }, 600).catch(() => {});

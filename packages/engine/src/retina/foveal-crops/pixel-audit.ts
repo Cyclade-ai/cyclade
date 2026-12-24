@@ -8,10 +8,11 @@ import {
   tileCaptions,
 } from "../control-identity";
 import { attestCaption, needsCaptionAudit } from "../rendered-text";
-import { hasPaintedOpaqueIcon } from "../icon-shape";
+import { hasOwnInk, hasPaintedOpaqueIcon } from "../icon-shape";
 import type { AtomeVisuel, ChampPhysique } from "../physics-types";
 import type { DecodedRgbImage, LiveFovealCropBatch } from "../crop-types";
 import { auditSpecialControlAtom } from "./audit-controls";
+import { restoreCssWords, setCssWordsAside } from "./css-words";
 import { foregroundContrastsRenderedPatch, paintedControlIcon, resolveScreenshotViewport } from "./pixel-metrics";
 import {
   compute2dStructureTensorCoherence,
@@ -58,6 +59,7 @@ function auditPixels(
     champ.security = { strippedHiddenNodes: 0, unicodeStrippedNodes: 0, pixelAuditedNodes: 0, reasons: {} };
   }
 
+  const aside = setCssWordsAside(champ);
   let strippedNow = 0;
   const strippedByRgbBids = new Set<number>();
   const deferredExternalLabelAtoms: Array<typeof champ.atomes[number]> = [];
@@ -613,12 +615,12 @@ function auditPixels(
       a.texte = '';
       const keepPaintedIconBtn =
         !pending &&
-        (a.isNativeButton || a.isSubmitButton || a.roleAttr === 'button') &&
+        (a.isNativeButton || a.isSubmitButton || a.roleAttr === 'button' || (a.isNativeLink && a.optique.ownBgAlpha < 0.95)) &&
         !a.isEditable &&
-        a.optique.ownBgAlpha >= 0.95 &&
+        (a.optique.ownBgAlpha >= 0.95 || hasOwnInk(img, a, vx * sx, vy * sy, bw * sx, bh * sy, Math.max(1, (sx + sy) * 0.5))) &&
         a.optique.opacity >= 0.9 &&
         !a.pointerNone &&
-        hasPaintedOpaqueIcon(
+        (a.optique.ownBgAlpha < 0.95 || hasPaintedOpaqueIcon(
           img,
           a,
           Math.round(vx * sx),
@@ -626,7 +628,7 @@ function auditPixels(
           Math.round(bw * sx),
           Math.round(bh * sy),
           Math.max(1, (sx + sy) * 0.5),
-        );
+        ));
       if (!keepPaintedIconBtn) a.opticallyInvisible = true;
       strippedByRgbBids.add(a.backendId);
       strippedNow += 1;
@@ -703,6 +705,7 @@ function auditPixels(
       champ.security.reasons.low_contrast_pixel = (champ.security.reasons.low_contrast_pixel ?? 0) + 1;
     }
   }
+  restoreCssWords(img, champ, aside);
   return strippedNow;
 }
 

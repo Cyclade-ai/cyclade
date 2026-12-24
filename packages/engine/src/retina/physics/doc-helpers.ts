@@ -427,6 +427,8 @@ export function attachDocControlHelpers(d: DocMidState) {
     if (nodeType[k] !== 3 || !niLayoutText[k]) continue;
     const glyphs = niRect[k];
     if (!glyphs || glyphs[2] <= 0 || glyphs[3] <= 0) continue;
+    const holder = niRect[parentOf(k)];
+    const srOnly = holder && holder[2] <= 2 && holder[3] <= 2 && perceptualHideReason(parentOf(k));
     let clipped = false;
     let disjointClip = false;
     let clipYHit = false;
@@ -470,7 +472,12 @@ export function attachDocControlHelpers(d: DocMidState) {
       const attrs = attrsArr[cur];
       if (tag !== 'TD' && tag !== 'TH' &&
           !(Array.isArray(attrs) && attrs.length && /^(?:cell|gridcell|rowheader|columnheader)$/i.test(parseAttrs(cur).role))) continue;
-      if (clipped) {
+      // A name for screen readers is not a visible text that was cut: only its own words go, and the icon button or the
+      // price beside it stays.
+      if (clipped && srOnly) {
+        clippedCellLabels.add(parentOf(k));
+        recordHidden(docKey, parentOf(k), 'clipped_table_text');
+      } else if (clipped) {
         let preservedClippedLink = false;
         if (linkNi >= 0 && !disjointClip && !clipYHit && tightClipBox) {
           const visInter = intersectRect(glyphs, tightClipBox);

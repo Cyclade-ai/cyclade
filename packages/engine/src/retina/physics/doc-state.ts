@@ -196,6 +196,8 @@ export function initDocState(
     const niFrags = slots<Rect[]>();
     const niPaint = slots<number>();
     const niLayoutText = slots<string>();
+    // CSS `content` of ::before and ::after, with its outer spaces.
+    const generatedText = new Map<number, string>();
     const niStack = new Set<number>();
 
     // Auto-calibration DPR physique Blink :
@@ -232,6 +234,9 @@ export function initDocState(
       if (lt) {
         const prev = niLayoutText[ni];
         niLayoutText[ni] = prev ? `${prev} ${lt}` : lt;
+        if (nodeName.length && /^::(?:BEFORE|AFTER)$/.test(tagOf(ni))) {
+          generatedText.set(ni, (generatedText.get(ni) ?? '') + strAt(lText[bi]).replace(/\s+/g, ' '));
+        }
       }
       const bb = lBounds[bi];
       if (Array.isArray(bb) && bb.length >= 4) {
@@ -306,6 +311,21 @@ export function initDocState(
         (childrenByParent[p] ??= []).push(ni);
       }
     }
+  }
+  // The box of an inline link is its line of text: too short for its picture, and as
+  // wide as the column around a picture shown as a block. People see and click the picture.
+  for (let ni = 0; ni < nodeName.length; ni++) {
+    if (nodeType[ni] !== 1 || tagOf(ni) !== 'A' || styleAt(ni, 0) !== 'inline' || directTextByParent[ni]?.trim()) continue;
+    let picture = ni;
+    for (let depth = 0; depth < 3 && (picture === ni || tagOf(picture) === 'PICTURE' || tagOf(picture) === 'SPAN'); depth++) {
+      const drawn = (childrenByParent[picture] ?? []).filter((k) => nodeType[k] === 1 && tagOf(k) !== 'SOURCE' && !tagOf(k).startsWith('::'));
+      if (drawn.length !== 1 || (picture !== ni && directTextByParent[picture]?.trim())) break;
+      picture = drawn[0];
+    }
+    const box = niRect[ni];
+    const drawn = niRect[picture];
+    if ((tagOf(picture) !== 'IMG' && tagOf(picture) !== 'SVG') || !drawn || drawn[2] < 2 || drawn[3] < 2) continue;
+    if (!box || box[2] < 2 || box[3] < 2 || styleAt(picture, 0) === 'block' || (drawn[3] > box[3] + 1 && Math.abs(drawn[2] - box[2]) <= 2)) niRect[ni] = drawn;
   }
   for (let ni = 0; ni < nodeName.length; ni++) {
     const union = niRect[ni];
@@ -772,6 +792,7 @@ export function initDocState(
     ancestorVisualHideReason,
     perceptualHideReason,
     parseAttrs,
+    generatedText,
     regularText,
     interactiveText,
   };

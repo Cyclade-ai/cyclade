@@ -28,6 +28,7 @@ import {
   MULTI_ROLE_GROUPS,
   SHORT_NUMERIC_DAY_RE,
   applyExtractFilterToSource,
+  dropUrlSecrets,
   collectReferencedInputKeys,
   inferJsonSchemaType,
   matchClickLabelToParam,
@@ -183,11 +184,11 @@ export function compileTraceToWebMcp(
 
   const firstGotoIdx = effectiveEntries.findIndex((e) => e.kind === 'goto' && e.url);
   const rawEntryUrl = (firstGotoIdx >= 0 ? effectiveEntries[firstGotoIdx].url : '') || effectiveEntries[0].url;
-  const entryUrl = parameterizeUrlTemplate(rawEntryUrl, sampleInputs, matchedInputKeys);
+  const compileWarnings: string[] = [];
+  const entryUrl = dropUrlSecrets(parameterizeUrlTemplate(rawEntryUrl, sampleInputs, matchedInputKeys), compileWarnings);
 
   // 2. Build declarative `.webmcp` steps + detect `fastPaths`, CMP obstacles, dynamic picks & `commit`
   const steps: WebMcpStep[] = [];
-  const compileWarnings: string[] = [];
   const fastPaths: WebMcpToolFastPaths = { nativeWebMcp: null, amontApi: null };
   let hasCommitGate = false;
   let stepCounter = 1;
@@ -211,7 +212,7 @@ export function compileTraceToWebMcp(
       const navStep: WebMcpNavigateStep = {
         id: `step_${stepCounter++}_navigate`,
         kind: 'navigate',
-        url: parameterizeUrlTemplate(e.url, sampleInputs, matchedInputKeys),
+        url: dropUrlSecrets(parameterizeUrlTemplate(e.url, sampleInputs, matchedInputKeys), compileWarnings),
       };
       steps.push(navStep);
       continue;

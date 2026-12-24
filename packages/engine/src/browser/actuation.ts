@@ -22,7 +22,7 @@ import {
 import { projectWorldTo1D } from '../lens/project1d';
 import { controlGroups, guardNameHints, labelTargetIds, sensitiveSubmissions } from '../retina/control-identity';
 import { buildSemanticAnchorFromNode } from '../webmcp/anchor-resolver';
-import { defaultSubmitter } from './action-reviews';
+import { defaultSubmitter, resolveLabelActionTarget } from './action-reviews';
 import { AbortError, CycladeError, NavigationError, TargetNotFoundError } from './errors';
 import {
   parseCellTarget,
@@ -36,9 +36,11 @@ import {
   assertHandleEpochFresh,
   resolveFocusedTargetLive,
   revealClippedControlInInnerPane,
+  assertSameRowLive,
   verifyHandleIdentityLive,
 } from './node-resolver';
 import { finishWithCondition, observeAfterSubmit, settleMountedOverlay } from './observe';
+import { lookBeforeActing } from './optical-look';
 import type { PageRuntimeHost } from './page-host';
 import { assertSafeNavigationUrlWithDns } from './security';
 import { validateUntil } from './text-wait';
@@ -115,6 +117,7 @@ export async function dispatchClick(
   if (!resolved) {
     await verifyHandleIdentityLive(host.cdp, query, world, node);
   }
+  if (!resolved) ({ world, node } = await lookBeforeActing(host, world, node, resolveLabelActionTarget(world, node) ?? node));
   const label = world.labelOf(node.idx) || `@${node.idx}`;
   const verdict = evaluateEffectiveCommitGuard(world, node);
 
@@ -236,6 +239,8 @@ export async function dispatchClick(
       ? async () => {
           if (verifyRow) await verifyRow();
           await verifyNativeSubmission(host.cdp, original, 'click', world, clickOpts?.forbidCommit);
+          // After the scroll and the hover: a long list may have recycled the row.
+          if (!verifyRow) await assertSameRowLive(host.cdp, original);
           host.checkAborted();
           if (clickOpts?.signal?.aborted) throw new AbortError();
         }
@@ -439,11 +444,16 @@ export async function executePress(
   let activationIdx: number | undefined;
   let pressCommitTriggered = false;
   if (isEnter) {
-    const world = await host.ensureWorld();
+    let world = await host.ensureWorld();
     const resolvedFocus = await resolveFocusedTargetLive(host.cdp, world, host.lastFocusedBackendId);
     activeNode = resolvedFocus.node;
     focusedFrame = resolvedFocus.focusedFrame;
-    if (activeNode) activationIdx = (defaultSubmitter(world, activeNode) ?? activeNode).idx;
+    if (activeNode) {
+      const activated = defaultSubmitter(world, activeNode) ?? activeNode;
+      ({ world, node: activeNode } = await lookBeforeActing(host, world, activeNode, activated));
+      activationIdx = (defaultSubmitter(world, activeNode) ?? activeNode).idx;
+    }
+    if (activeNode) await assertSameRowLive(host.cdp, activeNode);
     const hit = evaluateFormSubmitCommitGuard(world, activeNode);
     if (hit) {
       pressCommitTriggered = true;
@@ -460,11 +470,13 @@ export async function executePress(
     }
     await verifyNativeSubmission(host.cdp, activeNode, 'enter', world, pressOpts?.forbidCommit, focusedFrame);
   } else if (isSpace) {
-    const world = await host.ensureWorld();
+    let world = await host.ensureWorld();
     const resolvedFocus = await resolveFocusedTargetLive(host.cdp, world, host.lastFocusedBackendId);
     activeNode = resolvedFocus.node;
     focusedFrame = resolvedFocus.focusedFrame;
     if (activeNode) {
+      ({ world, node: activeNode } = await lookBeforeActing(host, world, activeNode));
+      await assertSameRowLive(host.cdp, activeNode);
       activationIdx = activeNode.idx;
       const fa = activeNode.atom;
       const isTextCtrl =

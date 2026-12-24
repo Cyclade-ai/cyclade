@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import * as zlib from "node:zlib";
-import { iconShapes, measureIconShape } from "../icon-shape";
+import { binOutlines, iconShapes, looksLikeBin, measureIconShape } from "../icon-shape";
 import type { AtomeVisuel, ChampPhysique } from "../physics-types";
 import type { DecodedRgbImage, LiveFovealCropBatch } from "../crop-types";
 import { resolveScreenshotViewport } from "./pixel-metrics";
@@ -350,6 +350,13 @@ export function sliceFovealCropsFromRgb(
   const n = champ.atomes.length;
   const nodeToCropSlot = new Int32Array(n); // 0 = no crop
   const { vvOx, vvOy, vvW, vvH, sx, sy } = resolveScreenshotViewport(img, champ);
+  // Outside the crop budget below: the last bins of a long list need the same review.
+  for (const a of champ.atomes) {
+    if (!a.inViewport || a.texte?.trim()) continue;
+    const [bx, by, bw, bh] = a.vpRect;
+    if (looksLikeBin(img, a, Math.round((bx - vvOx) * sx), Math.round((by - vvOy) * sy),
+      Math.round(bw * sx), Math.round(bh * sy), Math.max(1, (sx + sy) * 0.5))) binOutlines.add(a);
+  }
   const selected = selectPhysicalFovealNodes(champ.atomes, vvW, vvH, { ...opts, vvOx, vvOy });
   if (selected.length === 0) {
     return {

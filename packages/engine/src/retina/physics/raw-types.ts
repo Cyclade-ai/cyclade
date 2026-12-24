@@ -1,4 +1,5 @@
 import type { ButtonCaption, ControlGroup, ShadowLabelRequest } from "../control-identity";
+import type { CssWords } from "../evidence-store";
 import type {
   AtomeVisuel,
   BoiteVisuelle,
@@ -24,6 +25,16 @@ export type RawOptics = OptiqueAtome & { colorAlpha: number; fgRaw: Rgba };
 
 export interface RawNodeInfo {
   symbolAction?: boolean;
+  rowContext?: import("./row-context").RowContext;
+  /** Raw text of the labels of a field, painted or not. Handle checks only. */
+  fieldLabel?: readonly string[];
+  /** `text` without the words that CSS adds. Set only when they differ. */
+  domText?: string;
+  cssWords?: readonly CssWords[];
+  /** A link to a page of a manual, resolved against the document address. */
+  manualLink?: true;
+  /** Text inside a link, which is the control that acts. */
+  inlineInLink?: true;
   dimmedAction?: boolean;
   graphicOnly?: boolean;
   isolatedSprite?: boolean;
@@ -107,6 +118,7 @@ export interface RawNodeInfo {
   hasListener: boolean;
   parentIdx: number;
   childCount: number;
+  ownWords?: boolean;
   frameUid: number;
   frameDepth: number;
   frameId: string;

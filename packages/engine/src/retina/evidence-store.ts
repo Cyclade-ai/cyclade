@@ -6,7 +6,7 @@
  * and `ChampPhysique`. Never exposes DOM identifiers to serialized atoms, model tokens, or 1D views.
  */
 
-import type { AtomeVisuel, ChampPhysique } from './physics-types';
+import type { AtomeVisuel, ChampPhysique, Rect } from './physics-types';
 
 export interface ControlGroup {
   parent?: ControlGroup;
@@ -28,6 +28,12 @@ export interface RenderedCaptionEvidence {
   text: string;
   kind: 'heading' | 'combobox' | 'option' | 'tab' | 'button' | 'link' | 'run';
   painted: boolean;
+}
+
+export interface CssWords {
+  text: string;
+  rect: Rect;
+  color: readonly number[];
 }
 
 /** Per-atom internal evidence attached strictly for the lifetime of one captured `AtomeVisuel`. */
@@ -76,6 +82,13 @@ export interface AtomEvidence {
   rawHrefAttr?: string;
   rawHrefHash?: string;
   rawTextHash?: string;
+  rowContext?: import("./physics/row-context").RowContext;
+  fieldLabel?: readonly string[];
+  domText?: string;
+  /** The words of the text that come from CSS, with their own box. */
+  cssWords?: readonly CssWords[];
+  manualLink?: true;
+  inlineInLink?: true;
   /** Backend node ID of the native button/submitter activated by a `<label for>` or wrapping `<label>` (Commit Gate & TOCTOU propagation). */
   labelTargetBackendId?: number;
   /** Painted viewport clip rect after progressive ancestor overflow + self `clip-path: inset()` clamping (for accurate occlusion). */

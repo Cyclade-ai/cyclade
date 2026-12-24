@@ -57,6 +57,10 @@ export interface CycladeMcpControllerOptions {
   trustedPublicKeys?: string[];
   commitGateUi?: boolean;
   allowWebMcpWrite?: boolean;
+  /** Read the invisible text layer of scanned PDF pages. Nobody sees this text: it can differ from the scan. */
+  allowInvisibleOcr?: boolean;
+  /** Print the hidden name of a textless icon, marked "unverified". A site can write anything there. */
+  showUnverifiedIconNames?: boolean;
   locale?: string;
   timezoneId?: string;
   geolocation?: { latitude: number; longitude: number; accuracy?: number };

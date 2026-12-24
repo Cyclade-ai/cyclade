@@ -1,3 +1,5 @@
+import { redactSensitiveString, redactSensitiveUrl } from '@cyclade/cdp-core';
+
 /**
  * CYCLADE ENGINE — Typed Public Error Hierarchy.
  *
@@ -45,7 +47,9 @@ export class SsrfBlockedError extends CycladeError {
   readonly reason: string;
 
   constructor(url: string, reason: string) {
-    super('SSRF_BLOCKED', `SSRF guard blocked navigation to "${url}": ${reason}`, { url, reason });
+    // The message reaches the model: a page can redirect to an address that carries a token.
+    const shown = redactSensitiveUrl(url);
+    super('SSRF_BLOCKED', `SSRF guard blocked navigation to "${shown}": ${redactSensitiveString(reason)}`, { url: shown, reason: redactSensitiveString(reason) });
     this.name = 'SsrfBlockedError';
     this.url = url;
     this.reason = reason;
@@ -56,7 +60,8 @@ export class NavigationError extends CycladeError {
   readonly url: string;
 
   constructor(url: string, reason: string) {
-    super('NAVIGATION_FAILED', `Navigation to "${url}" failed: ${reason}`, { url, reason });
+    const shown = redactSensitiveUrl(url);
+    super('NAVIGATION_FAILED', `Navigation to "${shown}" failed: ${redactSensitiveString(reason)}`, { url: shown, reason: redactSensitiveString(reason) });
     this.name = 'NavigationError';
     this.url = url;
   }

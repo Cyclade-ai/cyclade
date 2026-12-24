@@ -1,7 +1,8 @@
 import { hasExplicitWriteIntent } from '@cyclade/shared-types';
 import type { CycladeNode, CycladeWorld } from '../brain/world-types';
-import { isResourceCommand } from '../hands/resource-commands';
-import { controlGroups, defaultSubmitterIds, guardNameHints, labelTargetIds } from '../retina/control-identity';
+import { isNamedDeletion, isResourceCommand } from '../hands/resource-commands';
+import { controlGroups, defaultSubmitterIds, domTexts, guardNameHints, inlineInLink, labelTargetIds, manualLinks, rawHrefAttrs } from '../retina/control-identity';
+import { binOutlines } from '../retina/icon-shape';
 import { normalizePunctuation, sanitizePerceptualText } from '../retina/physics-types';
 
 /** Additional confirmation requests, scoped to a top-level HTTP(S) origin. */
@@ -160,23 +161,66 @@ function isClickableActionControl(a: CycladeNode['atom']): boolean {
   );
 }
 
+function isManualLink({ atom: a }: CycladeNode): boolean {
+  return manualLinks.has(a) && !a.hasListener;
+}
+
+function isResourceEligible(node: CycladeNode): boolean {
+  const a = node.atom;
+  // Keep controls below the fold: the click scrolls to them without a new view.
+  if (a.occluded || a.opticallyInvisible) return false;
+  if (a.isNativeButton || a.roleAttr === 'button') return true;
+  if (!isClickableActionControl(a)) return false;
+  // <a>How to <b>delete</b> a file</a>: the word belongs to a longer caption.
+  // The link itself is judged.
+  if (/^(?:CODE|KBD|SAMP|B|STRONG|EM|MARK)$/.test(a.tag) && !a.hasListener && inlineInLink.has(a)) return false;
+  return !isManualLink(node);
+}
+
+/** "button" or "icon" as an accessible name says nothing about the action. */
+const EMPTY_NAME = /^(?:[\p{N}\p{P}\s]*|actions?|btn|button|bouton|knopf|botón|icon|icône|link|lien|image|img|svg)$/iu;
+const BIN_EMOJI = /^\u{1F5D1}\uFE0F?$/u;
+/** On a button, the name of the picture. On a link, it can be the Trash folder. */
+const BIN_NAME = /^(?:trash|bin|trash ?can|recycle bin|corbeille|poubelle|papierkorb|papelera|lixeira|cestino|prullenbak)(?: icon)?$/iu;
+
+function isUnnamed({ atom: a }: CycladeNode): boolean {
+  const text = a.texte?.trim() ?? '';
+  const saysNothing = (name: string) =>
+    EMPTY_NAME.test(name) || BIN_EMOJI.test(name) || (!a.isNativeLink && BIN_NAME.test(name));
+  return (!text || BIN_EMOJI.test(text)) && !guardNameHints.get(a)?.some((h) => !saysNothing(h.trim()));
+}
+
+/** An icon button with no name at all, outside the pixels of this view. */
+export function needsLook(node: CycladeNode): boolean {
+  const a = node.atom;
+  return !a.inViewport && !a.texte?.trim() && isUnnamed(node) &&
+    Math.max(a.docRect[2], a.docRect[3]) <= 128 && isResourceEligible(node);
+}
+
+/** A painted bin with no visible or accessible name. Any name, even a benign
+ * one ("Remove from cart"), is better evidence than the outline. */
+export function isUnnamedBin(node: CycladeNode): boolean {
+  const a = node.atom;
+  return (binOutlines.has(a) || BIN_EMOJI.test(a.texte?.trim() ?? '')) && isUnnamed(node) && isResourceEligible(node);
+}
+
 function matchedResourceKey(node: CycladeNode): string | undefined {
   const a = node.atom;
-  if (!a.inViewport || a.occluded || a.opticallyInvisible) return undefined;
-  const isResourceEligible =
-    a.isNativeButton ||
-    a.roleAttr === 'button' ||
-    (isClickableActionControl(a) && !a.isNativeLink);
-  if (!isResourceEligible) return undefined;
-  if (!a.ariaLabelOnly && a.texte && resourceAction(node, a.texte)) return key(a.texte);
+  if (!isResourceEligible(node)) return undefined;
+  // CSS can add the verb ("Delete " in ::before): judge the page text and the painted text.
+  for (const text of [domTexts.get(a), a.texte]) {
+    if (!a.ariaLabelOnly && text && resourceAction(node, text)) return key(text);
+  }
   for (const hint of guardNameHints.get(a) ?? []) {
     if (resourceAction(node, hint)) return key(hint);
   }
+  // "Delete Alice Martin" can be the title of an article, but not of a button.
+  if (!a.ariaLabelOnly && a.texte && a.isNativeButton && isNamedDeletion(a.texte)) return key(a.texte);
   return undefined;
 }
 
 export function needsResourceReview(node: CycladeNode): boolean {
-  return matchedResourceKey(node) !== undefined;
+  return matchedResourceKey(node) !== undefined || isUnnamedBin(node);
 }
 
 export function compileActionReviews(input: readonly ActionReview[]): (world: CycladeWorld) => void {
@@ -246,6 +290,7 @@ export function reviewChanged(
   text: string,
   isCommitLabel?: (label: string) => boolean,
   liveHints: readonly string[] = [],
+  liveHref?: string,
 ): boolean {
   const baseTarget = node && enter ? (defaultSubmitter(world, node) ?? node) : node;
   const labelTarget = !enter ? resolveLabelActionTarget(world, baseTarget) : undefined;
@@ -282,7 +327,11 @@ export function reviewChanged(
     (target && (target.atom.isNativeButton || target.atom.roleAttr === 'button' || isClickableActionControl(target.atom))) ||
     (enter && node?.atom.isNativeInput)
   ) {
+    // "Delete" in a manual stays free only while it leads to the same page.
+    const sameManualPage = !!target && isManualLink(target) && liveHref !== undefined &&
+      liveHref === (rawHrefAttrs.get(target.atom) ?? '');
     for (const cand of nowCandidates) {
+      if (sameManualPage && beforeKeys.has(key(cand))) continue;
       if (target ? resourceAction(target, cand) : isResourceCommand(cand)) return true;
     }
   }

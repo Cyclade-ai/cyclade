@@ -216,9 +216,39 @@ export function apply2DEnclosureAndProseFusion(
     );
   };
 
+  // An icon link or icon button does something. It never decorates the text.
+  const isOwnAction = (a: CycladeNode['atom']): boolean =>
+    a.isNativeButton || a.isNativeLink || a.roleAttr === 'button' || a.roleAttr === 'link';
+
   // LOI 1-pre : Atomicité des contrôles interactifs & dissolution des conteneurs structurels.
   const isContainerRole = (ra: string): boolean =>
     /^(?:dialog|alertdialog|listbox|menu|menubar|combobox|radiogroup|group|region|navigation|main|search|list)$/i.test(ra);
+  // A wrapper may only go away if other nodes show all of its text. Otherwise
+  // "Do not pay online: keep the <a>receipt</a>" would lose its sentence.
+  const hasTextOfItsOwn = (p: CycladeNode): boolean => {
+    // The words of a child that is off screen or in a closed panel are not its own.
+    if (!p.atom.ownWords) return false;
+    let rest = normCmp(p.atom.texte);
+    if (!/[\p{L}\p{N}]/u.test(rest)) return false;
+    const within = world.nodes
+      .filter((c) =>
+        c.idx !== p.idx &&
+        c.atom.zPlane === p.atom.zPlane &&
+        areaOf(c.atom.docRect) <= areaOf(p.atom.docRect) * 1.02 &&
+        rectEncloses(p.atom.docRect, c.atom.docRect, 6));
+    // A box that repeats the cells of a table is not a sentence. Its other words are the rows out of view.
+    if (!p.atom.tableCell && within.filter((c) => c.atom.tableCell && c.atom.texte && rest.includes(normCmp(c.atom.texte))).length >= 2) return false;
+    const inner = within
+      .map((c) => normCmp(c.atom.texte))
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    for (const text of inner) {
+      const at = rest.indexOf(text);
+      if (at >= 0) rest = rest.slice(0, at) + '\n' + rest.slice(at + text.length);
+    }
+    // "n.s. = " folds to single letters.
+    return (rest.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 2;
+  };
   const preservedWrapperLabelIds = new Set<number>();
   for (const pid of byAreaDesc) {
     if (absorbed.has(pid)) continue;
@@ -237,7 +267,11 @@ export function apply2DEnclosureAndProseFusion(
       pa.tag === 'NAV' ||
       pa.tag === 'MAIN' ||
       pa.tag === 'DIALOG' ||
-      pa.tag === 'ASIDE';
+      pa.tag === 'ASIDE' ||
+      pa.tag === 'HEADER' ||
+      pa.tag === 'FOOTER' ||
+      // <sticky-header> or a <span> menu with one click listener for all its links.
+      (p.interactive && (pa.tag.includes('-') || pa.tag === 'SPAN'));
     const isSemanticEl = isSemanticActionEl(pa);
     if (!isWrapperTag && !isContainerRole(pra) && !isSemanticEl) continue;
     const pRect = pa.docRect;
@@ -326,12 +360,18 @@ export function apply2DEnclosureAndProseFusion(
       }
     } else if (
       !keepInlineProseListItem &&
+      !hasTextOfItsOwn(p) &&
       ((p.role40 === 'NOISE' && realChildCount >= 1) ||
         (p.interactive && realChildCount >= 1) ||
         realChildCount >= 2 ||
         (isContainerRole(pra) && realChildCount >= 1))
     ) {
       absorbed.add(pid);
+    } else if (p.interactive && !isContainerRole(pra) &&
+               (realChildCount >= 2 || (realChildCount === 1 && !pa.cursorPointer && !pa.hasListener && !pa.isClickable))) {
+      // A clickable card or sentence with several controls is not one action, and neither is "Home / Cart" with one link.
+      // Kept as a control, it would swallow them. Keep only its words.
+      p.interactive = false;
     }
   }
 
@@ -407,7 +447,8 @@ export function apply2DEnclosureAndProseFusion(
       // Un `<label>` préservé uniquement parce qu'il englobe un contrôle de formulaire au libellé distinct
       // ne doit jamais absorber un nœud de prose indépendant dont le texte n'est pas couvert par le label.
       if (preservedWrapperLabelIds.has(pid) && !isDecorIcon && !textCovered && !emptyChild) continue;
-      if (isDecorIcon || textCovered || emptyChild || !c.interactive) {
+      // A link laid over a card is named after one of its texts: the others stay readable.
+      if (isDecorIcon || textCovered || emptyChild || (!c.interactive && !pa.externalLabelBids?.length)) {
         absorbed.add(cid);
       }
     }
@@ -420,6 +461,7 @@ export function apply2DEnclosureAndProseFusion(
     if (!isPureIconNode(c)) continue;
     const ca = c.atom;
     if (ca.isNativeButton || c.role40 === 'OBSTACLE_EXIT' || c.causal8 === 'DISMISS_OVERLAY') continue;
+    const ownAction = isOwnAction(ca);
     if (ca.texte.trim().length >= 3) continue;
     const cr = ca.docRect;
     if (cr[2] > 28 || cr[3] > 28) continue;
@@ -428,6 +470,8 @@ export function apply2DEnclosureAndProseFusion(
       if (oid === cid || absorbed.has(oid)) return false;
       const o = world.nodes[oid];
       if (!o.interactive || isPureIconNode(o)) return false;
+      // Next to a name that leads elsewhere, an icon is another action.
+      if (ownAction && (!ca.href || ca.href !== o.atom.href)) return false;
       if (!sameFusionScope(ca, o.atom)) return false;
       if (world.labelOf(oid).length < 2) return false;
       const or = o.atom.docRect;
@@ -590,7 +634,7 @@ export function apply2DEnclosureAndProseFusion(
               lt.length === 1 &&
               /^[\[\](){}<>.,:;·•|/]$/.test(lt) &&
               fullProse.includes(lt))) &&
-          !l.atom.isNativeButton
+          !isOwnAction(l.atom)
         ) {
           absorbed.add(lid);
         }
@@ -772,15 +816,11 @@ export function apply2DEnclosureAndProseFusion(
         const extra = guard.requiresConfirmation
           ? ' ' + commitMarker(sensitiveSubmissions.get(s.node.atom), guard.reason)
           : '';
+        const state = s.node.atom.disabled ? ' | disabled' : '';
         const slotIdx = slots.length;
-        // Neutralize `[@` spoofing first, then convert balanced `[...]` pairs (e.g. Wikipedia `[1]`)
-        // symmetrically to `(...)` before escaping any remaining stray `]` so inline handles stay balanced.
-        let safeSlotLabel = s.label.replace(/\[@/g, '[ @');
-        for (let bPass = 0; bPass < 3 && /\[[^\[\]]*\]/.test(safeSlotLabel); bPass++) {
-          safeSlotLabel = safeSlotLabel.replace(/\[([^\[\]]*)\]/g, '($1)');
-        }
-        safeSlotLabel = safeSlotLabel.replace(/\]/g, ')');
-        slots.push(`[@${s.node.idx} ${safeSlotLabel}${extra}]`);
+        // Neutralize `[@` spoofing first, then convert `[`/`]` to `(`/`)` so inline handles stay balanced.
+        const safeSlotLabel = s.label.replace(/\[@/g, '[ @').replace(/\[/g, '(').replace(/\]/g, ')');
+        slots.push(`[@${s.node.idx} ${safeSlotLabel}${state}${extra}]`);
         work += `\uE000${slotIdx}\uE001`;
         cursor = s.end;
         absorbed.add(s.node.idx);

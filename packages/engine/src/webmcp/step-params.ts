@@ -2,6 +2,7 @@
  * Declarative `.webmcp` v1 parameterization (`{{input.*}}` / `{{secret:*}}`) and extract synthesis.
  */
 
+import { redactSensitiveUrl } from '@cyclade/cdp-core';
 import { foldLabel as foldCmp } from '../labels';
 import { isMainContentRegion, matchesRegionName } from '../shared/regions';
 import { matchesExtractRoleGroup } from './anchor-learn';
@@ -178,6 +179,27 @@ export function parameterizeUrlTemplate(
   }
   if (!changed) return rawUrl;
   return `${u.origin}${u.pathname}?${qsParts.join('&')}${u.hash}`;
+}
+
+/**
+ * A compiled skill is a file that people share. Drop the parameters of an address that hold a secret of the
+ * recording (`?access_token=…`): they expire, and the replay has its own session.
+ */
+export function dropUrlSecrets(url: string, warnings: string[]): string {
+  const [, base, query = '', hash = ''] = /^([^?#]*)(?:\?([^#]*))?(#.*)?$/s.exec(url) ?? [];
+  if (base === undefined) return url;
+  const hidden = (part: string): boolean => part !== '' && !part.includes('{{') && redactSensitiveUrl(part).includes('[REDACTED');
+  const kept = query.split('&').filter((pair) => !hidden(`/?${pair}`));
+  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i.exec(base)?.[0] ?? '';
+  const host = origin.replace(/\/\/[^@]*@/, '//');
+  const path = base.slice(origin.length);
+  const cleanPath = hidden(path) ? redactSensitiveUrl(path) : path;
+  const cleanHash = hidden(`/${hash}`) ? '' : hash;
+  const clean = `${host}${cleanPath}${kept.join('&') ? `?${kept.join('&')}` : ''}${cleanHash}`;
+  if (clean === url || clean === url.replace(/\?(?=#|$)/, '')) return url;
+  const warning = 'An address of the recording held a secret (token, password or key). It was left out of the skill: the replay needs a page that opens without it.';
+  if (!warnings.includes(warning)) warnings.push(warning);
+  return clean;
 }
 
 export function collectReferencedInputKeys(node: unknown, out = new Set<string>()): Set<string> {

@@ -250,6 +250,8 @@ npx -y @cyclade/mcp mcp --http-safe-methods                       # Restrict int
 npx -y @cyclade/mcp mcp --review-actions ./reviews.json           # Add origin-scoped host confirmation labels
 npx -y @cyclade/mcp mcp --allow-commit-localhost                  # Allow commits on loopback dev apps only
 npx -y @cyclade/mcp mcp --allow-private-origins "https://erp.corp.local,10.20.0.0/16" --ignore-https-errors
+npx -y @cyclade/mcp mcp --allow-invisible-ocr                     # Read the unseen text layer of scanned PDFs (unverified)
+npx -y @cyclade/mcp mcp --show-unverified-icon-names              # Print hidden names of textless icons (unverified)
 npx -y @cyclade/mcp mcp --trusted-webmcp-keys ./team-keys/        # Enforce Ed25519 signatures on .webmcp & overlays
 
 # Declarative .webmcp skills & flows (0 LLM tokens)
@@ -480,7 +482,7 @@ See [CONTRIBUTING.md](https://github.com/Cyclade-ai/cyclade/blob/main/CONTRIBUTI
 
 Special thanks to everyone who reported issues, diagnosed root causes, and contributed PRs for `v1.2.x`:
 
-- **Oleg Puzanov ([@puzanov](https://github.com/puzanov))** — Cyrillic & `RUB`/`₽` Commit Gate stake detection ([PR #8](https://github.com/Cyclade-ai/cyclade/pull/8)), `<label>` text preservation ([PR #9](https://github.com/Cyclade-ai/cyclade/pull/9)), inline-rich / multi-line HTML table row support ([PR #10](https://github.com/Cyclade-ai/cyclade/pull/10)), isolated/cancellable SSRF DNS resolvers with bounded concurrency ([PR #13](https://github.com/Cyclade-ai/cyclade/pull/13)), row-structured table column preservation in `MAIN` ([PR #14](https://github.com/Cyclade-ai/cyclade/pull/14)), untruncated LOI 2 inline link splicing ([PR #15](https://github.com/Cyclade-ai/cyclade/pull/15)), and Anti-IPI-guarded inline-rich `<li>` prose preservation ([PR #16](https://github.com/Cyclade-ai/cyclade/pull/16)).
+- **Oleg Puzanov ([@puzanov](https://github.com/puzanov))** — Cyrillic & `RUB`/`₽` Commit Gate stake detection ([PR #8](https://github.com/Cyclade-ai/cyclade/pull/8)), `<label>` text preservation ([PR #9](https://github.com/Cyclade-ai/cyclade/pull/9)), inline-rich / multi-line HTML table row support ([PR #10](https://github.com/Cyclade-ai/cyclade/pull/10)), isolated/cancellable SSRF DNS resolvers with bounded concurrency ([PR #13](https://github.com/Cyclade-ai/cyclade/pull/13)), row-structured table column preservation in `MAIN` ([PR #14](https://github.com/Cyclade-ai/cyclade/pull/14)), untruncated LOI 2 inline link splicing ([PR #15](https://github.com/Cyclade-ai/cyclade/pull/15)), Anti-IPI-guarded inline-rich `<li>` prose preservation ([PR #16](https://github.com/Cyclade-ai/cyclade/pull/16)), client-side JS redirect survival during empty-view hydration ([PR #17](https://github.com/Cyclade-ai/cyclade/pull/17)), and multi-link prose `<li>` preservation, balanced citation handles & Commit-Gate-safe linked card image deduplication ([PR #18](https://github.com/Cyclade-ai/cyclade/pull/18)).
 - **[@jameswagar](https://github.com/jameswagar)** — concurrent DNS lookup burst root-cause analysis and `LOGIN_WALL` gating report ([Issue #7](https://github.com/Cyclade-ai/cyclade/issues/7)).
 
 ---

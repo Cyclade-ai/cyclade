@@ -665,7 +665,7 @@ describe('Cyclade Native PDF Engine — Anti-IPI, Parsing, Layout & Tables', () 
       assert.match(md, /LEGIT_WHITE_ON_DARK_IMG/);
       assert.match(md, /LEGIT_NEG_A\s*LEGIT_NEG_B/);
       assert.match(md, /LEGIT_SOLID_STROKE/);
-      assert.match(md, /customer_ref \[Tx\] = "ORD-42"/);
+      assert.match(md, /\[Tx\] = "ORD-42"/);
       for (const leak of [
         'INJ_1X1_DOT',
         'INJ_WHITE_SCALED_IMG',

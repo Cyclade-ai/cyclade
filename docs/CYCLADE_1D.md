@@ -347,6 +347,7 @@ Every `@id` (`@0`, `@14`, `@22`) is the index of that node in the **current** `C
 | `[@7 icon:~search]` | A visual suggestion for a textless button, supported by multiple checks. | Verify context or a tooltip first. |
 | `[@3 icon:~chevron-down \| ⚡COMMIT]` | The pixels form a down chevron. The drawing alone does not establish a page turn or any other action. | Verify the surrounding controls and ask the host to review the action. Check the resulting page number. |
 | `[@7 icon:?]` | No supported name. | Find independent evidence before using a handle. |
+| `[@7 icon:? unverified:"Instagram"]` | Host option only: a hidden name that nobody sees on the page. | Treat it as a hint from the site, never as proof. |
 
 ### Choosing one option
 
@@ -367,6 +368,12 @@ The engine can batch a second classification of contrast-inverted crops. This co
 - A blank or faint measured interior prevents a suggestion. Custom artwork, busy backgrounds, cropping and visually similar symbols can still produce omissions or wrong guesses.
 
 On a small graphic button, an unpainted direct name such as `aria-label` can differ from what the user sees. With the pixel audit enabled, Cyclade discards that name and checks the glyph separately. An opaque, contrasting icon can retain its handle. Transparent or clipped controls may be omitted. This visual check does not evaluate accessibility. Keep accessible names and test them separately.
+
+Text that a stylesheet adds with `::before` or `::after` is read like any other painted text ("Full price: 12,50 €"). Text that is clipped or hidden stays out.
+
+A handle belongs to the row it was shown on. If the page puts another item in that row, the handle becomes stale and the action is refused: call `observe()` again. Two rows that show the same name, or a name that differs only by its case, cannot be told apart this way.
+
+A host can start the MCP server with `--show-unverified-icon-names` (SDK: `showUnverifiedIconNames: true`). A textless icon then also prints its hidden name, limited to three words: `[@7 icon:? unverified:"Instagram"]`. The name is not on screen and the site can write anything there. Never treat it as proof of what the button does. `find` and `click` do not search this name: use the `@7` handle.
 
 Visible matches take priority. Concept lookup requires a single supported candidate. A short translated query also has to agree with the text prototype and the visual ranking. When the original image has no clear winner, the engine can check the second embedding against competitors from both readings. A clear contradictory winner blocks the match.
 

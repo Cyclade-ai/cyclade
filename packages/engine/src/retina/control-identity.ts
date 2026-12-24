@@ -111,6 +111,12 @@ export const ariaLabelAttrs = atomFieldView('ariaLabelAttr');
 export const rawHrefAttrs = atomFieldView('rawHrefAttr');
 export const rawHrefHashes = atomFieldView('rawHrefHash');
 export const rawTextHashes = atomFieldView('rawTextHash');
+export const rowContexts = atomFieldView('rowContext');
+export const manualLinks = atomFlagView('manualLink');
+export const inlineInLink = atomFlagView('inlineInLink');
+export const domTexts = atomFieldView('domText');
+export const cssWords = atomFieldView('cssWords');
+export const fieldLabels = atomFieldView('fieldLabel');
 
 /**
  * Opaque SHA-256 identity fingerprint over internal handle-binding attributes (`rawHref`,
@@ -125,9 +131,11 @@ export function atomHandleIdentityFingerprint(atom: AtomeVisuel | undefined | nu
   const al = ariaLabelAttrs.get(atom) ?? '';
   const fa = formActionAttrs.get(atom) ?? '';
   const rth = rawTextHashes.get(atom) ?? '';
-  if (!rh && !rhh && !al && !fa && !rth) return '';
+  // Raw row text: a control recycled for another record needs a new handle.
+  const row = rowContexts.get(atom)?.identity.join('\n') ?? '';
+  if (!rh && !rhh && !al && !fa && !rth && !row) return '';
   return createHash('sha256')
-    .update(`${rh}\0${rhh}\0${al}\0${fa}\0${rth}`)
+    .update(`${rh}\0${rhh}\0${al}\0${fa}\0${rth}\0${row}`)
     .digest('hex')
     .slice(0, 32);
 }

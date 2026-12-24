@@ -14,6 +14,10 @@ export interface IconShape {
 // Neither pixels nor coordinates survive the lifetime of the capture here.
 export const iconShapes = new WeakMap<Float32Array, (IconShape | null | undefined)[]>();
 
+// Unnamed controls painted as a bin. Evidence for the Commit Gate only: it can
+// add a review, never supply a name, a handle or an exemption.
+export const binOutlines = new WeakSet<AtomeVisuel>();
+
 // Outline references in a 10-unit square. Each stroke is [x0, y0, x1, y1, ...].
 // No SVG attributes, asset IDs or page strings are inputs to the matcher.
 const circle = (x: number, y: number, r: number, a = 0, b = 2 * Math.PI) =>
@@ -244,6 +248,8 @@ export function iconForeground(
   w: number,
   h: number,
   dpr = 1,
+  minInk = 0.25,
+  minPeak = 60,
 ): number[] | null | undefined {
   const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   const sprite = isolatedSprites.has(atom);
@@ -299,12 +305,12 @@ export function iconForeground(
   }
   let peak = 0;
   for (let i = 0; i < 256; i++) if (hist[i] > 0) peak = Math.max(peak, Math.abs(i - bg));
-  if (peak < 60) return null;
+  if (peak < minPeak) return null;
   const pts: number[] = [];
   for (let j = pad; j < h - pad; j++)
     for (let i = pad; i < w - pad; i++) {
       const contrast = Math.abs(luma[j * w + i] - bg) / peak;
-      if (contrast < 0.25) continue;
+      if (contrast < minInk) continue;
       pts.push(i, j, contrast);
     }
   return pts.length < 42 ? null : pts;
@@ -340,6 +346,140 @@ function crossedStrokes(pts: number[], dpr = 1): boolean {
     if (Math.abs(x - d) <= tol - 1) backward |= 1 << by;
   }
   return forward === (1 << bins) - 1 && backward === forward;
+}
+
+const LID_OVERHANG = 1.05;
+
+// Filled documents, clipboards and padlocks blur into the same silhouette as a
+// filled bin. Only a bin has a lid that overhangs the sides of its body.
+function hasOverhangingLid(pts: number[]): boolean {
+  // Coverage of the two edge pixels gives a width finer than one pixel. A lid
+  // overhangs by less than that on a 14 px icon.
+  const rows = new Map<number, { l: number; r: number; lc: number; rc: number }>();
+  let top = Infinity, bottom = -Infinity;
+  for (let k = 0; k < pts.length; k += 3) {
+    const x = pts[k], y = pts[k + 1], c = Math.min(1, pts[k + 2]);
+    const row = rows.get(y);
+    if (!row) rows.set(y, { l: x, r: x, lc: c, rc: c });
+    else {
+      if (x < row.l) [row.l, row.lc] = [x, c];
+      if (x > row.r) [row.r, row.rc] = [x, c];
+    }
+    if (c < 0.4) continue;
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+  const height = bottom - top + 1;
+  const width = (from: number, to: number) => {
+    let max = 0;
+    for (const [y, { l, r, lc, rc }] of rows) {
+      const at = (y - top) / height;
+      if (at >= from && at < to && r > l) max = Math.max(max, r - l - 1 + lc + rc);
+    }
+    return max;
+  };
+  const body = width(0.5, 0.85);
+  return body > 0 && width(0, 0.38) >= body * LID_OVERHANG;
+}
+
+function isBin(pts: number[], candidates: ReturnType<typeof buildTemplates>): boolean {
+  const shape = matchShape(pts, candidates);
+  return shape.concept === 'delete' && shape.score >= 0.85 && hasOverhangingLid(pts);
+}
+
+/**
+ * The box alone on an endless surface of its own colour. A tight red button has
+ * no room for a crop of its own, and the page around it is another background.
+ */
+function onOwnSurface(img: DecodedRgbImage, x: number, y: number, w: number, h: number, margin: number): DecodedRgbImage {
+  const width = w + 2 * margin;
+  const height = h + 2 * margin;
+  const rgb = new Uint8Array(width * height * 3);
+  const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
+  for (let j = 0; j < height; j++)
+    for (let i = 0; i < width; i++) {
+      const from = ((y + clamp(j - margin, h - 1)) * img.width + x + clamp(i - margin, w - 1)) * 3;
+      const to = (j * width + i) * 3;
+      rgb[to] = img.rgb[from];
+      rgb[to + 1] = img.rgb[from + 1];
+      rgb[to + 2] = img.rgb[from + 2];
+    }
+  return { width, height, rgb };
+}
+
+/**
+ * Independent of the neural votes: they often read a real bin as another icon
+ * and would silence the outline. Calibrated on the bins of eight public icon
+ * sets against 300 other glyphs from the same sets.
+ */
+export function looksLikeBin(
+  img: DecodedRgbImage,
+  atom: AtomeVisuel,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  dpr = 1,
+): boolean {
+  templates ??= buildTemplates();
+  // A drawing set as a CSS background is painted like any other. The checks on its pixels are the same.
+  if (atom.hasBgImage && !isolatedSprites.has(atom)) atom = { ...atom, hasBgImage: false };
+  // Many icon buttons have no padding. Reading the box alone would then clip
+  // the lid, so retry with a few pixels of the surrounding page. Neighbouring
+  // ink can only break the match.
+  const crops = [0, 3, 6, 10].map((margin) => {
+    const m = Math.round(margin * dpr);
+    return [x - m, y - m, w + 2 * m, h + 2 * m];
+  });
+  // An inline link is one text line high. Its icon stands on the baseline and
+  // sticks out above, with words of the same sentence right beside it.
+  if (atom.isNativeLink && h < w) {
+    // The detector ignores an outer rim of 10 %. Keep the whole icon inside it.
+    const rim = Math.ceil(w * 0.1) + Math.round(dpr);
+    const tall = w + Math.round(4 * dpr) + rim;
+    crops.push([x - rim, y + h - tall, w + 2 * rim, tall]);
+  }
+  for (const [index, crop] of crops.entries()) {
+    const pts = iconForeground(img, atom, crop[0], crop[1], crop[2], crop[3], dpr, 0.2, 36);
+    if (!pts) continue;
+    if (isBin(pts, templates)) return true;
+    // A round button can have a visible ring. Keep only what it surrounds.
+    if (index || Math.abs(w - h) > 2) continue;
+    const radius2 = (Math.min(w, h) * 0.41) ** 2;
+    const inside: number[] = [];
+    for (let k = 0; k < pts.length; k += 3) {
+      if ((pts[k] + 0.5 - w / 2) ** 2 + (pts[k + 1] + 0.5 - h / 2) ** 2 < radius2)
+        inside.push(pts[k], pts[k + 1], pts[k + 2]);
+    }
+    if (inside.length >= 42 && inside.length < pts.length && isBin(inside, templates)) return true;
+  }
+  if (x < 0 || y < 0 || x + w > img.width || y + h > img.height || w < 8 * dpr || h < 8 * dpr || Math.max(w, h) > 40 * dpr) return false;
+  const margin = Math.round(5 * dpr);
+  const own = onOwnSurface(img, x, y, w, h, margin);
+  const pts = iconForeground(own, atom, 0, 0, own.width, own.height, dpr, 0.2, 36);
+  return !!pts && isBin(pts, templates);
+}
+
+/**
+ * A transparent button whose caption is too small to be attested ("MENU" under three bars). It keeps a handle
+ * without a name when a drawing in its own text colour is painted on a plain surface.
+ */
+export function hasOwnInk(img: DecodedRgbImage, atom: AtomeVisuel, x: number, y: number, w: number, h: number, dpr: number): boolean {
+  const { fgRaw, bg, contrast } = atom.optique;
+  if ((atom.tag !== 'BUTTON' && !atom.isNativeLink && atom.roleAttr !== 'button') || !fgRaw || fgRaw[3] < 0.95 || contrast < 4.5) return false;
+  const left = Math.round(x), top = Math.round(y);
+  const pts = iconForeground(img, atom, left, top, Math.round(w), Math.round(h), dpr);
+  if (!pts) return false;
+  // A stroke of 1 px between two rows is painted as a mix of the text colour and the surface.
+  const axis = [0, 1, 2].map((c) => fgRaw[c] - bg[c]);
+  const length2 = axis.reduce((sum, v) => sum + v * v, 0);
+  let own = 0;
+  for (let k = 0; k < pts.length; k += 3) {
+    const p = ((pts[k + 1] + top) * img.width + pts[k] + left) * 3;
+    const t = axis.reduce((sum, v, c) => sum + (img.rgb[p + c] - bg[c]) * v, 0) / length2;
+    if (t >= 0.2 && t <= 1.1 && axis.every((v, c) => Math.abs(img.rgb[p + c] - bg[c] - t * v) <= 32)) own++;
+  }
+  return own >= 12 * dpr && own >= pts.length / 3 * 0.6;
 }
 
 export function supportedShape(shape: IconShape): boolean {

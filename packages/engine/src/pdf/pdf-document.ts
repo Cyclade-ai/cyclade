@@ -10,6 +10,9 @@
  *   - Password-protected, corrupted, and oversized PDFs fail cleanly into typed `PdfLoadErrorKind`.
  */
 
+import { contrastRatio } from '../retina/physics/css-optics';
+import { paintedIn, readerOf, readsAs } from './pdf-seen';
+import type { AuditedPdfRun } from './pdf-anti-ipi';
 import { sanitizePerceptualText } from '../retina/physics-types';
 import {
   auditPdfPageOperatorList,
@@ -44,7 +47,7 @@ interface PdfJsViewport {
 
 interface PdfJsObjStore {
   has?(id: string): boolean;
-  get?(id: string): unknown;
+  get?(id: string, callback?: (data: unknown) => void): unknown;
 }
 
 interface PdfJsPageProxy {
@@ -68,6 +71,7 @@ interface PdfJsDocumentProxy {
   getOutline(): Promise<Array<Record<string, unknown>> | null>;
   getDestination(id: string): Promise<unknown[] | null>;
   getPageIndex(ref: unknown): Promise<number>;
+  getOptionalContentConfig?(params?: { intent?: string }): Promise<{ isVisible(group: unknown): boolean }>;
 }
 
 interface PdfJsLoadingTask {
@@ -137,6 +141,46 @@ export class PdfOpenError extends Error {
   }
 }
 
+const MAX_PDF_FIELDS = 100;
+const IMAGE_WAIT_MS = 2_500;
+
+/** PDF.js sends decoded pictures after the operator list. Without their pixels, a covered text cannot be judged. */
+async function imagesReady(
+  page: PdfJsPageProxy,
+  opList: { fnArray: ArrayLike<number>; argsArray: ArrayLike<unknown> },
+  OPS: PdfOpsTable,
+): Promise<void> {
+  const ids = new Set<string>();
+  const imageOps = new Set([
+    OPS.paintImageXObject, OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObject, OPS.paintImageMaskXObjectRepeat,
+  ]);
+  const add = (ref: unknown): void => {
+    const id = typeof ref === 'string' ? ref : (ref as { data?: unknown } | null)?.data;
+    if (typeof id === 'string') ids.add(id);
+  };
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const args = opList.argsArray[i];
+    if (!Array.isArray(args)) continue;
+    if (imageOps.has(opList.fnArray[i])) add(args[0]);
+    else if (opList.fnArray[i] === OPS.paintImageMaskXObjectGroup && Array.isArray(args[0])) args[0].forEach(add);
+  }
+  const waits = [...ids].map((id) => {
+    const store = id.startsWith('g_') ? page.commonObjs : page.objs;
+    if (!store?.get || store.has?.(id)) return null;
+    return new Promise<void>((resolve) => {
+      try {
+        store.get!(id, () => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }).filter((wait) => wait !== null);
+  if (!waits.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(waits), new Promise((resolve) => { timer = setTimeout(resolve, IMAGE_WAIT_MS); })]);
+  clearTimeout(timer);
+}
+
 function sanitizeSafePdfUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -176,27 +220,83 @@ function isVisiblePdfAnnotation(
   return true;
 }
 
+/** Whether a viewer that draws the field itself gives a text that can be read on a white page. */
+function drawsDarkText(a: Record<string, unknown>): boolean {
+  const look = a.defaultAppearanceData as { fontColor?: ArrayLike<number>; fontSize?: number } | undefined;
+  const c = look?.fontColor;
+  const size = Number(look?.fontSize) || 0;
+  return (size === 0 || size >= 4) && (!c || contrastRatio([c[0], c[1], c[2], 1], [255, 255, 255, 1]) >= 1.5);
+}
+
 function extractPageAnnotations(
   annots: Array<Record<string, unknown>>,
   items: PdfPositionedItem[],
   convertToViewportPoint: (x: number, y: number) => [number, number],
   viewportW: number,
   viewportH: number,
-): { links: PdfLink[]; fields: PdfFormField[] } {
+  runs: readonly AuditedPdfRun[],
+  isLayerVisible: (group: unknown) => boolean,
+): { links: PdfLink[]; fields: PdfFormField[]; moreFields: number } {
   const links: PdfLink[] = [];
   const seenUrls = new Set<string>();
   const fields: PdfFormField[] = [];
   const seenFields = new Set<string>();
+  let moreFields = 0;
+  // Several fields can share one tooltip ("Applicant information").
+  const isRead = readerOf(items.map((it) => it.str));
+  const labels = new Map<unknown, string>();
+  const labelOf = (a: Record<string, unknown>): string => {
+    const known = labels.get(a);
+    if (known !== undefined) return known;
+    const label = [a.alternativeText, a.fieldName]
+      .map((name) => sanitizePerceptualText(typeof name === 'string' ? name : '').clean.replace(/\s+/g, ' ').trim().slice(0, 80))
+      .find((name) => name && isRead(name)) ?? '';
+    labels.set(a, label);
+    return label;
+  };
+  const uses = new Map<string, Set<string>>();
+  for (const a of annots) {
+    if (a?.subtype !== 'Widget') continue;
+    const names = uses.get(labelOf(a)) ?? new Set<string>();
+    uses.set(labelOf(a), names.add(String(a.fieldName || a.id)));
+  }
+  const shared = new Map<string, number>();
+  /** The words printed next to a field: on its left, just above, or on the right of a box to tick. */
+  const captionOf = (a: Record<string, unknown>): string => {
+    const r = (a.rect as unknown[]).slice(0, 4).map(Number);
+    const p = [convertToViewportPoint(r[0], r[1]), convertToViewportPoint(r[2], r[3])];
+    const [x0, x1] = [Math.min(p[0][0], p[1][0]), Math.max(p[0][0], p[1][0])];
+    const [y0, y1] = [Math.min(p[0][1], p[1][1]), Math.max(p[0][1], p[1][1])];
+    const ticked = Boolean(a.checkBox || a.radioButton);
+    let best: PdfPositionedItem | undefined;
+    let score = 120;
+    for (const it of items) {
+      const mid = it.y + it.h / 2;
+      const beside = mid >= y0 - 2 && mid <= y1 + 2;
+      const left = beside && it.x + it.w <= x0 + 4 ? x0 - it.x - it.w + (ticked ? 40 : 0) : Infinity;
+      const right = beside && ticked && it.x >= x1 - 4 ? it.x - x1 : Infinity;
+      const above = it.y + it.h <= y0 + 4 && it.x < x1 && it.x + it.w > x0 && y0 - it.y - it.h < 14 ? 10 + (y0 - it.y - it.h) : Infinity;
+      const d = Math.min(left, right, above);
+      if (d < score && /\p{L}{2}/u.test(it.str)) [best, score] = [it, d];
+    }
+    if (!best) return '';
+    const line = items.filter((it) => Math.abs(it.y - best!.y) < 2 && (it === best || (it.x + it.w <= x0 + 4 && best!.x + best!.w <= x0 + 4 && x0 - it.x < 160)));
+    return normalizePdfLigatures(line.sort((m, n) => m.x - n.x).map((it) => it.str).join(' ')).replace(/\s+/g, ' ').trim().slice(0, 60);
+  };
 
   for (let i = 0; i < annots.length; i++) {
     const a = annots[i];
     if (!a || typeof a !== 'object') continue;
+    if (a.oc && !isLayerVisible(a.oc)) continue;
     const subtype = String(a.subtype || '');
 
     if (subtype === 'Link' && links.length < 30) {
       if (!isVisiblePdfAnnotation(a, convertToViewportPoint, viewportW, viewportH)) continue;
       const safeUrl = sanitizeSafePdfUrl(a.url ?? a.unsafeUrl);
       if (!safeUrl || seenUrls.has(safeUrl)) continue;
+      // A link over words that nobody can read is hidden with them.
+      const words = paintedIn(runs, a.rect);
+      if (words.any && !words.text.trim()) continue;
       seenUrls.add(safeUrl);
 
       // Resolve link label from visible Anti-IPI-approved text overlapping the link rect
@@ -224,13 +324,25 @@ function extractPageAnnotations(
         }
       }
       links.push({ label: label || safeUrl, url: safeUrl });
-    } else if (subtype === 'Widget' && fields.length < 32) {
+    } else if (subtype === 'Widget') {
       if (!isVisiblePdfAnnotation(a, convertToViewportPoint, viewportW, viewportH)) continue;
-      const rawName = String(a.alternativeText || a.fieldName || '').trim();
-      if (!rawName) continue;
-      const cleanName = sanitizePerceptualText(rawName).clean.replace(/\s+/g, ' ').trim().slice(0, 80);
-      if (!cleanName || seenFields.has(cleanName)) continue;
-      seenFields.add(cleanName);
+      const label = labelOf(a);
+      // Widgets with one field name are the same field: radio buttons, or a value repeated on the page.
+      const identity = String(a.fieldName || a.id || label);
+      if (!identity || seenFields.has(identity)) continue;
+      seenFields.add(identity);
+      if (fields.length >= MAX_PDF_FIELDS) {
+        moreFields++;
+        continue;
+      }
+      let cleanName = label || captionOf(a) || 'field without a visible name';
+      if (!label || (uses.get(label)?.size ?? 0) > 1) {
+        const caption = label ? captionOf(a) : '';
+        if (caption && caption !== label) cleanName = `${label}: ${caption}`;
+        const rank = (shared.get(cleanName) ?? 0) + 1;
+        shared.set(cleanName, rank);
+        if (rank > 1) cleanName += ` (${rank})`;
+      }
       const fieldType = sanitizePerceptualText(String(a.fieldType || 'Tx')).clean.replace(/\s+/g, '').slice(0, 24) || 'Tx';
       const isPassword = Boolean(a.password) || Boolean(a.fieldFlags && (Number(a.fieldFlags) & 8192) !== 0);
       let rawVal = '';
@@ -239,12 +351,18 @@ function extractPageAnnotations(
       } else if (a.checkBox || a.radioButton) {
         rawVal = a.fieldValue && a.fieldValue !== 'Off' ? 'checked' : 'unchecked';
       } else if (typeof a.fieldValue === 'string') {
-        rawVal = sanitizePerceptualText(a.fieldValue).clean.replace(/\s+/g, ' ').trim().slice(0, 120);
+        const value = sanitizePerceptualText(a.fieldValue).clean.replace(/\s+/g, ' ').trim();
+        const words = paintedIn(runs, a.rect);
+        // A list can store a code ("FR") and paint its name ("France").
+        if (words.any) rawVal = !words.text.trim() ? '' : readsAs(words.text, value) ? value : sanitizePerceptualText(words.text).clean.replace(/\s+/g, ' ').trim();
+        // Without an appearance, the viewer draws the value itself, with the colour of the field.
+        else if (value) rawVal = !a.hasAppearance && drawsDarkText(a) ? value : '[filled, not painted on the page]';
+        rawVal = rawVal.slice(0, 120);
       }
       fields.push({ name: cleanName, fieldType, value: rawVal });
     }
   }
-  return { links, fields };
+  return { links, fields, moreFields };
 }
 
 /**
@@ -302,13 +420,16 @@ export async function openPdfDocument(
     if (timer) clearTimeout(timer);
   }
 
-  let title: string | null = null;
+  // The layers that a viewer shows when it opens the file.
+  const layers = await doc.getOptionalContentConfig?.({ intent: 'display' }).catch(() => null);
+
+  let rawDocTitle = '';
   try {
     const meta = await doc.getMetadata();
     const rawTitle = meta?.info?.Title;
     if (typeof rawTitle === 'string' && rawTitle.trim()) {
       const clean = normalizePdfLigatures(sanitizePerceptualText(rawTitle).clean).replace(/\s+/g, ' ').trim();
-      if (clean) title = clean.slice(0, 140);
+      rawDocTitle = clean.slice(0, 140);
     }
   } catch {
     /* optional metadata */
@@ -324,6 +445,8 @@ export async function openPdfDocument(
   const pageLocks = new Map<number, Promise<void>>();
   let outlineCache: PdfOutlineItem[] | null = null;
   let outlineInFlight: Promise<PdfOutlineItem[]> | null = null;
+  let bookmarks: Promise<PdfOutlineItem[]> | null = null;
+  let previewCache: { items: PdfOutlineItem[]; total: number } | null = null;
   let closed = false;
 
   const runWithPageLock = async <T>(pageNum: number, fn: () => Promise<T>): Promise<T> => {
@@ -369,11 +492,13 @@ export async function openPdfDocument(
       try {
         const vp = page.getViewport({ scale: 1 });
         const [tc, opList, annots] = await Promise.race([
-          Promise.all([
-            page.getTextContent({ includeMarkedContent: false }),
-            page.getOperatorList(),
-            page.getAnnotations().catch(() => [] as Array<Record<string, unknown>>),
-          ]),
+          // One after the other: PDF.js reads the appearance of a field from one shared stream, and two readers at the
+          // same time leave it empty for one of them.
+          (async () => {
+            const ops = await page.getOperatorList();
+            const notes = await page.getAnnotations().catch(() => [] as Array<Record<string, unknown>>);
+            return [await page.getTextContent({ includeMarkedContent: false }), ops, notes] as const;
+          })(),
           new Promise<never>((_resolve, reject) => {
             pageTimer = setTimeout(
               () => reject(new Error(`Timed out reading PDF page ${pageNum}`)),
@@ -394,7 +519,11 @@ export async function openPdfDocument(
           }
           return undefined;
         };
-        const audit = auditPdfPageOperatorList(opList, pdfjs.OPS, viewBox, resolveObj);
+        await imagesReady(page, opList, pdfjs.OPS);
+        const audit = auditPdfPageOperatorList(opList, pdfjs.OPS, viewBox, resolveObj, {
+          isLayerVisible: (group) => layers?.isVisible(group) ?? true,
+          highlightIds: new Set(annots.filter((a) => a.subtype === 'Highlight').map((a) => String(a.id))),
+        });
         const { items, stats } = filterAndNormalizePdfItems(
           tc.items,
           tc.styles,
@@ -404,14 +533,17 @@ export async function openPdfDocument(
           vp.height,
           { allowInvisibleOcr: allowOcr },
         );
-        const { links, fields } = extractPageAnnotations(
+        const { links, fields, moreFields } = extractPageAnnotations(
           annots,
           items,
           (x, y) => vp.convertToViewportPoint(x, y),
           vp.width,
           vp.height,
+          audit.runs,
+          (group) => layers?.isVisible(group) ?? true,
         );
         const layout = reconstructPdfLayout(items, vp.width, vp.height, pageNum, stats, links, fields);
+        if (moreFields) layout.moreFields = moreFields;
         if (layoutCache.size >= MAX_LAYOUT_CACHE_ENTRIES) {
           const oldestKey = layoutCache.keys().next().value;
           if (oldestKey !== undefined) layoutCache.delete(oldestKey);
@@ -454,39 +586,65 @@ export async function openPdfDocument(
     return null;
   };
 
+  /** The bookmarks as the file gives them: their words are not checked yet. */
+  const readBookmarks = async (): Promise<PdfOutlineItem[]> => {
+    const items: PdfOutlineItem[] = [];
+    const walk = async (entries: Array<Record<string, unknown>>, level: number): Promise<void> => {
+      for (const entry of entries) {
+        if (items.length >= 80) return;
+        const rawTitle = typeof entry.title === 'string' ? entry.title : '';
+        const clean = normalizePdfLigatures(sanitizePerceptualText(rawTitle).clean).replace(/\s+/g, ' ').trim();
+        if (clean) items.push({ title: clean.slice(0, 2000), page: await resolveDestPage(entry.dest), level });
+        if (Array.isArray(entry.items) && entry.items.length > 0 && level < 3) {
+          await walk(entry.items as Array<Record<string, unknown>>, level + 1);
+        }
+      }
+    };
+    try {
+      const raw = await doc.getOutline();
+      if (Array.isArray(raw)) await walk(raw, 1);
+    } catch {
+      /* no usable bookmarks */
+    }
+    return items;
+  };
+
+  /** Cut after the check: half a word is on no page. */
+  const short = (item: PdfOutlineItem): PdfOutlineItem => ({ ...item, title: item.title.slice(0, 120).trimEnd() });
+
+  /** A bookmark is shown when its words are printed on the page it opens. */
+  const isPrinted = async (item: PdfOutlineItem): Promise<boolean> => {
+    if (item.page === null) return false;
+    const lay = await getPageLayout(item.page).catch(() => null);
+    return Boolean(lay && readerOf(lay.blocks.map((b) => b.text))(item.title));
+  };
+
+  const getOutlinePreview = async (): Promise<{ items: PdfOutlineItem[]; total: number }> => {
+    if (previewCache) return previewCache;
+    const all = await (bookmarks ??= readBookmarks());
+    if (!all.length) {
+      const items = await getOutline();
+      return { items, total: items.length };
+    }
+    const items: PdfOutlineItem[] = [];
+    for (const item of all.slice(0, 10)) if (items.length < 6 && (await isPrinted(item))) items.push(short(item));
+    previewCache = { items, total: all.length };
+    return previewCache;
+  };
+
   const getOutline = async (capPages = MAX_PDF_OUTLINE_FALLBACK_PAGES): Promise<PdfOutlineItem[]> => {
     if (closed) return [];
     if (outlineCache) return outlineCache;
     if (outlineInFlight) return outlineInFlight;
 
     const work = (async (): Promise<PdfOutlineItem[]> => {
-      // 1. Prefer native PDF bookmarks (`doc.getOutline()`) — zero page parsing cost even on 500-page PDFs!
-      try {
-        const rawOutline = await doc.getOutline();
-        if (Array.isArray(rawOutline) && rawOutline.length > 0) {
-          const items: PdfOutlineItem[] = [];
-          const walk = async (entries: Array<Record<string, unknown>>, level: number): Promise<void> => {
-            for (const entry of entries) {
-              if (items.length >= 80) return;
-              const rawTitle = typeof entry.title === 'string' ? entry.title : '';
-              const clean = normalizePdfLigatures(sanitizePerceptualText(rawTitle).clean).replace(/\s+/g, ' ').trim();
-              if (clean) {
-                const pg = await resolveDestPage(entry.dest);
-                items.push({ title: clean.slice(0, 120), page: pg, level });
-              }
-              if (Array.isArray(entry.items) && entry.items.length > 0 && level < 3) {
-                await walk(entry.items as Array<Record<string, unknown>>, level + 1);
-              }
-            }
-          };
-          await walk(rawOutline, 1);
-          if (items.length > 0) {
-            outlineCache = items;
-            return items;
-          }
-        }
-      } catch {
-        /* fall back to heading synthesis */
+      // 1. Prefer the bookmarks of the file, when their words are on the page.
+      const all = await (bookmarks ??= readBookmarks());
+      const printed: PdfOutlineItem[] = [];
+      for (const item of all) if (await isPrinted(item)) printed.push(short(item));
+      if (printed.length > 0) {
+        outlineCache = printed;
+        return printed;
       }
 
       // 2. Fallback: synthesize outline from reconstructed headings on the first `capPages` pages
@@ -541,6 +699,12 @@ export async function openPdfDocument(
     return hits;
   };
 
+  let title: string | null = null;
+  if (rawDocTitle) {
+    const first = await getPageLayout(1).catch(() => null);
+    if (first && readerOf(first.blocks.map((b) => b.text))(rawDocTitle)) title = rawDocTitle;
+  }
+
   const openDoc: OpenPdfDocument = {
     url,
     embedded: Boolean(opts.embedded),
@@ -550,6 +714,7 @@ export async function openPdfDocument(
     activePage: initialActivePage,
     getPageLayout,
     getOutline,
+    getOutlinePreview,
     search,
     async close(): Promise<void> {
       if (closed) return;

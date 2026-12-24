@@ -47,7 +47,7 @@ Live Browser (Chromium over WebSocket CDP — Light DOM, open/closed Shadow DOM,
      `upload`) with causal & async-fetch settling (including React range sliders, exit-animation
      settling on overlays, SPA history `back()`, and empty-view hydration guards).
    • Enforces the host-only Hardware Commit Gate on irreversible payments (prefix & postfix
-     currencies), donations, orders, deletions (incl. textless delete SVGs on sensitive contexts),
+     currencies), donations, orders, deletions (incl. unnamed trash icons, recognized by outline),
      and W3C `consequentialHint`/`destructiveHint` native tools — with fail-closed 7-condition
      precision for benign date/filter pickers.
    │

@@ -215,6 +215,8 @@ export interface AtomeVisuel {
   isImgLinkOnly?: boolean;
   /** Bloc de prose éditoriale (`<p>`, `<blockquote>`, `<figcaption>`, `<li>` de contenu — même riche en liens). */
   isProseBlock?: boolean;
+  /** Le nœud porte lui-même des mots, pas seulement ses blocs et ses contrôles enfants. */
+  ownWords?: boolean;
   /** `backendId` du bloc de prose englobant (pour lier `INLINE_LINK` ↔ `PROSE_BLOCK`). */
   proseParentBid?: number;
   /** Ratio `texte.length / parentBlockText.length ∈ [0..1]` (signal zéro-ARIA de lien inline). */

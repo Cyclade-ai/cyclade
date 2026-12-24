@@ -604,7 +604,8 @@ export function isStrictBenignGeoLookup(ctx: CommitEvalContext): boolean {
     if (
       na.isNativeSelect ||
       na.tag === 'TEXTAREA' ||
-      na.isEditable ||
+      // Every text input is editable. Reject only rich text areas.
+      (na.isEditable && !na.isNativeInput) ||
       /^(?:password|email|tel|url|file)$/i.test(na.inputType || '')
     ) {
       return false;

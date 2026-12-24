@@ -98,7 +98,8 @@ export function projectWorldTo1D(
         .slice(0, 6)
         .map((o) => `${cleanInline(o.title, 40, opts.taintedValues)}${o.page !== null ? ` (p.${o.page})` : ''}`)
         .join(' · ');
-      const extra = pdf.outline.length > 6 ? ` (+${pdf.outline.length - 6} more)` : '';
+      const left = (pdf.outlineTotal ?? pdf.outline.length) - Math.min(6, pdf.outline.length);
+      const extra = left > 0 ? ` (+${left} more)` : '';
       headerLines.push(`# outline: ${preview}${extra}`);
     }
     const headerBlock = redactTaintedText(headerLines.join('\n'), opts.taintedValues);
@@ -262,6 +263,8 @@ export function projectWorldTo1D(
         if (!inViewSet.has(li) || !lNode || sectionHeadIds.has(li)) continue;
         if (lNode.interactive && lNode.atom.tag !== 'LABEL') continue;
         if (/^H[1-6]$/.test(lNode.atom.tag)) continue;
+        // The header of a column names the field and still heads its column.
+        if (lNode.atom.tag === 'TH' || lNode.atom.tableCell?.columnHeader) continue;
         const lTxt = lNode.atom.texte.trim();
         const lNorm = normCmp(lTxt);
         if (isFormControl(lNode)) {

@@ -8,6 +8,7 @@ import type { PagePdfManager } from '../pdf/pdf-cdp-fetch';
 import type { ObserveOptions, PageActionOutcome } from './types';
 
 export interface FindInPageHost {
+  readonly opts?: { allowInvisibleOcr?: boolean };
   cdp: CdpSession;
   lastView: Cyclade1DView | null;
   pdfManager?: PagePdfManager;
@@ -52,7 +53,7 @@ export async function executeFindInPage(
   const searchPdfDoc = async (): Promise<FindInPageResult | null> => {
     const doc = host.pdfManager?.getActiveDoc();
     if (!doc) return null;
-    const hits = await doc.search(q);
+    const hits = await doc.search(q, { allowInvisibleOcr: host.opts?.allowInvisibleOcr });
     const fallbackView = () =>
       host.lastView ??
       projectWorldTo1D(world, {

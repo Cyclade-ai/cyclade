@@ -12,6 +12,8 @@ import {
   pxNum,
   rectArea,
 } from "./css-optics";
+import { intersectionArea, rectContains } from "./css-optics";
+import type { CssWords } from "../evidence-store";
 import type { DocBaseState } from "./doc-state";
 
 export function attachSubtreeAndDomHelpers(d: DocBaseState) {
@@ -28,6 +30,7 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
     childrenByParent,
     niToBox,
     niRect,
+    niPaint,
     tagOf,
     parentOf,
     shadowScopeOf,
@@ -35,6 +38,7 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
     effOpacity,
     perceptualHideReason,
     parseAttrs,
+    generatedText,
     regularText,
     interactiveText,
     slots,
@@ -42,9 +46,53 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
   const { recordHidden, recordUnicodeStrip } = state;
   const MAX_SUBTREE_DEPTH = 12;
   const clippedCellLabels = new Set<number>();
+
+  // Words written in CSS ("12,50 €" in ::after) are on screen but not in the
+  // DOM. Only the view needs them: live checks compare with `innerText`.
+  // A label names its field for the caller, so its text stays the DOM text.
+  const withGenerated = new Set<number>();
+  const visibleGenerated = new Map<number, string>();
+  const generatedPaths = new Map<number, number[]>();
+  let generated = false;
+  let generatedCache: (string | undefined)[] = [];
+  /** The box of a CSS text without its padding, which can be the only space before the next word. */
+  const textBox = (k: number): Rect | undefined => {
+    const box = niRect[k];
+    if (!box) return undefined;
+    const left = pxNum(styleAt(k, 26));
+    return [box[0] + left, box[1], Math.max(0, box[2] - left - pxNum(styleAt(k, 24))), box[3]];
+  };
+  /** The CSS words that `displayedText(ni)` holds. */
+  const cssWordsOf = (ni: number): CssWords[] =>
+    [...visibleGenerated].filter(([k]) => generatedPaths.get(k)?.includes(ni)).map(([k, text]) => ({
+      text, rect: textBox(k)!, color: state.snapshotRgba(styleAt(k, 31) || styleAt(k, 10)),
+    }));
+  /** The text of `ni` with its visible CSS text, or undefined without any. */
+  let aroundTables = false;
+  /** The text of a box without that of the tables it holds: the cells say their own words. */
+  const textAroundTables = (ni: number): string => {
+    generatedCache = [];
+    aroundTables = true;
+    try {
+      return subtreeText(ni);
+    } finally {
+      aroundTables = false;
+    }
+  };
+  const displayedText = (ni: number): string | undefined => {
+    if (!withGenerated.has(ni)) return undefined;
+    generated = true;
+    generatedCache = [];
+    try {
+      return subtreeText(ni);
+    } finally {
+      generated = false;
+    }
+  };
+
   const subtreeText = (ni: number, depth = 0, insideVisibleInteractive = false): string => {
     if (depth > MAX_SUBTREE_DEPTH || clippedCellLabels.has(ni)) return '';
-    const textCache = insideVisibleInteractive ? interactiveText : regularText;
+    const textCache = generated || aroundTables ? generatedCache : insideVisibleInteractive ? interactiveText : regularText;
     const cached = textCache[ni];
     if (cached !== undefined) return cached;
 
@@ -67,7 +115,13 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
     // A single text child is the common case for data cells. There are no
     // piece boundaries to reconstruct. Preserve clipping, glyph stripping,
     // punctuation, depth limits and the special rules for hidden labels.
-    const ordered = orderedChildrenByParent[ni];
+    let ordered = orderedChildrenByParent[ni];
+    if (generated && withGenerated.has(ni)) {
+      // Blink may list a pseudo-element out of its painted order.
+      const kids = [...new Set([...(ordered ?? []), ...(childrenByParent[ni] ?? []).filter((k) => visibleGenerated.has(k))])];
+      const rank = (k: number) => (!visibleGenerated.has(k) ? 1 : tagOf(k) === '::BEFORE' ? 0 : 2);
+      ordered = kids.sort((a, b) => rank(a) - rank(b));
+    }
     if (ordered?.length === 1 && nodeType[ordered[0]] === 3 && !allowShortSrOnly) {
       const child = ordered[0];
       const t = tagOf(ni);
@@ -118,9 +172,18 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
           const san = sanitizePerceptualText(strAt(nodeValue[k]));
           if (san.stripped) recordUnicodeStrip(docKey, ni);
           const raw = san.clean.replace(/\s+/g, ' ');
-          if (raw) pieces.push({ raw, isInline: !parentIsFlexOrGrid });
+          if (raw) pieces.push({ raw, isInline: !parentIsFlexOrGrid, ...(generated ? { rect: niRect[k] } : {}) });
         } else if (walkElems) {
           const ktTag = tagOf(k);
+          const css = generated ? visibleGenerated.get(k) : undefined;
+          if (css !== undefined) {
+            pieces.push({ raw: css, isInline: !parentIsFlexOrGrid && styleAt(k, 0) === 'inline', rect: textBox(k) });
+            continue;
+          }
+          if (aroundTables && ktTag === 'TABLE') {
+            pieces.push({ raw: ' ', isInline: false });
+            continue;
+          }
           if (t === 'LI' && ktTag.startsWith('::')) continue;
           if (ktTag === 'BR') {
             pieces.push({ raw: ' ', isInline: false });
@@ -161,7 +224,10 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
             });
           } else {
             const kr = niRect[k];
-            if (kr && kr[2] >= 4 && kr[3] >= 4) pieces.push({ raw: ' ', isInline: false });
+            // `<span>&nbsp;</span>` is a space, however thin.
+            const only = orderedChildrenByParent[k]?.length === 1 ? orderedChildrenByParent[k]![0] : -1;
+            const isSpace = kr && kr[2] >= 1 && only >= 0 && nodeType[only] === 3 && /^\s+$/.test(strAt(nodeValue[only]));
+            if (isSpace || (kr && kr[2] >= 4 && kr[3] >= 4)) pieces.push({ raw: ' ', isInline: false });
           }
         }
       }
@@ -491,6 +557,69 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
   ): { hidden: boolean; clipped: boolean; visibleRect: Rect } =>
     computePaintClipRect(ni, rect, pos, clipScrollable, strictContainment);
 
+  // What can lie over a text: an opaque box, or a picture. Backgrounds made of an image are left to the pixels.
+  const covers: number[] = [];
+  // Over the cells of a table, only what is laid there: a panel, a frozen column, a sticky header.
+  const panels: number[] = [];
+  /** Its background fills its whole box: nothing blends, cuts, turns or fades it. */
+  const isSolid = (k: number): boolean => {
+    if (/%/.test(styleAt(k, 17)) || pxNum(styleAt(k, 17)) > 24) return false;
+    for (let up = k; up >= 0; up = parentOf(up)) {
+      if (!/^(?:|normal)$/.test(styleAt(up, 32))) return false;
+      if ([27, 30, 34, 61, 62].some((i) => !/^(?:|none)$/.test(styleAt(up, i)))) return false;
+      if (!/^(?:|none|matrix\(1, 0, 0, 1, .*)$/.test(styleAt(up, 33))) return false;
+    }
+    return true;
+  };
+  for (let k = 0; k < niRect.length; k++) {
+    if (nodeType[k] !== 1 || !niRect[k]) continue;
+    const alpha = state.snapshotRgba(styleAt(k, 11))[3];
+    if (alpha * effOpacity(k) >= 0.9 && (rectArea(niRect[k]!) >= 40_000 || /^(?:absolute|fixed|sticky)$/.test(styleAt(k, 4))) && isSolid(k)) panels.push(k);
+    if (generatedText.size && (alpha >= 0.5 || /^(?:IMG|CANVAS|IFRAME|VIDEO)$/.test(tagOf(k)))) covers.push(k);
+  }
+  const isCovered = (k: number, box: Rect, over = covers, enough?: (seen: Rect) => boolean): boolean =>
+    over.some((c) => {
+      const area = box[2] * box[3] * 0.4;
+      if (c === k || (niPaint[c] ?? -1) <= (niPaint[k] ?? niPaint[parentOf(k)] ?? Infinity) || intersectionArea(niRect[c]!, box) < area) return false;
+      if ((styleAt(c, 27) || 'none') !== 'none' || effOpacity(c) < 0.5 || perceptualHideReason(c) !== null) return false;
+      const { hidden, visibleRect } = computePaintClipRect(c, niRect[c]!, styleAt(c, 4), true);
+      if (hidden || intersectionArea(visibleRect, box) < area || (enough && !enough(visibleRect))) return false;
+      for (let up = parentOf(k); up >= 0; up = parentOf(up)) if (up === c) return false;
+      return true;
+    });
+
+  for (const [k, raw] of generatedText) {
+    const clean = sanitizePerceptualText(raw).clean;
+    const text = clean.trim();
+    const box = niRect[k];
+    // Counters, bullets, quotes and icon glyphs carry no words.
+    if (text.length > 80 || !(/\p{L}{2}/u.test(text) || /\p{N}/u.test(text) || /^[%‰°\p{Sc}]$/u.test(text)) || /^[\p{N}.)\s]+$/u.test(text)) continue;
+    if (/\p{Co}/u.test(text) || !box || box[2] < 4 || box[3] < 6) continue;
+    // An icon font draws the word "expand_more" as one sign, far narrower than its letters.
+    const em = pxNum(styleAt(k, 6));
+    if (em > 0 && text.length >= 3 && (box[2] * box[3] < text.length * em * em * 0.25 ||
+      (/^[a-z_\d]+$/.test(text) && Math.abs(box[2] - em) < em * 0.05 && Math.abs(box[3] - em) < em * 0.05))) continue;
+    if (effOpacity(k) < 0.4 || perceptualHideReason(k) !== null) continue;
+    const position = styleAt(k, 4);
+    // A label placed beside the value of its cell, on narrow tables. Elsewhere such a text is a decoration or a tooltip.
+    const cell = parentOf(k);
+    if (position === 'fixed' || (position === 'absolute' && !(/^(?:TD|TH)$/.test(tagOf(cell)) && styleAt(cell, 4) === 'relative' && niRect[cell] &&
+      rectContains(niRect[cell]!, box, 1) && !(orderedChildrenByParent[cell] ?? []).some((o) => o !== k && niRect[o] && intersectionArea(niRect[o]!, box) > 0)))) continue;
+    // Its own box can cut the words or push them out. The reported box does not say so.
+    if (/^(?:hidden|clip)$/.test(styleAt(k, 19)) || /^(?:hidden|clip)$/.test(styleAt(k, 20)) || Math.abs(pxNum(styleAt(k, 29))) > em * 3) continue;
+    // Cut by `overflow`, an ellipsis, a line clamp or the edge of the page.
+    const { hidden, visibleRect } = computePaintClipRect(k, box, position, false);
+    if (hidden || visibleRect[2] < box[2] * 0.85 || visibleRect[3] < box[3] * 0.7 || box[0] + box[2] / 2 > state.vw) continue;
+    const path: number[] = [];
+    let ni = parentOf(k);
+    for (; ni >= 0 && path.length < 6 && !/^(?:LABEL|BUTTON|BODY)$/.test(tagOf(ni)); ni = parentOf(ni)) path.push(ni);
+    if (/^(?:LABEL|BUTTON)$/.test(tagOf(ni)) || path.some((p) => /^(?:button|tab|option|menuitem)$/.test(parseAttrs(p).role ?? ''))) continue;
+    if (isCovered(k, box)) continue;
+    visibleGenerated.set(k, clean);
+    generatedPaths.set(k, path);
+    for (const p of path) withGenerated.add(p);
+  }
+
   // Compte rapide des liens <a> enfants directs/proches d'un bloc éditorial + détection petite icône SVG chevron à droite (zéro-ARIA)
   const countChildLinks = (ni: number): number => {
     const kids = childrenByParent[ni];
@@ -506,6 +635,78 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
       }
     }
     return cnt;
+  };
+  /** Whether `ni` shows words of its own: not those of its links, controls and headings, nor those outside its box. */
+  // "Dear all, here is the order. <table>": the box says its own words, the cells say theirs.
+  const tableHolders = new Set<number>();
+  for (let k = 0; k < nodeType.length; k++) {
+    if (tagOf(k) === 'TABLE') for (let up = parentOf(k); up >= 0 && !tableHolders.has(up); up = parentOf(up)) tableHolders.add(up);
+  }
+  const holdsTable = (ni: number): boolean => tableHolders.has(ni) && !/^(?:TABLE|TBODY|TR|TD|TH)$/.test(tagOf(ni));
+  /** What `over` leaves of a text is less than its first word on one side, than its last word on the other, and than a line. */
+  const leavesNoWord = (k: number, seen: Rect, over: Rect): boolean => {
+    const whole = niRect[k]!;
+    const em = pxNum(styleAt(parentOf(k), 6)) || 16;
+    const text = strAt(nodeValue[k]).trim();
+    // "$7 145" is one number.
+    const words = text.replace(/(\d)\s(?=\d{3})/g, '$1.').split(/\s+/);
+    const oneLine = whole[3] < em * 1.9;
+    const sign = oneLine ? whole[2] / text.length : em * 0.5;
+    // The word at the edge of a cut text, or of a line in the middle of a text, is not known: two signs at most.
+    const limit = (word: string, cut: boolean) => (oneLine && !cut ? word.length * 0.9 : 2) * sign;
+    const right = (rect: Rect) => rect[0] + rect[2], bottom = (rect: Rect) => rect[1] + rect[3];
+    return (
+      over[0] - seen[0] <= limit(words[0]!, seen[0] > whole[0] + 1) &&
+      right(seen) - right(over) <= limit(words[words.length - 1]!, right(seen) < right(whole) - 1) &&
+      over[1] - seen[1] <= em * 0.5 &&
+      bottom(seen) - bottom(over) <= em * 0.5
+    );
+  };
+  /** Every word of a cell lies under a panel. The place of the words counts, not that of the cell. */
+  const liesUnderPanel = (ni: number): boolean => {
+    if (!panels.length || !niRect[ni]) return false;
+    const words: number[] = [];
+    let unknown = false;
+    const collect = (parent: number, depth: number): void => {
+      for (const k of orderedChildrenByParent[parent] ?? []) {
+        if (words.length > 40) return;
+        if (nodeType[k] === 3) {
+          if (!niRect[parent] || !strAt(nodeValue[k]).trim()) continue;
+          // Words of unknown place are taken as visible.
+          if (!niRect[k]) unknown = true;
+          else words.push(k);
+        } else if (depth < 8) collect(k, depth + 1);
+      }
+    };
+    collect(ni, 0);
+    if (unknown || !words.length || words.length > 40) return false;
+    if (computePaintClipRect(ni, niRect[ni]!, styleAt(ni, 4), true).hidden) return false;
+    return words.every((k) => {
+      // What the scroll area of the table cuts is not on screen either.
+      const { hidden, visibleRect } = computePaintClipRect(k, niRect[k]!, 'static', true);
+      return hidden || isCovered(k, visibleRect, panels, (over) => leavesNoWord(k, visibleRect, over));
+    });
+  };
+  const hasOwnWords = (ni: number): boolean => {
+    const box = niRect[ni];
+    if (!box) return false;
+    const says = (k: number) => /[\p{L}\p{N}]/u.test(directTextByParent[k] ?? '');
+    const inside = (k: number): boolean => {
+      const rect = niRect[k];
+      const seen = rect && intersectRect(box, rect);
+      return Boolean(rect && seen && rectArea(seen) >= rectArea(rect) * 0.9);
+    };
+    let budget = 60;
+    const search = (parent: number, depth: number): boolean =>
+      (childrenByParent[parent] ?? []).some((k) => {
+        const tag = tagOf(k);
+        if (budget-- <= 0 || perceptualHideReason(k)) return false;
+        // A paragraph as large as its box can be dropped as a duplicate of that box.
+        if (PROSE_BLOCK_TAGS.has(tag)) return depth === 0 && says(k) && inside(k);
+        if (tag === 'A' || !(INLINE_TEXT_TAGS.has(tag) || tag === 'DIV') || parseAttrs(k).role) return false;
+        return (says(k) && inside(k)) || (depth < 3 && search(k, depth + 1));
+      });
+    return says(ni) || search(ni, 0);
   };
   const hasRightSmallIconChild = (ni: number, rect: Rect): boolean => {
     if (rect[2] < 36 || rect[3] > 68) return false;
@@ -529,6 +730,12 @@ export function attachSubtreeAndDomHelpers(d: DocBaseState) {
     MAX_SUBTREE_DEPTH,
     clippedCellLabels,
     subtreeText,
+    hasOwnWords,
+    liesUnderPanel,
+    holdsTable,
+    textAroundTables,
+    displayedText,
+    cssWordsOf,
     isInsideMainContent,
     formOwner,
     nearestForm,

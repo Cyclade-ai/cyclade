@@ -11,6 +11,7 @@
  */
 
 import { redactTaintedText, sanitizeDisplayUrl } from '../lens/control-format';
+import { findGutters, type Gutter } from './pdf-gutters';
 import type {
   PdfAntiIpiStats,
   PdfBlock,
@@ -121,6 +122,9 @@ interface HorizontalRowBand {
   cells: LayoutLine[];
 }
 
+/** Twelve signs without a space: a line of Chinese or Japanese text, not the cell of a table. */
+const CJK_LINE_RE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}，。、；：（）]{12,}/u;
+
 /**
  * Detects aligned multi-column table runs among horizontal row bands.
  * A table requires >= 2 consecutive rows, each with >= 2 separated cells whose
@@ -140,9 +144,36 @@ function detectTableBands(
   const byY = [...allLines].sort((a, b) => a.topY - b.topY || a.minX - b.minX);
   const bands: HorizontalRowBand[] = [];
   const yTol = Math.max(2.5, bodySize * 0.55);
+  // A price can sit up to 0.8 * bodySize below its label (a centered cell).
+  // By chance a line of another column does too, but not twice by the same shift.
+  const beside = (a: LayoutLine, b: LayoutLine): boolean => a.maxX <= b.minX || b.maxX <= a.minX;
+  // Two columns of a form can keep one shift all along: "20.b. State" beside "29.c. Middle Name". Ask for a value.
+  const isValue = (l: LayoutLine): boolean => /\d/.test(l.text) && (l.text.match(/\p{L}{2,}/gu)?.length ?? 0) <= 1 && !/^\d+\.\s*[a-z]\b/i.test(l.text);
+  const shiftOf = (a: LayoutLine, b: LayoutLine): number => {
+    const shift = Math.abs(a.topY - b.topY);
+    return shift > yTol && shift <= bodySize * 0.8 && beside(a, b) && (isValue(a) || isValue(b)) ? shift : 0;
+  };
+  const shifts: number[] = [];
+  for (let i = 0; i < byY.length; i++) {
+    for (let k = i + 1; k < byY.length && byY[k].topY - byY[i].topY <= bodySize * 0.8; k++) {
+      const shift = shiftOf(byY[i], byY[k]);
+      if (shift) {
+        shifts.push(shift);
+        break;
+      }
+    }
+  }
+  const sameRow = (band: HorizontalRowBand, ln: LayoutLine): boolean => {
+    if (Math.abs(ln.topY - band.topY) <= yTol) return true;
+    const shift = shiftOf(band.cells[0], ln);
+    // A label of two lines around its value: the row is the nearer line.
+    const nearer = (o: LayoutLine): boolean =>
+      o !== ln && !band.cells.includes(o) && Math.abs(o.topY - ln.topY) <= yTol && beside(o, ln) && !isValue(o);
+    return shift > 0 && !byY.some(nearer) && band.cells.every((c) => beside(c, ln)) && shifts.filter((s) => Math.abs(s - shift) <= 0.3).length >= 2;
+  };
   for (const ln of byY) {
     const last = bands[bands.length - 1];
-    if (last && Math.abs(ln.topY - last.topY) <= yTol) {
+    if (last && sameRow(last, ln)) {
       last.cells.push(ln);
       last.topY = Math.min(last.topY, ln.topY);
       last.bottomY = Math.max(last.bottomY, ln.bottomY);
@@ -158,6 +189,7 @@ function detectTableBands(
     // Reject bands containing flowing prose sentences or hyphenated line wraps
     const proseLikeCount = b.cells.filter(
       (c) =>
+        CJK_LINE_RE.test(c.text) ||
         (c.text.length >= 34 && c.text.split(/\s+/).length >= 5) ||
         /[a-zà-öø-ÿ]{2}-$/.test(c.text),
     ).length;
@@ -318,6 +350,24 @@ export function reconstructPdfLayout(
   links: PdfLink[] = [],
   fields: PdfFormField[] = [],
 ): PdfPageLayout {
+  const plain = layoutPage(items, pageW, pageH, pageNumber, antiIpi, links, fields);
+  if (plain.columns === 3) return plain;
+  // Tight gutters are for the columns that a plain reading misses. The header of a form can hold
+  // such a strip too: splitting its rows there would break them, and reveal no column.
+  const tight = layoutPage(items, pageW, pageH, pageNumber, antiIpi, links, fields, true);
+  return tight.columns > plain.columns ? tight : plain;
+}
+
+function layoutPage(
+  items: PdfPositionedItem[],
+  pageW: number,
+  pageH: number,
+  pageNumber: number,
+  antiIpi: PdfAntiIpiStats,
+  links: PdfLink[] = [],
+  fields: PdfFormField[] = [],
+  tight = false,
+): PdfPageLayout {
   const safeW = Math.max(1, pageW);
   const safeH = Math.max(1, pageH);
   const good = items.filter((it) => it.str && it.str.trim() !== '' && it.h > 0);
@@ -344,13 +394,34 @@ export function reconstructPdfLayout(
   const lines: LayoutLine[] = [];
   const yTol = Math.max(2, bodySize * 0.58);
   const gutter = Math.max(bodySize * 1.35, 14);
+  // Tighter columns exist: split where several lines leave the same strip empty.
+  const found = tight ? findGutters(good, bodySize) : [];
+  const textHeight = Math.max(...good.map((it) => it.y + it.h)) - Math.min(...good.map((it) => it.y));
+  /** Height that the gutters of this place cover together. Several can overlap. */
+  const heightAt = (g: Gutter): number => {
+    let sum = 0;
+    let end = -Infinity;
+    for (const o of found.filter((k) => k.x0 < g.x1 && k.x1 > g.x0).sort((a, b) => a.top - b.top)) {
+      sum += Math.max(0, o.bottom - Math.max(o.top, end));
+      end = Math.max(end, o.bottom);
+    }
+    return sum;
+  };
+  // A short strip is the one of a form or of a small table, not the columns of the page.
+  const gutters = found.filter((g) => heightAt(g) >= textHeight * 0.2);
+  const apart = (ln: LayoutLine, it: PdfPositionedItem): boolean =>
+    gutters.some((g) => {
+      if (it.y < g.top - yTol || it.y > g.bottom + yTol) return false;
+      const mid = (g.x0 + g.x1) / 2;
+      return (ln.maxX <= mid && it.x >= mid) || (it.x + it.w <= mid && ln.minX >= mid);
+    });
 
   for (const it of sorted) {
     let host: LayoutLine | null = null;
     for (let i = lines.length - 1; i >= 0 && i >= lines.length - 6; i--) {
       const ln = lines[i];
       if (Math.abs(it.y - ln.topY) > yTol) continue;
-      if (it.x >= ln.minX - gutter && it.x <= ln.maxX + gutter) {
+      if (it.x >= ln.minX - gutter && it.x <= ln.maxX + gutter && !apart(ln, it)) {
         host = ln;
         break;
       }
@@ -420,8 +491,25 @@ export function reconstructPdfLayout(
   // ── 3. Detect 1, 2, or 3 text columns via true empty vertical rivers (merged X-intervals) ──
   // Using merged `[minX, maxX]` intervals of narrow non-title lines prevents centered full-width
   // titles from pulling the gutter inside column 1 (a classic failure mode of minX-only clustering).
+  // A page number centred under two columns stands across their gutter without closing it.
+  // A wider line does too when the gutter fills a good part of the page: the title or the figure of an article.
+  // Beside a short gutter, a sentence across the strip means that the columns stop there.
+  // Only columns of text count for a wide line. The cells of a table or the fields of a form are narrow.
+  const betweenText = (g: Gutter): boolean => {
+    const beside = proseLines.filter((l) => l.topY >= g.top - yTol && l.bottomY <= g.bottom + yTol);
+    const isText = (side: LayoutLine[]): boolean =>
+      side.length >= 4 && side.filter((l) => l.maxX - l.minX >= safeW * 0.17).length >= side.length * 0.35;
+    return isText(beside.filter((l) => l.maxX <= g.x0 + 2)) && isText(beside.filter((l) => l.minX >= g.x1 - 2));
+  };
+  const pageGutters = new Set(gutters.filter((g) => heightAt(g) >= textHeight * 0.3 && betweenText(g)));
+  const besideGutter = (l: LayoutLine): boolean => {
+    const across = gutters.filter((g) => l.minX < g.x1 && l.maxX > g.x0);
+    // The same strip can be found several times. A line that one of them passes is not beside it.
+    if (across.some((g) => l.bottomY > g.top && l.topY < g.bottom)) return false;
+    return across.some((g) => l.maxX - l.minX < 60 || pageGutters.has(g));
+  };
   const narrow = proseLines.filter(
-    (l) => l.maxX - l.minX < safeW * 0.56 && !(l.heading && l.level === 1 && l.maxX - l.minX > safeW * 0.35),
+    (l) => l.maxX - l.minX < safeW * 0.56 && !besideGutter(l) && !(l.heading && l.level === 1 && l.maxX - l.minX > safeW * 0.35),
   );
   let columns: 1 | 2 | 3 = 1;
   let splitXs: number[] = [];
@@ -444,7 +532,8 @@ export function reconstructPdfLayout(
     for (let i = 1; i < merged.length; i++) {
       const gapSize = merged[i][0] - merged[i - 1][1];
       const mid = (merged[i - 1][1] + merged[i][0]) * 0.5;
-      if (gapSize >= Math.max(10, safeW * 0.025) && mid > safeW * 0.2 && mid < safeW * 0.8) {
+      const known = gutters.some((g) => mid > g.x0 - 1 && mid < g.x1 + 1);
+      if ((known || gapSize >= Math.max(10, safeW * 0.025)) && mid > safeW * 0.2 && mid < safeW * 0.8) {
         rivers.push({ mid, size: gapSize });
       }
     }
@@ -484,7 +573,7 @@ export function reconstructPdfLayout(
       continue;
     }
     const crossesSplit = splitXs.some((sx) => ln.minX < sx - safeW * 0.02 && ln.maxX > sx + safeW * 0.02);
-    const wide = ln.maxX - ln.minX > safeW * 0.68;
+    const wide = ln.maxX - ln.minX > safeW * 0.68 || (besideGutter(ln) && splitXs.some((sx) => ln.minX < sx && ln.maxX > sx));
     if (crossesSplit || wide) {
       ln.column = 'full';
     } else {
@@ -789,12 +878,23 @@ export function renderPdfPageMarkdown(
       }
     } else if (layout.antiIpi.filteredRuns > 0) {
       lines.push(
-        `(page ${layout.pageNumber}/${numPages} — no visible text; ${layout.antiIpi.filteredRuns} hidden run(s) stripped by Anti-IPI)`,
+        `(page ${layout.pageNumber}/${numPages} — no visible text; ${layout.antiIpi.filteredRuns} hidden run(s) stripped by Anti-IPI${layout.antiIpi.drawings ? `; ${layout.antiIpi.drawings} drawn shape(s) or picture(s), whose words cannot be read as text` : ''})`,
+      );
+    } else if (layout.antiIpi.drawings) {
+      lines.push(
+        `(page ${layout.pageNumber}/${numPages} has no text layer, but it is not blank: ${layout.antiIpi.drawings} drawn shape(s) or picture(s). Words drawn as shapes cannot be read as text)`,
       );
     } else {
       lines.push(`(empty page ${layout.pageNumber}/${numPages})`);
     }
   } else {
+    if (layout.antiIpi.admittedInvisibleOcr) {
+      lines.push('(unverified: this text comes from the invisible OCR layer of a scan and can differ from the picture)');
+    } else if (layout.antiIpi.suppressedInvisibleOcr > 0) {
+      lines.push(`(scanned page: only the text printed over the picture is shown; ${layout.antiIpi.suppressedInvisibleOcr} invisible OCR run(s) withheld)`);
+    } else if ((layout.antiIpi.drawings ?? 0) >= 20 && layout.blocks.reduce((n, b) => n + b.text.replace(/\s+/g, '').length, 0) <= 24) {
+      lines.push(`(${layout.antiIpi.drawings} drawn shape(s) or picture(s) on this page: words drawn as shapes cannot be read as text)`);
+    }
     for (const b of layout.blocks) {
       const clean = redact(b.text);
       if (!clean) continue;
@@ -809,15 +909,17 @@ export function renderPdfPageMarkdown(
   if (layout.fields.length > 0) {
     lines.push('');
     lines.push('### FORM_FIELDS');
-    for (const f of layout.fields.slice(0, 24)) {
+    for (const f of layout.fields) {
       const val = f.value ? ` = ${JSON.stringify(redact(f.value))}` : '';
       lines.push(`- ${redact(f.name)} [${f.fieldType}]${val}`);
     }
+    if (layout.moreFields) lines.push(`... (+${layout.moreFields} more fields)`);
   }
 
   if (layout.links.length > 0) {
     lines.push('');
     lines.push('### LINKS');
+    if (layout.links.length > 20) lines.push(`(first 20 of ${layout.links.length})`);
     for (const l of layout.links.slice(0, 20)) {
       const safeUrl = sanitizeDisplayUrl(redact(l.url));
       const safeLabel = redact(l.label);

@@ -131,6 +131,9 @@ export function buildWorldEdgesAndLabels(params: {
     if (foldedLabels.has(b) || tileChecks.has(b) || toolbarGlyphs.has(b) || w3cLabeledBy.has(dst) || boundLabels.has(src)) return false;
     if (a.frameId !== b.frameId || a.frameSessionId !== b.frameSessionId || a.zPlane !== b.zPlane) return false;
     if (a.ariaLabelOnly || a.tag.startsWith('::')) return false;
+    // Cells of one row stacked on a narrow screen: "Price 12,50" stands above the quantity and does not name it.
+    if (a.tableCell && b.tableCell && a.tableCell.row === b.tableCell.row && a.tableCell.cell !== b.tableCell.cell &&
+        (a.docRect[1] + a.docRect[3] <= b.docRect[1] || b.docRect[1] + b.docRect[3] <= a.docRect[1])) return false;
     if (a.tag === 'LABEL') return !a.forAttr || a.forAttr === b.domId;
     if (/^H[1-6]$/.test(a.tag) || a.isNativeInput || a.isNativeButton || a.isNativeSelect || a.isNativeLink) return false;
     // A card or list item above a search bar is content, even when its left edge lines up.

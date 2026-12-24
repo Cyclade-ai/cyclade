@@ -203,3 +203,28 @@ export const commandData: readonly (readonly [string, string, string, string, st
     "个人资料,個人資料,消息,訊息,评论,評論,报告,報告,邀请,邀請,邮件,郵件,订单,訂單,发票,發票,付款,合同,合約,订阅,訂閱,更改,修改,设置,設定,配置,插件",
   ],
 ];
+
+// Verbs that only mean "delete". They need a review as a complete caption or
+// with a count, whatever the counted noun ("Supprimer les 12 photos").
+// Leave out verbs that also clear a field, a filter or a cart line: remove,
+// clear, retirer, effacer, entfernen, quitar, rimuovi, 移除. Those still depend
+// on the surrounding context in the Commit Gate.
+export const deletionVerbs: readonly string[] = (
+  "delete,supprimer,löschen,eliminar,borrar,excluir,apagar,elimina,eliminare,cancella," +
+  "verwijderen,удалить,видалити,usuń,ta bort,radera,slet,slett,poista,sil,xóa,smazat,odstrániť," +
+  "törlés,șterge,ștergeți,διαγραφή,hapus,حذف,हटाएं,ลบ,删除,刪除,削除,삭제"
+).split(",");
+
+// Whole objects that make sense with a deletion only. "Save photo" or
+// "Send conversation" must not inherit a review from the shared table above.
+export const deletedObjects: ReadonlySet<string> = new Set((
+  "all,everything,tout,alle,alles,todo,todos,tudo,tutto,tutti,selected,selection,forever,item,items,élément,éléments,elemento,elementos,elemente,elementi," +
+  "photo,photos,image,images,video,videos,emails,conversation,conversations," +
+  "chat,chats,thread,event,events,note,notes,post,posts,page,pages," +
+  "sélection,définitivement,vidéo,vidéos,e-mails,mail,mails,discussion,discussions,événement,événements," +
+  "évènement,publication,publications," +
+  "auswahl,endgültig,foto,fotos,bild,bilder,e-mails,unterhaltung,termin,termine,notiz,notizen,beitrag," +
+  "selección,conversación,imagen,imágenes,vídeo,vídeos,evento,eventos,nota,notas,publicación," +
+  "seleção,conversa,conversas,imagem,imagens,publicação," +
+  "selezione,conversazione,immagine,immagini,eventi,messaggio,selectie,gesprek,afbeelding,afbeeldingen"
+).split(","));

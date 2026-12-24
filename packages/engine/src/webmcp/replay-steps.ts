@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { CycladeNode, CycladeWorld } from '../brain/world';
 import { AbortError, SsrfBlockedError } from '../browser/errors';
 import { assertSafeNavigationUrl, type NavigationGuardOptions } from '../browser/security';
+import { redactSensitiveUrl } from '@cyclade/cdp-core';
 import { ActionPolicyError, CommitGateError, evaluateEffectiveCommitGuard } from '../commit-gate';
 import { canonicalizeKey } from '../hands/keyboard';
 import { sensitiveSubmissions } from '../retina/control-identity';
@@ -159,7 +160,7 @@ export async function executeWebMcpTool(
 
   const checkOrigin = (urlStr: string, isTrustedEntry = false) => {
     if (!isUrlConfinedToOrigins(urlStr, doc.origins)) {
-      throw new Error(`.webmcp domain confinement violated: "${urlStr}" is outside [${doc.origins.join(', ')}]`);
+      throw new Error(`.webmcp domain confinement violated: "${redactSensitiveUrl(urlStr)}" is outside [${doc.origins.join(', ')}]`);
     }
     assertSafeNavigationUrl(urlStr, isTrustedEntry ? '' : page.world?.url || '', allowLocalhost, effectiveNavGuardOpts);
   };
@@ -168,7 +169,7 @@ export async function executeWebMcpTool(
     if (!nextUrl || nextUrl === prevUrl || !/^https?:\/\//i.test(nextUrl)) return;
     if (!isUrlConfinedToOrigins(nextUrl, doc.origins)) {
       throw new Error(
-        `.webmcp domain confinement violated: mid-chain navigation to "${nextUrl}" escaped [${doc.origins.join(', ')}]`,
+        `.webmcp domain confinement violated: mid-chain navigation to "${redactSensitiveUrl(nextUrl)}" escaped [${doc.origins.join(', ')}]`,
       );
     }
     assertSafeNavigationUrl(nextUrl, prevUrl, allowLocalhost, effectiveNavGuardOpts);

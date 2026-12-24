@@ -299,6 +299,35 @@ describe('v1.2.3 Lot 1: Commit Gate FR gaps, postal false-positive, URL token re
     );
   });
 
+  it('3b. Keeps an existing `•••` mask readable through URL normalization without weakening redaction', async () => {
+    const { redactSensitiveUrl } = await import(policyPath);
+    const cases: Array<[string, string]> = [
+      ['https://a.test/p/•••/x?s=•••&t=a•••b#h•••', 'https://a.test/p/•••/x?s=•••&t=a•••b#h•••'],
+      ['https://a.test/app;k=•••/z?s=••••••', 'https://a.test/app;k=•••/z?s=••••••'],
+      ['/rel/•••?s=•••', '/rel/•••?s=•••'],
+      ['https://a.test/#!/r/•••?q=•••', 'https://a.test/#!/r/•••?q=•••'],
+      // A sensitive key, credentials and token patterns keep their stronger marker.
+      ['https://•••:•••@a.test/?token=•••&s=•••', 'https://[REDACTED]:[REDACTED]@a.test/?token=[REDACTED]&s=•••'],
+      ['https://a.test/?s=•••&api_key=raw_secret_42', 'https://a.test/?s=•••&api_key=[REDACTED]'],
+      // Without a mask in the input, page-authored bytes are never rewritten.
+      ['https://a.test/?s=%E2%80%A2%E2%80%A2%E2%80%A2', 'https://a.test/?s=%E2%80%A2%E2%80%A2%E2%80%A2'],
+      // Only the mask is restored: other escapes stay encoded.
+      ['https://a.test/%E2%80%A2?s=•••&n=%0A%23', 'https://a.test/%E2%80%A2?s=•••&n=%0A%23'],
+      // Hosts stay in punycode, even when a page-authored label decodes to a mask next to look-alike characters.
+      [
+        'https://www.google.xn--comlogin-ur3daa41b.evil.test:8443/?q=•••',
+        'https://www.google.xn--comlogin-ur3daa41b.evil.test:8443/?q=•••',
+      ],
+      ['https://a•••.test/x', 'https://xn--a-1hnaa.test/x'],
+    ];
+    for (const [raw, expected] of cases) {
+      const once = coreRedactSensitiveUrl(raw);
+      assert.equal(once, expected);
+      // The MCP server redacts again what the SDK already redacted.
+      assert.equal(redactSensitiveUrl(once), expected, `not idempotent: ${raw}`);
+    }
+  });
+
   it('4. Redacts URL query/hash/matrix/relative/encoded secrets identically in MCP & @cyclade/cdp-core without breaking benign params', async () => {
     const { redactSensitiveJson, redactSensitiveUrl } = await import(policyPath);
     const urls = [

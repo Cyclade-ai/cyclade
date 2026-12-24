@@ -289,7 +289,7 @@ export const LIVE_DOM_PROBE_LITE_EXPR = `(() => {
       const isIconOnly = (isInteractive && effOp > 0.08 && visText.length === 0 && rect[2] >= 12 && rect[3] >= 12 && rect[2] <= 96 && rect[3] <= 96 && aspect >= 0.35 && aspect <= 3.0 && (hasSvgOrIcon || hasSmallImg)) ? 1 : 0;
       const clsStr = typeof el.className === 'string' ? el.className : '';
       const hasDisabledClass = /(?:^|\\s)(?:disabled|is-disabled|btn-disabled|mui-disabled|ant-btn-disabled)(?=\\s|$)/i.test(clsStr);
-      const isVisDisabled = (!isDomDisabled && isControlOrBtn && effOp > 0.05 && (peNone === 1 || curNotAllowed === 1 || hasDisabledClass || (effOp < 0.55 && cs.cursor !== 'pointer' && !isInputLike))) ? 1 : 0;
+      const isVisDisabled = (!isDomDisabled && isControlOrBtn && effOp > 0.05 && (peNone === 1 || curNotAllowed === 1 || hasDisabledClass || (effOp < (tag === 'BUTTON' && (isIconOnly || (!visText && cs.backgroundImage.includes('url('))) ? 0.39 : 0.55) && cs.cursor !== 'pointer' && !isInputLike))) ? 1 : 0;
       const hasSpinner = (el.getAttribute('aria-busy') === 'true' || Boolean(el.querySelector && el.querySelector('[role="progressbar"], [aria-busy="true"], [class*="spinner" i], [class*="loading" i]'))) ? 1 : 0;
       const isCheckedLive = (Boolean(el.checked) || Boolean(proxyInput && proxyInput.checked) || el.getAttribute('aria-checked') === 'true') ? 1 : 0;
       const isExpandedLive = (el.getAttribute('aria-expanded') === 'true' || (tag === 'DETAILS' && el.open)) ? 1 : 0;
