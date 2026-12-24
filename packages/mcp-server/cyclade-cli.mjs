@@ -47,9 +47,9 @@ const CLI_PATH = fileURLToPath(import.meta.url);
 const CLI_CMD = /[\\/]_npx[\\/]/.test(CLI_PATH) ? 'npx @cyclade/mcp' : 'cyclade';
 const PKG_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version || '1.2.3';
+    return JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version || '1.2.4';
   } catch {
-    return '1.2.3';
+    return '1.2.4';
   }
 })();
 

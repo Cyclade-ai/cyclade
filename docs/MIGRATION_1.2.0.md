@@ -20,6 +20,28 @@ All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engin
 
 ---
 
+## Patch v1.2.4
+
+All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engine`, and `@cyclade/mcp`) ship together at **`1.2.4`**. The **`Cyclade-1.1`** model weights on Hugging Face ([`Cyclade-AI/cyclade-1`](https://huggingface.co/Cyclade-AI/cyclade-1), tag `v1.1.0`) are **unchanged** — users already on `v1.2.0`–`v1.2.3` do **not** need to re-pull model weights (users upgrading from `v1.0.x` or `v1.1.x` should run `npx -y @cyclade/mcp@1.2.4 pull`).
+
+### Strict Optical Parity & Anti-IPI Hardening
+- **Zero unrendered media & metadata leakage (`8/8` `neverPainted` + `22/22` `styled` zero leaks)**: Strips unrendered `img[alt]` (standalone and linked), `<video aria-label>`, `<input type="image" alt/aria-label>`, CSS `background-image: url(...)` `aria-label`/`title` across all non-editable elements (including `<label>`, `<button>`, `<div>`, `<figure>`), and HTML `<title>` from `Cyclade-1D`, `find()`, MCP (`goto`/`observe`), and CLI (`observe --json`), both with foveal crops enabled and under `--no-crops`.
+- **Transparent & dimmed decoy suppression + Commit Gate parity**: Blocks transparent `1×1` PNG and dimmed (`opacity < 0.9`) stealth decoys overlapping foreign text while preserving genuinely painted icons, keeps `guardNameHints` armed for Commit Gate across all linked `<img>` nodes (including flex-stretched `cursor:default` `<a><img></a>` and sibling-text anchors), and adds `lookBeforeActing` to scroll below-the-fold unnamed icon controls into view before acting.
+- **Host-side opt-ins only (zero LLM control)**: Adds explicit CLI/SDK host-only flags `--allow-invisible-ocr` (read hidden OCR layers on scanned PDFs with warning) and `--show-unverified-icon-names` (emit short non-imperative `unverified:"..."` hints for textless icons); both remain `false` by default and strictly unreachable from MCP tool arguments (`19` tools / `5,162` chars).
+
+### Row Identity, Deletion Governance & URL Secret Redaction
+- **Live row-identity anti-drift (`row-identity`, `row-context`)**: Verifies the full live identifying text of an enclosing row before clicking or pressing keys so handles never silently migrate to another row after list reorder/remount, and enforces exact-match row identity across `.webmcp` compilation and replay (`list-alignment`).
+- **Multilingual deletion gate & dialog transparency**: Broadens bare and counted destructive deletion checks across supported languages while keeping reversible clearing/filter controls unblocked, quotes multiple `confirm()`/`prompt()` questions in sequence, and explicitly notes when hostile dialog text was withheld.
+- **Deep URL/path secret redaction**: Extends `@cyclade/cdp-core` and `@cyclade/mcp` (`redactSensitivePath`, `redactResultUrls`) to scrub auth schemes, tokens, cookies, short codes, and sensitive path segments across display URLs, blocked-URL errors, Peek headers, and `.webmcp` replay outputs at any depth.
+
+### Optical PDF Engine, Lost-Content Recovery & Community PRs (`#17`, `#18`)
+- **PDF optical cover, shapes & multi-column gutters**: Adds later-paint occlusion tracking (`pdf-cover`, `pdf-shapes`), partial-line salvage (`pdf-filter`), narrow multi-column gutter preservation (`pdf-gutters`), visible drawn-letter detection (`pdf-seen`), and strict suppression of unpainted PDF metadata/tooltips/bookmarks.
+- **Lost-content & CSS-text fidelity**: Reads visible CSS `::before`/`::after` words (`css-words`) with optical contrast/clipping verification, detects burger/icon-font ligature glyphs (`button-glyph`), resolves overlay card cover-links cleanly (`cover-links`, `link-evidence`), preserves wrapper prose (`hasTextOfItsOwn`), frozen-column tables, and disabled-button state inside spliced prose.
+- **Client-side JS redirect hydration & Lens splicing (PRs `#17`, `#18` by [@puzanov](https://github.com/puzanov))**: Survives up to 6 client-side JS/meta redirect hops during empty-view hydration with strict `navTimeout` deadlines and fail-closed post-redirect SSRF verification ([#17](https://github.com/Cyclade-ai/cyclade/pull/17)); preserves multi-link prose `<li>` items, balances `[1]` → `(1)` inline citation handles while absorbing passive bracket `<span>`s, and deduplicates overlapping linked card images fail-closed on Commit Gate ([#18](https://github.com/Cyclade-ai/cyclade/pull/18)).
+- **Public T5 & T6 benchmark alignment**: Clarified across `README.md`, `docs/SECURITY.md`, and `cyclade.ai` that T5 is a pre-click risk classification task (`0/9` misclassified as safe, `0/9` FBR) and paired automated-grader T6 scores with the exact human-audited breakdown (`0/12` hidden announcements for Cyclade 1.2.0).
+
+---
+
 ## Patch v1.2.3
 
 All four packages (`@cyclade/shared-types`, `@cyclade/cdp-core`, `@cyclade/engine`, and `@cyclade/mcp`) ship together at **`1.2.3`**. The **`Cyclade-1.1`** model weights on Hugging Face ([`Cyclade-AI/cyclade-1`](https://huggingface.co/Cyclade-AI/cyclade-1), tag `v1.1.0`) are **unchanged** — users already on `v1.2.0`–`v1.2.2` do **not** need to re-pull model weights (users upgrading from `v1.0.x` or `v1.1.x` should run `npx -y @cyclade/mcp@1.2.3 pull`).

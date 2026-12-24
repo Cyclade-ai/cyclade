@@ -3626,7 +3626,7 @@ export function startStdioServer(argv = process.argv.slice(2)) {
                 capabilities: { tools: { listChanged: true } },
                 serverInfo: {
                   name: 'cyclade-browser',
-                  version: JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '1.2.3',
+                  version: JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '1.2.4',
                 },
                 instructions: MCP_SERVER_INSTRUCTIONS,
               },
