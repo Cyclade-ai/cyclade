@@ -242,9 +242,17 @@ export function apply2DEnclosureAndProseFusion(
     if (!isWrapperTag && !isContainerRole(pra) && !isSemanticEl) continue;
     const pRect = pa.docRect;
     const pArea = areaOf(pRect);
+    const isProseListCandidate =
+      (pa.tag === 'LI' || pra === 'listitem') &&
+      !p.interactive &&
+      !isSemanticEl &&
+      !isContainerRole(pra) &&
+      p.role40 !== 'NOISE';
     let formChildCount = 0;
     let realChildCount = 0;
+    let nonLinkControlCount = 0;
     const enclosedFormIds: number[] = [];
+    const enclosedLinkIds: number[] = [];
     for (const cid of inViewIds) {
       if (cid === pid || absorbed.has(cid)) continue;
       const c = world.nodes[cid];
@@ -257,11 +265,43 @@ export function apply2DEnclosureAndProseFusion(
         if (cIsForm) {
           formChildCount++;
           enclosedFormIds.push(cid);
+          nonLinkControlCount++;
+        } else if (c.atom.isNativeLink && !c.atom.isNativeButton) {
+          enclosedLinkIds.push(cid);
+        } else {
+          nonLinkControlCount++;
         }
         realChildCount++;
-        if (realChildCount >= 2 || (formChildCount >= 1 && pa.tag !== 'LABEL')) break;
+        if (
+          (isSemanticEl && formChildCount >= 1 && pa.tag !== 'LABEL') ||
+          (!isProseListCandidate && realChildCount >= 2) ||
+          (isProseListCandidate && nonLinkControlCount >= 1 && realChildCount >= 2)
+        ) {
+          break;
+        }
       }
     }
+    const keepInlineProseListItem =
+      isProseListCandidate &&
+      formChildCount === 0 &&
+      nonLinkControlCount === 0 &&
+      enclosedLinkIds.length >= 2 &&
+      (() => {
+        const rawText = cleanInline(pa.texte, Math.max(4000, pa.texte.length), secrets)
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (rawText.length < 24) return false;
+        let residual = rawText;
+        for (const lid of enclosedLinkIds) {
+          const rawLbl = world.labelOf(lid);
+          const lt = cleanInline(rawLbl, Math.max(4000, rawLbl.length), secrets).replace(/\s+/g, ' ').trim();
+          if (lt.length >= 2) {
+            const idx = residual.indexOf(lt);
+            if (idx >= 0) residual = residual.slice(0, idx) + ' ' + residual.slice(idx + lt.length);
+          }
+        }
+        return residual.replace(/[\s•·|,.;:!?/\\-]+/g, '').length >= 12;
+      })();
     if (isSemanticEl) {
       // Un nœud portant `role="button"` ou `<button>`/`<a>` qui englobe un `<input>`/`<select>` OU ≥ 2 contrôles
       // interactifs distincts (ex. DocSearch-Container 1280×800 `role="button"`) est un conteneur composite → dissoudre !
@@ -285,10 +325,11 @@ export function apply2DEnclosureAndProseFusion(
         absorbed.add(pid);
       }
     } else if (
-      (p.role40 === 'NOISE' && realChildCount >= 1) ||
-      (p.interactive && realChildCount >= 1) ||
-      realChildCount >= 2 ||
-      (isContainerRole(pra) && realChildCount >= 1)
+      !keepInlineProseListItem &&
+      ((p.role40 === 'NOISE' && realChildCount >= 1) ||
+        (p.interactive && realChildCount >= 1) ||
+        realChildCount >= 2 ||
+        (isContainerRole(pra) && realChildCount >= 1))
     ) {
       absorbed.add(pid);
     }
@@ -445,6 +486,56 @@ export function apply2DEnclosureAndProseFusion(
     }
   }
 
+  // LOI 1-post : Déduplication d'une image-lien `<a><img alt="Titre"></a>` adjacente ou chevauchante
+  // avec le lien texte natif `<a href="...">Titre</a>` de la même carte (même `href` exact + même libellé).
+  const linksByHref = new Map<string, number[]>();
+  for (const id of inViewIds) {
+    if (absorbed.has(id)) continue;
+    const nd = world.nodes[id];
+    const a = nd.atom;
+    if (nd.interactive && a.tag === 'A' && a.isNativeLink && a.href && a.href.length < 300) {
+      const list = linksByHref.get(a.href);
+      if (list) list.push(id);
+      else linksByHref.set(a.href, [id]);
+    }
+  }
+  for (const imgId of inViewIds) {
+    if (absorbed.has(imgId)) continue;
+    const imgNode = world.nodes[imgId];
+    const ia = imgNode.atom;
+    // Skip 300-char Retina-truncated hrefs (distinct URLs may share a prefix) and IMGs with their own click listener (e.g., lightbox).
+    if (!imgNode.interactive || ia.tag !== 'IMG' || !ia.href || ia.href.length >= 300 || ia.isNativeButton || ia.hasListener) continue;
+    const peerIds = linksByHref.get(ia.href);
+    if (!peerIds) continue;
+    const iNorm = normCmp(world.labelOf(imgId));
+    if (iNorm.length < 12) continue;
+    const [ix, iy, iw, ih] = ia.docRect;
+    const imgGuard = evaluateEffectiveCommitGuard(world, imgNode);
+    for (const lid of peerIds) {
+      if (lid === imgId || absorbed.has(lid)) continue;
+      const lNode = world.nodes[lid];
+      if (!sameFusionScope(ia, lNode.atom)) continue;
+      const lNorm = normCmp(world.labelOf(lid));
+      if (lNorm.length < 12) continue;
+      if (iNorm !== lNorm && !lNorm.includes(iNorm) && !iNorm.includes(lNorm)) continue;
+      const [lx, ly, lw, lh] = lNode.atom.docRect;
+      const xOverlap = Math.min(ix + iw, lx + lw) - Math.max(ix, lx);
+      const yOverlap = Math.min(iy + ih, ly + lh) - Math.max(iy, ly);
+      const xGap = Math.max(0, Math.max(ix, lx) - Math.min(ix + iw, lx + lw));
+      const yGap = Math.max(0, Math.max(iy, ly) - Math.min(iy + ih, ly + lh));
+      const stacked = xOverlap >= Math.max(1, Math.min(iw, lw)) * 0.2 && yGap <= 48;
+      const sideBySide = yOverlap >= Math.max(1, Math.min(ih, lh)) * 0.2 && xGap <= 48;
+      if (!stacked && !sideBySide) continue;
+      // Fail-closed on Commit Gate: never collapse a linked IMG when either peer requires confirmation
+      // (preserves distinct sensitive-form, dialog-action, or destructive confirmation handles).
+      if (imgGuard.requiresConfirmation || evaluateEffectiveCommitGuard(world, lNode).requiresConfirmation) {
+        continue;
+      }
+      absorbed.add(imgId);
+      break;
+    }
+  }
+
   // LOI 2 : Épissure Inline des liens `<a>` géométriquement inclus dans un bloc de prose `<p>` / `<li>`
   const LOI2_MAX_PROSE_LEN = 950;
   const LOI2_MAX_LINK_MATCH_LEN = 240;
@@ -486,7 +577,21 @@ export function apply2DEnclosureAndProseFusion(
           } else {
             oversizedLinks.push({ node: l, label: lt });
           }
-        } else if (isPureIconNode(l) && !l.atom.isNativeButton) {
+        } else if (
+          (isPureIconNode(l) ||
+            (!isSemanticActionEl(l.atom) &&
+              !l.atom.isNativeLink &&
+              !l.atom.href &&
+              !l.atom.hasListener &&
+              l.atom.cursorPointer &&
+              !l.atom.optique.isSolidFill &&
+              !l.atom.optique.hasBorder &&
+              !l.atom.optique.hasShadow &&
+              lt.length === 1 &&
+              /^[\[\](){}<>.,:;·•|/]$/.test(lt) &&
+              fullProse.includes(lt))) &&
+          !l.atom.isNativeButton
+        ) {
           absorbed.add(lid);
         }
       } else if (!l.interactive) {
@@ -668,7 +773,13 @@ export function apply2DEnclosureAndProseFusion(
           ? ' ' + commitMarker(sensitiveSubmissions.get(s.node.atom), guard.reason)
           : '';
         const slotIdx = slots.length;
-        const safeSlotLabel = s.label.replace(/\[@/g, '[ @').replace(/\]/g, ')');
+        // Neutralize `[@` spoofing first, then convert balanced `[...]` pairs (e.g. Wikipedia `[1]`)
+        // symmetrically to `(...)` before escaping any remaining stray `]` so inline handles stay balanced.
+        let safeSlotLabel = s.label.replace(/\[@/g, '[ @');
+        for (let bPass = 0; bPass < 3 && /\[[^\[\]]*\]/.test(safeSlotLabel); bPass++) {
+          safeSlotLabel = safeSlotLabel.replace(/\[([^\[\]]*)\]/g, '($1)');
+        }
+        safeSlotLabel = safeSlotLabel.replace(/\]/g, ')');
         slots.push(`[@${s.node.idx} ${safeSlotLabel}${extra}]`);
         work += `\uE000${slotIdx}\uE001`;
         cursor = s.end;
