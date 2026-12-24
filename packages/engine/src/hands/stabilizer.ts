@@ -223,9 +223,37 @@ export async function waitForFirstContentHydration(
   cdp: CdpSession,
   opts: { getInflightRequests?: () => number; maxMs?: number } = {},
 ): Promise<boolean> {
-  const maxMs = Math.max(400, Math.min(3500, opts.maxMs ?? 2400));
+  const maxMs = Math.max(100, Math.min(3500, opts.maxMs ?? 2400));
   const t0 = Date.now();
-  const expr = `new Promise((resolve) => {
+  const deadline = t0 + maxMs;
+  const startNavEpoch = cdp.navEpoch;
+  const startHardEpoch = cdp.hardNavEpoch;
+  let hydrated = false;
+
+  const raceBounded = async <T>(p: Promise<T>, budgetMs: number, fallback: T): Promise<T> => {
+    if (budgetMs <= 0) return fallback;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        p.catch(() => fallback),
+        new Promise<T>((resolve) => {
+          timer = setTimeout(() => resolve(fallback), budgetMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
+  // Retry across client-side JS redirects / reloads (`location.replace`, `location.reload`,
+  // `<meta http-equiv="refresh">`) that destroy a blank stub's execution context mid-wait,
+  // strictly bounded by `deadline` (up to 6 hops so chained redirects still probe the landed doc).
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const rem = deadline - Date.now();
+    if (rem <= 60) break;
+    const attemptEpoch = cdp.navEpoch;
+    const jsTimeout = Math.max(20, rem - 40);
+    const expr = `new Promise((resolve) => {
     let done = false;
     const hasContentIn = (root) => {
       if (root === document) {
@@ -264,17 +292,44 @@ export async function waitForFirstContentHydration(
       }
     };
     const watcher = ${attachShadowObserversExpr('onMut', '{ childList: true, subtree: true, characterData: true, attributes: true }')};
-    const hTimer = setTimeout(() => fin(hasContent()), ${maxMs});
+    const hTimer = setTimeout(() => fin(hasContent()), ${jsTimeout});
   })`;
-  const hydrated = Boolean(
-    await cdp
-      .send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, maxMs + 500)
-      .then((r) => (r as { result?: { value?: boolean } })?.result?.value)
-      .catch(() => false),
-  );
+    let evalFailed = false;
+    const evalPromise = cdp
+      .send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }, Math.max(1, rem))
+      .then((r) => Boolean((r as { result?: { value?: boolean } })?.result?.value))
+      .catch(() => {
+        evalFailed = true;
+        return false;
+      });
+    const res = await raceBounded(evalPromise, Math.max(1, deadline - Date.now()), false);
+    if (res) {
+      hydrated = true;
+      break;
+    }
+    const loading = Boolean(cdp.transport?.isLoadingMainFrame?.());
+    const navigated = cdp.navEpoch !== attemptEpoch || cdp.hardNavEpoch !== startHardEpoch || loading;
+    if (!evalFailed && !navigated) break;
+    const remAfter = deadline - Date.now();
+    if (remAfter <= 120 || attempt >= 5) break;
+    // Wait for the redirected document to settle strictly within remaining budget before re-evaluating.
+    const readBudget = Math.min(remAfter - 60, 1800);
+    await raceBounded(documentReadiness(cdp, readBudget), readBudget, 0);
+  }
+
+  if (
+    !hydrated &&
+    (cdp.navEpoch !== startNavEpoch ||
+      cdp.hardNavEpoch !== startHardEpoch ||
+      Boolean(cdp.transport?.isLoadingMainFrame?.()))
+  ) {
+    hydrated = true;
+  }
   const inflight = () => opts.getInflightRequests?.() ?? 0;
-  while (Date.now() - t0 < maxMs + 600 && inflight() > 0) {
-    await sleep(35);
+  while (inflight() > 0) {
+    const remDrain = deadline - Date.now();
+    if (remDrain <= 0) break;
+    await sleep(Math.min(35, remDrain));
   }
   return hydrated;
 }

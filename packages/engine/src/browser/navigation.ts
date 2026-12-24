@@ -203,20 +203,86 @@ export async function executeNavigateTo(
     (httpStatus === undefined || (httpStatus >= 200 && httpStatus < 400)) &&
     Date.now() - t0 < Math.min(7_500, navTimeout - 1_000)
   ) {
-    const remHydrate = Math.max(400, Math.min(2_400, navTimeout - (Date.now() - t0) - 600));
-    const hydrated = await waitForFirstContentHydration(host.cdp, {
-      getInflightRequests: () => host.network.inflightAppCount,
-      maxMs: remHydrate,
-    }).catch(() => false);
-    if (hydrated || host.network.inflightAppCount > 0) {
-      await settleAfterAction(host.cdp, {
-        mode: 'navigation',
-        getInflightRequests: () => host.network.inflightAppCount,
-        maxMs: 1_200,
-      }).catch(() => {});
-      await waitWhileBusy(host.cdp, 1_500);
-      await host.enforceLandedUrlSafe('goto', url, t0);
-      obs = await host.observe(projection);
+    const hydrateStartNavEpoch = host.cdp.navEpoch;
+    const hydrateStartHardEpoch = host.cdp.hardNavEpoch;
+    const remNav = () => navTimeout - (Date.now() - t0);
+    const boundWait = async (p: Promise<unknown>, budgetMs: number): Promise<void> => {
+      if (budgetMs <= 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          p.catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, budgetMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    const remHydrate = Math.min(3_200, Math.max(0, remNav() - 600));
+    const hydrated =
+      remHydrate >= 200
+        ? await waitForFirstContentHydration(host.cdp, {
+            getInflightRequests: () => host.network.inflightAppCount,
+            maxMs: remHydrate,
+          }).catch(() => false)
+        : false;
+    const redirected =
+      host.cdp.navEpoch !== hydrateStartNavEpoch ||
+      host.cdp.hardNavEpoch !== hydrateStartHardEpoch ||
+      host.cdp.transport.isLoadingMainFrame();
+    if (hydrated || redirected || host.network.inflightAppCount > 0) {
+      if (host.cdp.transport.isLoadingMainFrame()) {
+        const readBudget = Math.min(1_800, Math.max(0, remNav() - 400));
+        if (readBudget >= 80) {
+          await boundWait(documentReadiness(host.cdp, readBudget), readBudget);
+        }
+      }
+      const settleBudget = Math.min(1_200, Math.max(0, remNav() - 300));
+      if (settleBudget >= 80) {
+        await boundWait(
+          settleAfterAction(host.cdp, {
+            mode: 'navigation',
+            getInflightRequests: () => host.network.inflightAppCount,
+            maxMs: settleBudget,
+          }),
+          settleBudget,
+        );
+      }
+      const busyBudget = Math.min(1_500, Math.max(0, remNav() - 250));
+      if (busyBudget >= 80) {
+        await boundWait(waitWhileBusy(host.cdp, busyBudget), busyBudget);
+      }
+      const raceBudget = async <T>(fn: () => Promise<T>, stage: string): Promise<T> => {
+        const budgetMs = remNav();
+        if (budgetMs <= 0) {
+          host.notifyDone('goto', t0, false, url);
+          throw new NavigationError(url, `Timed out during ${stage} (${navTimeout}ms)`);
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
+        const guarded = fn().catch((err) => {
+          if (timedOut) return undefined as unknown as T;
+          throw err;
+        });
+        try {
+          return await Promise.race([
+            guarded,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                timedOut = true;
+                host.notifyDone('goto', t0, false, url);
+                reject(new NavigationError(url, `Timed out during ${stage} (${navTimeout}ms)`));
+              }, budgetMs);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      };
+      await raceBudget(() => host.enforceLandedUrlSafe('goto', url, t0), 'post-redirect URL verification');
+      obs = await raceBudget(() => host.observe(projection), 'post-hydration observe');
     }
   }
   // If a blocking consent/modal overlay was captured mid-slide-in animation, let its finite CSS entrance finish.
